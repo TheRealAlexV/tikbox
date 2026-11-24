@@ -23,8 +23,8 @@ the CT.
 | Internal name | same FQDN → CNAME `ingress-ex.vaninollc.com` → `10.200.4.12`, TTL 3600 | `dig @10.100.0.2`, `dig @10.100.0.1` |
 | Public terminator | `web01` (CT 102, `10.200.4.12`): own LE cert, `proxy_pass https://10.100.0.46:443` | `/etc/nginx/sites-available/tikbox.therealalexv.com` on web01 |
 | API port | `8980` (HTTP + all WS), bound `127.0.0.1` | `backend/app/config.py:8`, `deploy/tikbox.service:19` |
-| `8981` | Declared, **not bound** by the backend. Only a compose host mapping and a legacy plugin default | `backend/app/config.py:9`, `docker-compose.yml:48` |
-| `8982` | Declared, **not bound** by the backend | `backend/app/config.py:10` |
+| `8981` | Declared in `config.py`, **not bound** by anything. The only thing that listens there is the compose file's loopback alias `127.0.0.1:8981 -> 8980` (`docker-compose.yml:48`); the bare-metal unit and the plugin both use `8980`. Absent from `.env.example` on purpose. | `backend/app/config.py:9`, `docker-compose.yml:48` |
+| `8982` | Declared in `config.py`, **not bound** by anything and read by no code path. Removed from `.env.example`. | `backend/app/config.py:10` |
 | SQLite | `/home/alex/TikBox/data/tikbox.db` | `backend/app/config.py:12` |
 | venv | `/home/alex/TikBox/.venv` | `deploy/tikbox.service:19` |
 | Service user | `alex` | `deploy/tikbox.service:13` |
@@ -443,7 +443,7 @@ TIKBOX_WEBHOOK_ALLOW_HOSTS=
 them**. Setting them changes nothing.
 
 **`TIKBOX_BACKEND_INGEST_WS` must be set explicitly on a bare-metal deploy.** The value
-shipped in `.env.example:65` is `ws://tikbox-api:8980/ingest` — `tikbox-api` is the
+shipped in `.env.example:68` is `ws://tikbox-api:8980/ingest` — `tikbox-api` is the
 docker-compose service name, which does not resolve inside the CT. The daemon's fallback
 default is `ws://127.0.0.1:8980/ingest` (`ingest/src/index.js:23-24`), but a copied
 `.env` wins over the fallback, so set `ws://127.0.0.1:8980/ingest` in `/home/alex/TikBox/.env`
@@ -498,8 +498,14 @@ The daemon **must** import the connection class from the `legacy` subpath —
 All logging goes through `ingest/src/redact.js`; nothing else may touch `console` (a test
 asserts it), so the ingest token cannot reach a log line from the daemon.
 
-The unit `Requires=tikbox.service` and is ordered `After=` it
-(`deploy/tikbox-ingest.service:7-9`), so stopping the API stops ingest too. The daemon
+The unit uses `Wants=tikbox.service` and `After=tikbox.service`
+(`deploy/tikbox-ingest.service:7-12`) — deliberately **not** `Requires=`. Stopping or
+restarting the API therefore does **not** stop ingest: the daemon keeps its TikTok
+session and reconnects its backend socket every 3 s (`ingest/src/connector.js:52`).
+With `Requires=`, an API restart tore down this unit too and dropped a live TikTok room
+mid-stream. The cost of `Wants=` is the opposite trade: events produced while the
+backend socket is down are dropped, not buffered — the daemon has no replay
+(`ingest/src/connector.js:59-67`). The daemon
 sends the token in an `Authorization: Bearer` header on the upgrade and exits non-zero
 if the token is missing
 (`ingest/src/index.js:14-24`). A crash-looping ingest service is almost always a missing

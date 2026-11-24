@@ -29,6 +29,11 @@ needed by `enableExtendedGiftInfo` and `sendChat`, which the daemon does not use
 ingest daemon imports the connection class from `tiktok-live-connector/legacy` because
 2.5.0 is ESM.
 
+**Operator manual: [`docs/USAGE.md`](docs/USAGE.md)** — URLs, the Stream Deck key
+by key, OBS overlay setup, day-to-day operations, every `TIKBOX_*` variable and
+a troubleshooting table. Read that before a stream; read the runbook before a
+deploy.
+
 Full runbook: **[`deploy/DEPLOYMENT.md`](deploy/DEPLOYMENT.md)**.
 
 ---
