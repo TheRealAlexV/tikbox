@@ -1,5 +1,13 @@
 const WebSocket = require('ws');
-const { WebcastPushConnection } = require('tiktok-live-connector');
+const log = require('./redact');
+
+// tiktok-live-connector >= 2.x is published as an ES module: its main entry
+// (`./dist/index.js`) exports protobuf message types only, so
+// `require('tiktok-live-connector').WebcastPushConnection` is undefined and
+// `new` on it throws "is not a constructor". The CommonJS build with the
+// connection class lives on the package's `./legacy` subpath (declared in its
+// own "exports" map). This daemon is CommonJS, so that is the entry to use.
+const { WebcastPushConnection } = require('tiktok-live-connector/legacy');
 
 class TikTokConnector {
   constructor(options = {}) {
@@ -7,6 +15,9 @@ class TikTokConnector {
     this.backendWsUrl = options.backendWsUrl || process.env.TIKBOX_BACKEND_INGEST_WS || 'ws://127.0.0.1:8980/ingest';
     this.eulerApiKey = options.eulerApiKey || process.env.EULER_API_KEY || '';
     this.reconnectIntervalMs = options.reconnectIntervalMs || 5000;
+    // Injectable so tests can drive connect failures and reconnects without a
+    // live TikTok session.
+    this.WebcastPushConnection = options.WebcastPushConnection || WebcastPushConnection;
     
     this.wsClient = null;
     this.tiktokLive = null;
@@ -21,22 +32,22 @@ class TikTokConnector {
   }
 
   initWebSocket() {
-    console.log(`[Ingest] Connecting to TikBox backend at ${this.backendWsUrl}...`);
+    log.info(`[Ingest] Connecting to TikBox backend at ${log.redactUrl(this.backendWsUrl)}...`);
     this.wsClient = new WebSocket(this.backendWsUrl);
 
     this.wsClient.on('open', () => {
       this.isWsConnected = true;
-      console.log('[Ingest] Connected to TikBox backend ingest WebSocket.');
+      log.info('[Ingest] Connected to TikBox backend ingest WebSocket.');
     });
 
     this.wsClient.on('close', () => {
       this.isWsConnected = false;
-      console.log('[Ingest] Disconnected from TikBox backend. Retrying in 3s...');
+      log.info('[Ingest] Disconnected from TikBox backend. Retrying in 3s...');
       setTimeout(() => this.initWebSocket(), 3000);
     });
 
     this.wsClient.on('error', (err) => {
-      console.error('[Ingest] WebSocket error:', err.message);
+      log.error('[Ingest] WebSocket error:', err.message);
     });
   }
 
@@ -45,20 +56,20 @@ class TikTokConnector {
       try {
         this.wsClient.send(JSON.stringify(eventPayload));
       } catch (err) {
-        console.error('[Ingest] Error sending event to backend:', err);
+        log.error('[Ingest] Error sending event to backend:', err);
       }
     }
   }
 
   initTikTokConnection() {
-    console.log(`[Ingest] Initializing TikTok Live connector for @${this.streamerHandle}...`);
+    log.info(`[Ingest] Initializing TikTok Live connector for @${this.streamerHandle}...`);
 
     const clientParams = {};
     if (this.eulerApiKey) {
       clientParams.apiKey = this.eulerApiKey;
     }
 
-    this.tiktokLive = new WebcastPushConnection(this.streamerHandle, {
+    this.tiktokLive = new this.WebcastPushConnection(this.streamerHandle, {
       processInitialData: false,
       enableExtendedGiftInfo: true,
       enableWebsocketUpgrade: true,
@@ -171,22 +182,22 @@ class TikTokConnector {
     this.tiktokLive.connect()
       .then((state) => {
         this.isConnectedToTiktok = true;
-        console.log(`[Ingest] Successfully connected to TikTok live stream for room: ${state.roomId}`);
+        log.info(`[Ingest] Successfully connected to TikTok live stream for room: ${state.roomId}`);
       })
       .catch((err) => {
         this.isConnectedToTiktok = false;
-        console.warn(`[Ingest] Failed to connect to TikTok Live for @${this.streamerHandle}: ${err.message}. Retrying in ${this.reconnectIntervalMs / 1000}s...`);
+        log.warn(`[Ingest] Failed to connect to TikTok Live for @${this.streamerHandle}: ${err.message}. Retrying in ${this.reconnectIntervalMs / 1000}s...`);
         this._scheduleReconnect();
       });
 
     this.tiktokLive.on('disconnected', () => {
       this.isConnectedToTiktok = false;
-      console.warn('[Ingest] TikTok Live disconnected. Scheduling reconnect...');
+      log.warn('[Ingest] TikTok Live disconnected. Scheduling reconnect...');
       this._scheduleReconnect();
     });
 
     this.tiktokLive.on('error', (err) => {
-      console.error('[Ingest] TikTok Live error:', err);
+      log.error('[Ingest] TikTok Live error:', err);
     });
   }
 
