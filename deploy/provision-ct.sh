@@ -168,9 +168,9 @@ Source transport: the tree at --src is tarred and pushed with `pct push --user 1
 --group 1000 --perms 644`; there is no clone, no remote and no deploy key. The CT's
 $REPO_DIR is a plain file copy, not a git checkout. --src must be a complete TikBox
 checkout (backend/, ingest/, deploy/, .env.example) or preflight aborts before the
-CT is created. ingest/package-lock.json exists on CT 146 but is not committed, so the
-install is `npm ci` when the tree carries one and `npm install --omit=dev` when it
-does not; committing that lockfile is the durable fix.
+CT is created. The lockfile lives at the repo root (package.json is a workspace root),
+so the install is a single `npm ci --omit=dev` at the root when the tree carries
+`package-lock.json` and `npm install --omit=dev` at the root when it does not.
 
 Preflight checks run with or without --apply:
   * CT id against `pct list` and `pvesh get /cluster/resources`
@@ -389,8 +389,8 @@ for _src_file in backend/requirements.txt ingest/package.json .env.example \
 done
 unset _src_file
 log "  ok: source tree $SRC_DIR is complete"
-if [[ ! -f "$SRC_DIR/ingest/package-lock.json" ]]; then
-  log "  note: ingest/package-lock.json is not in the source tree — section 8 falls back to 'npm install --omit=dev'. Commit that lockfile to make 'npm ci' honest."
+if [[ ! -f "$SRC_DIR/package-lock.json" ]]; then
+  log "  note: package-lock.json is not in the source tree — section 8 falls back to 'npm install --omit=dev'. Commit the root lockfile to make 'npm ci' honest."
 fi
 
 # --- Plan -------------------------------------------------------------------
@@ -547,9 +547,10 @@ step "ensure user $CT_USER exists" "id -u ${CT_USER} >/dev/null 2>&1 || useradd 
 step "create $REPO_DIR owned by $CT_USER" "install -d -o ${CT_USER} -g ${CT_USER} -m 0755 ${REPO_DIR}"
 push_tree
 step "venv on Python 3.12 and backend requirements" "cd ${REPO_DIR} && test -x .venv/bin/python || python3 -m venv .venv; cd ${REPO_DIR} && .venv/bin/pip install --upgrade pip wheel && .venv/bin/pip install -r backend/requirements.txt"
-# ingest/package-lock.json lives on CT 146 but has never been committed, so a fresh
-# push may or may not carry one. Use `npm ci` only when it is actually there.
-step "ingest node dependencies" "cd ${REPO_DIR}/ingest && if [ -f package-lock.json ]; then npm ci --omit=dev; else npm install --omit=dev --no-audit --no-fund; fi"
+# The lockfile lives at the repo root: package.json there is a workspace root and npm
+# resolves every member's install against it, so `npm ci` runs once at the root and
+# hoists the ingest dependencies into the shared node_modules.
+step "node dependencies" "cd ${REPO_DIR} && if [ -f package-lock.json ]; then npm ci --omit=dev --no-audit --no-fund; else npm install --omit=dev --no-audit --no-fund; fi"
 step "seed .env if absent" "cd ${REPO_DIR} && test -f .env || cp .env.example .env"
 step "hand the tree to $CT_USER" "chown -R ${CT_USER}:${CT_USER} ${REPO_DIR}"
 step "install and enable the units" "install -m 0644 ${REPO_DIR}/deploy/tikbox.service ${REPO_DIR}/deploy/tikbox-ingest.service /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now tikbox tikbox-ingest"
