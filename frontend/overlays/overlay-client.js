@@ -14,14 +14,32 @@
  *
  * Pure and DOM-free so it is testable in plain Node: pass any location-like
  * object (`{ protocol, hostname, port }`).
+ *
+ * The location is REQUIRED. It used to default to `ws://localhost/ws` when
+ * omitted, which is the same mixed-content class of bug that blanked every
+ * overlay: a silent wrong URL instead of an error. A missing or partial
+ * location now throws, so a new widget that forgets it fails loudly at load.
  */
 function resolveWsUrl(override, loc) {
   if (override) return override;
-  const page = loc || {};
-  const scheme = page.protocol === 'https:' ? 'wss:' : 'ws:';
-  const host = page.hostname || 'localhost';
-  const port = page.port ? `:${page.port}` : '';
-  return `${scheme}//${host}${port}/ws`;
+  if (!loc || typeof loc !== 'object') {
+    throw new Error(
+      'resolveWsUrl() requires a location object - pass window.location, e.g. resolveWsUrl(undefined, window.location)'
+    );
+  }
+  if (!loc.hostname) {
+    throw new Error(
+      'resolveWsUrl() requires loc.hostname - pass the real page location (window.location), not a partial object'
+    );
+  }
+  if (loc.protocol !== 'http:' && loc.protocol !== 'https:') {
+    throw new Error(
+      `resolveWsUrl() requires an http: or https: page, got "${loc.protocol}" - pass window.location`
+    );
+  }
+  const scheme = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+  const port = loc.port ? `:${loc.port}` : '';
+  return `${scheme}//${loc.hostname}${port}/ws`;
 }
 
 class TikBoxOverlay {
