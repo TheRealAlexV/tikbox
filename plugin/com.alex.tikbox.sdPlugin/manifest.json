@@ -37,7 +37,7 @@
     {
       "UUID": "com.alex.tikbox.ttsmute",
       "Name": "TTS Mute",
-      "Tooltip": "Mute / unmute TTS playback (POST /api/v1/tts/mute)",
+      "Tooltip": "Mute / unmute TTS playback (GET /api/v1/tts/mute, POST to change)",
       "Icon": "Images/ttsmute_off.png",
       "States": [
         {
@@ -237,7 +237,7 @@
     {
       "UUID": "com.alex.tikbox.smartplug",
       "Name": "Smart Plug",
-      "Tooltip": "Toggle the configured Home Assistant entity (POST /api/homeassistant/toggle)",
+      "Tooltip": "Toggle the configured Home Assistant entity (POST /api/homeassistant/call_service)",
       "Icon": "Images/smartplug_on.png",
       "States": [
         {
@@ -403,7 +403,7 @@
     {
       "UUID": "com.alex.tikbox.overlayvis",
       "Name": "Overlays Show/Hide",
-      "Tooltip": "Toggle chat/gift/like/alert overlay visibility (POST /api/overlay/settings)",
+      "Tooltip": "Show / hide every overlay (POST /api/overlay/visibility)",
       "Icon": "Images/overlayvis_on.png",
       "States": [
         {
@@ -471,7 +471,7 @@
     {
       "UUID": "com.alex.tikbox.alertstest",
       "Name": "Test Alert",
-      "Tooltip": "Fire a sample alert on air (POST /api/operator/alert/test)",
+      "Tooltip": "Fire a sample alert on air (POST /api/alerts/test)",
       "Icon": "Images/alertstest.png",
       "States": [
         {
@@ -485,7 +485,7 @@
     {
       "UUID": "com.alex.tikbox.goalreset",
       "Name": "Goal Reset",
-      "Tooltip": "Zero the current goal bars (POST /api/operator/goals/reset)",
+      "Tooltip": "Zero the current goal bars (POST /api/actions/goals/reset)",
       "Icon": "Images/goalreset.png",
       "States": [
         {
@@ -499,7 +499,7 @@
     {
       "UUID": "com.alex.tikbox.auctionextend",
       "Name": "Auction +30s",
-      "Tooltip": "Add time to the running auction (POST /api/operator/auction/extend)",
+      "Tooltip": "Add time to the running auction (POST /api/actions/auction/extend)",
       "Icon": "Images/auctionextend.png",
       "States": [
         {
@@ -513,7 +513,7 @@
     {
       "UUID": "com.alex.tikbox.ttsvoice",
       "Name": "TTS Voice",
-      "Tooltip": "Select and persist the global TTS voice (POST /api/operator/tts/voice)",
+      "Tooltip": "Select and persist the global TTS voice (POST /api/v1/tts/voice)",
       "Icon": "Images/ttsvoice.png",
       "States": [
         {
@@ -527,7 +527,7 @@
     {
       "UUID": "com.alex.tikbox.ttsclear",
       "Name": "TTS Clear Queue",
-      "Tooltip": "Drain pending TTS audio (POST /api/operator/tts/queue/clear)",
+      "Tooltip": "Drain pending TTS audio (POST /api/v1/tts/queue/clear)",
       "Icon": "Images/ttsclear.png",
       "States": [
         {
@@ -541,7 +541,7 @@
     {
       "UUID": "com.alex.tikbox.simclear",
       "Name": "Clear Sim Data",
-      "Tooltip": "Remove simulated viewers only (POST /api/operator/simulator/clear)",
+      "Tooltip": "Remove simulated viewers only (POST /api/simulator/events/clear)",
       "Icon": "Images/simclear.png",
       "States": [
         {

@@ -158,6 +158,21 @@ for (const [uuid, [method, routePath, source]] of declared) {
 }
 console.log(`   ✔ ${declared.length} actions bound to ${new Set(declared.map((d) => d[1][1])).size} real routes`);
 
+// The tooltip advertises a call; the handler must make that call. A wrong
+// method in the tooltip sent operators looking for a route that is not the one
+// that runs (ttsmute said POST, the key does GET).
+const advertised = /\b(GET|POST|PUT|PATCH|DELETE)\s+(\/[A-Za-z0-9_\-/{}]+)/;
+for (const action of manifest.Actions) {
+  const match = advertised.exec(action.Tooltip || '');
+  if (!match) continue;
+  const route = TikBox.ROUTES[action.UUID];
+  check(!!route, `${action.UUID}: tooltip advertises ${match[1]} ${match[2]} but the key has no route mapping`);
+  check(
+    route[0] === match[1] && route[1] === match[2],
+    `${action.UUID}: tooltip advertises ${match[1]} ${match[2]} but the handler calls ${route[0]} ${route[1]}`
+  );
+}
+
 // ---------------------------------------------------------------- 5. auth
 console.log('5. auth');
 const realConsole = { log: console.log, warn: console.warn, error: console.error };
@@ -276,7 +291,8 @@ async function run() {
       show_alerts: true,
       // toggle keys read their truth back from the backend first
       muted: false,
-      enabled: true
+      enabled: true,
+      visible: true
     })
   }));
   for (const action of manifest.Actions) {
@@ -376,6 +392,20 @@ async function run() {
   check(ttsPosts[0].body.muted === true, 'first tts-mute press must send muted=true');
   check(ttsPosts[1].body.muted === false, 'second tts-mute press must send muted=false, not mute again');
   check(ttsDeck.calls.states.join(',') === '1,0', `tts-mute icon must go 1 then 0, got ${ttsDeck.calls.states.join(',')}`);
+
+  // timer pause: the key is a real pause/resume, never a second extend.
+  // frontend/overlays/timer.html stops its 1s tick on timer_control{action:pause},
+  // so the body is the whole pause path -- a relabelled "add" would not pause.
+  toggleCalls.length = 0;
+  const timerDeck = mockDeck();
+  await TikBox.handleAction(timerDeck, 'ctx-timer', 'com.alex.tikbox.timercontrol', {}, 0);
+  await TikBox.handleAction(timerDeck, 'ctx-timer', 'com.alex.tikbox.timercontrol', {}, 1);
+  const timerCalls = toggleCalls.filter((c) => c.path === '/api/overlay/timer/extend');
+  check(timerCalls.length === 2, `two timer presses must send two requests, saw ${timerCalls.length}`);
+  check(timerCalls[0].body.action === 'pause', `first timer press must pause, sent ${JSON.stringify(timerCalls[0].body)}`);
+  check(timerCalls[1].body.action === 'resume', `second timer press must resume, sent ${JSON.stringify(timerCalls[1].body)}`);
+  check(timerDeck.calls.states.join(',') === '1,0', `timer icon must go 1(Paused) then 0(Running), got ${timerDeck.calls.states.join(',')}`);
+  check(timerDeck.calls.titles.includes('Paused') && timerDeck.calls.titles.includes('Running'), 'timer key must title Paused then Running');
 
   // blacklist filter: persisted flag is the truth; icon 0 means "On"
   const blDeck = mockDeck();

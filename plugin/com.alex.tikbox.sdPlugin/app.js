@@ -82,19 +82,19 @@
     'com.alex.tikbox.ttsmute': ['GET', '/api/v1/tts/mute', 'tts.py:261'],
     'com.alex.tikbox.ttsskip': ['POST', '/api/v1/tts/skip', 'tts.py:73'],
     'com.alex.tikbox.simulate': ['POST', '/api/simulator/events/batch', 'simulator.py:30'],
-    'com.alex.tikbox.clearoverlays': ['POST', '/api/overlay/clear', 'overlay.py:78'],
-    'com.alex.tikbox.timercontrol': ['POST', '/api/overlay/timer/extend', 'overlay.py:93'],
-    'com.alex.tikbox.timeradd': ['POST', '/api/overlay/timer/extend', 'overlay.py:93'],
-    'com.alex.tikbox.wheelspin': ['POST', '/api/overlay/wheel/spin', 'overlay.py:98'],
+    'com.alex.tikbox.clearoverlays': ['POST', '/api/overlay/clear', 'overlay.py:148'],
+    'com.alex.tikbox.timercontrol': ['POST', '/api/overlay/timer/extend', 'overlay.py:163'],
+    'com.alex.tikbox.timeradd': ['POST', '/api/overlay/timer/extend', 'overlay.py:163'],
+    'com.alex.tikbox.wheelspin': ['POST', '/api/overlay/wheel/spin', 'overlay.py:168'],
     'com.alex.tikbox.songnext': ['POST', '/api/jockeybox/skip', 'jockeybox.py:102'],
     'com.alex.tikbox.songpause': ['POST', '/api/jockeybox/toggle-pause', 'jockeybox.py:118'],
-    'com.alex.tikbox.thronereset': ['POST', '/api/overlay/throne/reset', 'overlay.py:88'],
+    'com.alex.tikbox.thronereset': ['POST', '/api/overlay/throne/reset', 'overlay.py:158'],
     'com.alex.tikbox.throneclaim': ['POST', '/api/actions/throne/claim', 'actions.py:102'],
-    'com.alex.tikbox.auctiontoggle': ['POST', '/api/overlay/auction/toggle', 'overlay.py:103'],
+    'com.alex.tikbox.auctiontoggle': ['POST', '/api/overlay/auction/toggle', 'overlay.py:173'],
     'com.alex.tikbox.auctionstart': ['POST', '/api/actions/auction/start', 'actions.py:75'],
-    'com.alex.tikbox.smartplug': ['POST', '/api/homeassistant/call_service', 'homeassistant.py:15'],
-    'com.alex.tikbox.haentity': ['POST', '/api/homeassistant/call_service', 'homeassistant.py:15'],
-    'com.alex.tikbox.rotatornext': ['POST', '/api/overlay/rotator/next', 'overlay.py:83'],
+    'com.alex.tikbox.smartplug': ['POST', '/api/homeassistant/call_service', 'homeassistant.py:79'],
+    'com.alex.tikbox.haentity': ['POST', '/api/homeassistant/call_service', 'homeassistant.py:79'],
+    'com.alex.tikbox.rotatornext': ['POST', '/api/overlay/rotator/next', 'overlay.py:153'],
     'com.alex.tikbox.goalprogress': ['POST', '/api/actions/goals/update', 'actions.py:122'],
     'com.alex.tikbox.pointstopup': ['POST', '/api/points/{user_id}/adjust', 'points.py:48'],
     'com.alex.tikbox.simgift': ['POST', '/api/simulator/gift', 'simulator.py:130'],
@@ -103,7 +103,7 @@
     'com.alex.tikbox.simchat': ['POST', '/api/simulator/chat', 'simulator.py:179'],
     'com.alex.tikbox.sceneswitch': ['POST', '/api/actions/trigger', 'actions.py:48'],
     'com.alex.tikbox.webhookfire': ['POST', '/api/actions/trigger', 'actions.py:48'],
-    'com.alex.tikbox.overlayvis': ['GET', '/api/overlay/settings', 'overlay.py:25'],
+    'com.alex.tikbox.overlayvis': ['POST', '/api/overlay/visibility', 'overlay.py:110'],
     'com.alex.tikbox.auctioncancel': ['POST', '/api/actions/auction/cancel', 'actions.py:176'],
     'com.alex.tikbox.thronecrown': ['POST', '/api/actions/throne/crown', 'actions.py:214'],
     'com.alex.tikbox.ttsblacklist': ['POST', '/api/v1/tts/blacklist/enabled', 'tts.py:231'],
@@ -115,11 +115,11 @@
     'com.alex.tikbox.simclear': ['POST', '/api/simulator/events/clear', 'simulator.py:233'],
     'com.alex.tikbox.alertsmute': ['POST', '/api/alerts/mute', 'alerts.py:98'],
     'com.alex.tikbox.alertsvolume': ['POST', '/api/alerts/volume', 'alerts.py:108'],
-    'com.alex.tikbox.eventfeedclear': ['POST', '/api/overlay/eventfeed/clear', 'overlay.py:112'],
-    'com.alex.tikbox.eventfeedpause': ['POST', '/api/overlay/eventfeed/pause', 'overlay.py:117'],
+    'com.alex.tikbox.eventfeedclear': ['POST', '/api/overlay/eventfeed/clear', 'overlay.py:182'],
+    'com.alex.tikbox.eventfeedpause': ['POST', '/api/overlay/eventfeed/pause', 'overlay.py:187'],
     'com.alex.tikbox.auctionclose': ['POST', '/api/actions/auction/close', 'actions.py:186'],
     'com.alex.tikbox.wheelreset': ['POST', '/api/actions/wheel/reset', 'actions.py:169'],
-    'com.alex.tikbox.rotatorpause': ['POST', '/api/overlay/rotator/pause', 'overlay.py:122'],
+    'com.alex.tikbox.rotatorpause': ['POST', '/api/overlay/rotator/pause', 'overlay.py:192'],
     'com.alex.tikbox.seasonreset': ['POST', '/api/points/season/reset', 'points.py:96']
   };
 
@@ -512,23 +512,22 @@
     },
 
     async 'com.alex.tikbox.overlayvis'(settings, deck, ctx) {
-      // read-modify-write: the settings route replaces the whole record
-      const current = await callTikBox('/api/overlay/settings', 'GET');
+      // Ask the backend what is true rather than trusting the key's own state:
+      // the flag is persisted there and every overlay follows it.
+      const current = await callTikBox('/api/overlay/visibility', 'GET');
       if (current.unauthorized) return reportResult(deck, ctx, current);
-      if (!current.ok || !current.data) {
+      if (!current.ok || !current.data || typeof current.data.visible !== 'boolean') {
         if (deck && deck.showAlert) deck.showAlert(ctx);
         return false;
       }
-      const next = Object.assign({}, current.data);
-      const hide = !!(next.show_chat || next.show_gifts || next.show_likes || next.show_alerts);
-      next.show_chat = !hide;
-      next.show_gifts = !hide;
-      next.show_likes = !hide;
-      next.show_alerts = !hide;
-      const res = await callTikBox('/api/overlay/settings', 'POST', next);
+      const visible = !current.data.visible;
+      const res = await callTikBox('/api/overlay/visibility', 'POST', { visible });
       if (!reportResult(deck, ctx, res)) return false;
-      if (deck && deck.setState) deck.setState(ctx, hide ? 1 : 0);
-      if (deck && deck.setTitle) deck.setTitle(ctx, hide ? 'Hidden' : 'Showing');
+      // The response is authoritative; never paint what we merely asked for.
+      const applied = (res.data && typeof res.data.visible === 'boolean') ? res.data.visible : visible;
+      // States: 0 = Showing, 1 = Hidden.
+      applyState(deck, ctx, applied ? 0 : 1);
+      if (deck && deck.setTitle) deck.setTitle(ctx, applied ? 'Showing' : 'Hidden');
       return true;
     },
 
