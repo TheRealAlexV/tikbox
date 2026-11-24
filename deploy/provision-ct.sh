@@ -477,6 +477,10 @@ push_tree() { # host checkout -> $REPO_DIR in the CT
     pct push "$CTID" "$tarball" /tmp/tikbox-src.tar.gz \
       --user 1000 --group 1000 --perms 644 \
       || { rm -f "$tarball"; die "pct push of the source tree failed"; }
+    # pct push exits 0 even when it cannot open the source, so the `|| die` above
+    # proves nothing. The archive's presence in the CT is the real postcondition.
+    pct exec "$CTID" -- test -f /tmp/tikbox-src.tar.gz \
+      || { rm -f "$tarball"; die "source archive never arrived in CT $CTID"; }
     pct exec "$CTID" -- tar -C "$REPO_DIR" -xzf /tmp/tikbox-src.tar.gz \
       || { rm -f "$tarball"; die "extracting the source tree into $REPO_DIR failed"; }
     pct exec "$CTID" -- rm -f /tmp/tikbox-src.tar.gz
@@ -485,6 +489,7 @@ push_tree() { # host checkout -> $REPO_DIR in the CT
     log "  * push the source tree from $SRC_DIR"
     log "      tar -C $SRC_DIR -czf $tarball ${exclude[*]} ."
     log "      pct push $CTID $tarball /tmp/tikbox-src.tar.gz"
+    log "      pct exec $CTID -- test -f /tmp/tikbox-src.tar.gz"
     log "      pct exec $CTID -- tar -C $REPO_DIR -xzf /tmp/tikbox-src.tar.gz"
     log "      rm -f $tarball"
   fi
