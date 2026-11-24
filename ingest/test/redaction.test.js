@@ -1,10 +1,11 @@
 // Regression test: the ingest token must never reach a log line.
 //
-// The daemon authenticates to the backend with ?token=<secret>, and it used to
-// log that URL verbatim on startup, leaving the token in journald. This test
-// drives the two paths that print anything derived from the backend URL - a
-// failed backend connection and a reconnect attempt after a failed TikTok
-// connect - and asserts the secret appears nowhere in the captured output.
+// The daemon used to authenticate to the backend with ?token=<secret> and log
+// that URL verbatim on startup, leaving the token in journald. The handshake now
+// sends an Authorization: Bearer header instead, but this test stays: it drives
+// the two paths that print anything derived from the backend URL - a failed
+// backend connection and a reconnect attempt after a failed TikTok connect - and
+// asserts the secret appears nowhere in the captured output.
 //
 //   node ingest/test/redaction.test.js
 

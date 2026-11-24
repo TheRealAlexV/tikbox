@@ -3,8 +3,9 @@
 // -----------------------------------------------------------------------------
 // Redaction, and the only logger.
 // -----------------------------------------------------------------------------
-// The ingest backend URL carries the shared secret as `?token=<hex>` (see
-// src/index.js). Anything derived from that URL is a place the token can
+// The ingest handshake carries the shared secret as an `Authorization: Bearer`
+// header (see src/index.js); it used to travel as `?token=<hex>` in the backend
+// URL. Anything derived from that URL is still a place a token-shaped value can
 // escape: a log line, an Error message, a WebSocket close reason, a dedupe key.
 //
 // Rule enforced here: the token value is never written to a log, at any

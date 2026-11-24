@@ -97,10 +97,12 @@ Two distinct tokens, both required, both fail closed:
 | Token | Used for | Presented as |
 |---|---|---|
 | `TIKBOX_ADMIN_TOKEN` | every mutating API route (`/api/actions/*`, `/api/points/*`, `/api/overlay/*` writes, TTS control, JockeyBox control) | `Authorization: Bearer <token>` |
-| `TIKBOX_INGEST_TOKEN` | the `/ingest` WebSocket handshake | `?token=<token>` on the upgrade URL |
+| `TIKBOX_INGEST_TOKEN` | the `/ingest` WebSocket handshake | `Authorization: Bearer <token>` on the upgrade |
 
-They must be different values: the ingest token travels in a URL query and can
-appear in access logs, so it must never double as the operator credential.
+They must be different values: the ingest token only grants ingest impersonation.
+It used to travel as a `?token=` query parameter, which uvicorn's access log wrote
+to journald on every reconnect; the backend now refuses a query-string token with
+WS_1008, so it must never double as the operator credential.
 
 If a token is unset the backend does not fall open — `require_admin` returns
 `401 Authentication required` for everything it guards, and `/ingest` closes the

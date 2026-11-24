@@ -17,9 +17,11 @@ AUTH_BOT_LIVE_URL: str = os.getenv("AUTH_BOT_LIVE_URL", "https://authbotlive.the
 # Two distinct tokens, on purpose:
 #   * ADMIN  -- operator/Stream Deck credential for the mutating HTTP API
 #               (Authorization: Bearer <token>).
-#   * INGEST -- Node ingest daemon handshake token, delivered as ?token= on the
-#               /ingest WebSocket upgrade. Kept separate because a query-string
-#               secret is far more likely to appear in access logs than a header.
+#   * INGEST -- Node ingest daemon handshake token, delivered as
+#               `Authorization: Bearer <token>` on the /ingest WebSocket upgrade.
+#               Kept separate because it only grants ingest impersonation. It used
+#               to travel as ?token=, which uvicorn's access log wrote to journald
+#               on every reconnect; that carrier is now refused with WS_1008.
 # Both are required in production. If unset, the backend fails CLOSED: every
 # authenticated route is refused (see app/auth.py), never left open.
 TIKBOX_ADMIN_TOKEN: str = os.getenv("TIKBOX_ADMIN_TOKEN", "")
