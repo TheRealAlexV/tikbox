@@ -99,9 +99,11 @@ storage_has_room() { # storage name, gigabytes
   status=$(awk '{ print $3 }' <<<"$line")
   avail=$(awk '{ print $6 }' <<<"$line")
   [[ "$status" == active ]] || { printf "storage '%s' is %s, not active" "$name" "$status"; return 1; }
-  want=$(( gb * 1024 * 1024 * 1024 ))
+  # pvesm's Available column is KiB, not bytes: convert the request to KiB so the
+  # two sides compare in the same unit.
+  want=$(( gb * 1024 * 1024 ))
   (( ${avail:-0} >= want )) \
-    || { printf "storage '%s' has %s bytes free, %s GB needs %s bytes" "$name" "${avail:-0}" "$gb" "$want"; return 1; }
+    || { printf "storage '%s' has %s KiB free, %s GB needs %s KiB" "$name" "${avail:-0}" "$gb" "$want"; return 1; }
 }
 
 # --apply only: once `pct create` has succeeded, any later failure strands a real
