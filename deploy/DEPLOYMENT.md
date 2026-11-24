@@ -68,6 +68,12 @@ If a key is set it must reach v2.5.0 as `signApiKey` (or the `SIGN_API_KEY` env 
 v1.x `clientParams.apiKey` option is silently ignored by v2.5.0; `enableWebsocketUpgrade`
 and `requestPollingIntervalMs` are v1.x options and are dead as well.
 
+**Gift names degrade honestly.** `giftDetails` is absent on some combo repeats, so the
+daemon falls back to `Gift #<id>` (and `diamond_count: 0`) rather than sending a missing
+key. The backend's `GiftEventData` requires `gift_name: str`, so a dropped key would lose
+the whole event — no goal progress, no alert. Seeing `Gift #123` in an overlay is this
+fallback, not a new bug: it means TikTok sent no gift details for that message.
+
 ### `tiktok-live-connector@2.5.0` is ESM — the class lives on `legacy`
 
 The package is `"type": "module"` and its main entry exports protobuf types only, so a bare
