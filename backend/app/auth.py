@@ -5,10 +5,12 @@ Two credentials exist, on purpose:
 * ``TIKBOX_ADMIN_TOKEN``  -- operator/Stream Deck credential for the mutating
   HTTP API. Delivered as ``Authorization: Bearer <token>``.
 * ``TIKBOX_INGEST_TOKEN`` -- the Node ingest daemon's handshake token. Delivered
-  as ``?token=`` on the ``/ingest`` WebSocket upgrade because a browser/CLI
-  WebSocket client cannot set request headers on the handshake. It is kept
-  distinct from the admin token because a query-string secret is far more
-  likely to leak into access logs than a header.
+  as ``Authorization: Bearer <token>`` on the ``/ingest`` WebSocket upgrade.
+  The ``ws`` Node client can set handshake headers, so there is no need for a
+  query-string carrier -- and such a carrier is exactly what put the token in
+  uvicorn's access log on every reconnect. The query-string path is removed,
+  not deprecated; a valid token in ``?token=`` is refused with WS_1008 before
+  ``accept()``.
 
 Both checks compare with :func:`hmac.compare_digest` and **fail closed**: if the
 expected token is not configured, every protected route is refused. There is no
@@ -40,6 +42,16 @@ def _constant_time_equals(provided: str, expected: str) -> bool:
     return hmac.compare_digest(provided or "", expected or "")
 
 
+def bearer_token(authorization: str | None) -> str:
+    """Extract the token from an ``Authorization: Bearer <token>`` value.
+
+    Returns ``""`` when the header is absent or not a Bearer credential, so a
+    caller that treats "empty" as "missing" fails closed.
+    """
+    raw = (authorization or "").strip()
+    return raw[7:].strip() if raw[:7].lower() == "bearer " else ""
+
+
 async def require_admin(authorization: str = Header("")) -> None:
     """HTTP dependency: require a valid ``Authorization: Bearer <admin token>``.
 
@@ -52,8 +64,7 @@ async def require_admin(authorization: str = Header("")) -> None:
         logger.warning("Admin auth rejected: admin token not configured (fail closed)")
         raise HTTPException(status_code=401, detail="Authentication required")
 
-    raw = (authorization or "").strip()
-    token = raw[7:].strip() if raw[:7].lower() == "bearer " else raw
+    token = bearer_token(authorization)
 
     if not token:
         logger.warning("Admin auth rejected: missing token")

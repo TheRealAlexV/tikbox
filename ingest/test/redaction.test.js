@@ -102,7 +102,8 @@ async function main() {
   captured.length = 0;
   const wsConnector = new TikTokConnector({
     streamerHandle: 'someone',
-    backendWsUrl: AUTH_URL,
+    backendWsUrl: BASE_URL,
+    ingestToken: TOKEN,
     reconnectIntervalMs: 60000,
   });
   wsConnector.initWebSocket();

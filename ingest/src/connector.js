@@ -14,6 +14,9 @@ class TikTokConnector {
     this.streamerHandle = options.streamerHandle || process.env.TIKBOX_STREAMER_HANDLE || 'therealalexv';
     this.backendWsUrl = options.backendWsUrl || process.env.TIKBOX_BACKEND_INGEST_WS || 'ws://127.0.0.1:8980/ingest';
     this.eulerApiKey = options.eulerApiKey || process.env.EULER_API_KEY || '';
+    // The backend authenticates the handshake with this header. It is never
+    // appended to backendWsUrl: a URL token lands in the access log.
+    this.ingestToken = options.ingestToken || process.env.TIKBOX_INGEST_TOKEN || '';
     this.reconnectIntervalMs = options.reconnectIntervalMs || 5000;
     // Injectable so tests can drive connect failures and reconnects without a
     // live TikTok session.
@@ -33,7 +36,10 @@ class TikTokConnector {
 
   initWebSocket() {
     log.info(`[Ingest] Connecting to TikBox backend at ${log.redactUrl(this.backendWsUrl)}...`);
-    this.wsClient = new WebSocket(this.backendWsUrl);
+    const wsOptions = this.ingestToken
+      ? { headers: { Authorization: `Bearer ${this.ingestToken}` } }
+      : {};
+    this.wsClient = new WebSocket(this.backendWsUrl, wsOptions);
 
     this.wsClient.on('open', () => {
       this.isWsConnected = true;

@@ -245,21 +245,41 @@ def test_ingest_rejects_missing_token(ingest_token, client):
 
 def test_ingest_rejects_wrong_token(ingest_token, client):
     with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect("/ingest?token=wrong-token") as ws:
+        with client.websocket_connect(
+            "/ingest", headers={"Authorization": "Bearer wrong-token"}
+        ) as ws:
             pass
 
 
 def test_ingest_fails_closed_when_token_unset(monkeypatch, client):
     monkeypatch.setattr(config, "TIKBOX_INGEST_TOKEN", "", raising=False)
     with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect("/ingest?token=anything") as ws:
+        with client.websocket_connect(
+            "/ingest", headers={"Authorization": "Bearer anything"}
+        ) as ws:
             pass
 
 
-def test_ingest_accepts_correct_token(ingest_token, client):
-    # No exception == the handshake was accepted.
-    with client.websocket_connect(f"/ingest?token={ingest_token}") as ws:
+def test_ingest_accepts_bearer_header(ingest_token, client):
+    # No exception == the handshake was accepted. The token rides in the
+    # Authorization header, never in the URL.
+    with client.websocket_connect(
+        "/ingest", headers={"Authorization": f"Bearer {ingest_token}"}
+    ) as ws:
         pass
+
+
+def test_ingest_refuses_query_string_token(ingest_token, client):
+    """The query-string path is removed, not deprecated.
+
+    A *valid* token in ``?token=`` with no header must still be refused with
+    WS_1008 before accept(): a second accepted channel is the leak. Asserting
+    the close code (not just that it closed) pins the pre-accept rejection.
+    """
+    with pytest.raises(WebSocketDisconnect) as excinfo:
+        with client.websocket_connect(f"/ingest?token={ingest_token}") as ws:
+            pass
+    assert excinfo.value.code == 1008
 
 
 # ---------------------------------------------------------------------------

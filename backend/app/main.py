@@ -14,7 +14,7 @@ from .config import (
     SONG_TICKER_ENABLED,
     warn_if_auth_tokens_missing,
 )
-from .auth import verify_ingest_token
+from .auth import bearer_token, verify_ingest_token
 from .db import init_db
 from .event_bus import event_bus
 from .ingest_monitor import ingest_monitor
@@ -129,12 +129,14 @@ async def websocket_endpoint(websocket: WebSocket):
 async def websocket_ingest(websocket: WebSocket):
     """Ingest endpoint receiving normalized events from Node.js TikTok connector.
 
-    Authenticated by a shared token passed as ``?token=`` on the handshake: a
-    WebSocket client cannot reliably set an Authorization header on the upgrade,
-    and this endpoint lets an attacker forge gifts/points/scene switches, so the
-    check happens BEFORE the connection is accepted.
+    Authenticated by ``Authorization: Bearer <TIKBOX_INGEST_TOKEN>`` on the
+    handshake. This endpoint lets an attacker forge gifts/points/scene switches,
+    so the check happens BEFORE the connection is accepted. The query string is
+    not read for auth: a token in the URL is written to every access log, which
+    is the leak this header removes.
     """
-    if not verify_ingest_token(websocket.query_params.get("token", "")):
+    token = bearer_token(websocket.headers.get("authorization"))
+    if not verify_ingest_token(token):
         # Reject before accept: closes the handshake, never registers the socket.
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
