@@ -1,14 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
 from backend.app.main import app
-from backend.app.db import init_db
-
-@pytest.fixture(scope="session", autouse=True)
-def setup_test_db(tmp_path_factory):
-    test_db = tmp_path_factory.mktemp("data") / "test_tikbox.db"
-    import backend.app.config as config
-    config.DB_PATH = str(test_db)
-    init_db(str(test_db))
 
 @pytest.fixture
 def client():

@@ -120,7 +120,36 @@ def test_goal_manager_and_subathon_timer():
     assert new_remaining >= initial_remaining + 295.0
 
 @pytest.mark.asyncio
-async def test_actions_engine_event_processing(gamification_db):
+async def test_actions_engine_event_processing(gamification_db, monkeypatch):
+    # ``JockeyBoxClient.add_sound`` is the exact boundary SongQueueManager calls.
+    # Left live, ``base()`` probes up to 1 + JOCKEYBOX_PORT_SCAN URLs (11 by
+    # default) with a 5s timeout each against config.JOCKEYBOX_URL, so the test
+    # both opens sockets and inherits whatever answers on 127.0.0.1:17890.
+    from backend.app.livebox.jockeybox_client import JockeyBoxClient
+
+    sound_calls = []
+
+    async def fake_add_sound(self, path=None, url=None):
+        sound_calls.append((path, url))
+        return {"ok": True}
+
+    async def fake_close(self):
+        self._session = None
+
+    monkeypatch.setattr(JockeyBoxClient, "add_sound", fake_add_sound)
+    monkeypatch.setattr(JockeyBoxClient, "close", fake_close)
+
+    # The seeded ``default_ha_light_gift`` trigger fires on the gift event below
+    # and would POST to config.HA_URL (127.0.0.1:8123) with a 3s timeout, again
+    # making runtime and outcome depend on ambient network state.
+    ha_calls = []
+
+    async def fake_call_homeassistant(self, domain, service, service_data):
+        ha_calls.append((domain, service, service_data))
+        return {"status": "success", "http_status": 200, "response": {}}
+
+    monkeypatch.setattr(ActionsEngine, "_call_homeassistant", fake_call_homeassistant)
+
     engine = ActionsEngine(db_path=gamification_db)
     
     # Process gift event
@@ -132,6 +161,8 @@ async def test_actions_engine_event_processing(gamification_db):
     }
     actions = await engine.process_tiktok_event("gift", gift_payload)
     assert isinstance(actions, list)
+    # The seeded HA trigger must still fire through execute_action.
+    assert ha_calls and ha_calls[0][:2] == ("light", "turn_on")
 
     # Process chat command (!sr song name)
     chat_payload = {
@@ -143,3 +174,11 @@ async def test_actions_engine_event_processing(gamification_db):
     assert len(chat_actions) > 0
     assert chat_actions[0]["status"] == "queued"
     assert "Never Gonna Give You Up" in chat_actions[0]["title"]
+
+    # The call site must still dispatch to JockeyBox with the resolved URL, and
+    # the dispatched result must still be consumed (jockeybox_synced).
+    assert sound_calls and sound_calls[-1] == (
+        None,
+        "https://open.spotify.com/search/Never Gonna Give You Up",
+    )
+    assert chat_actions[0]["jockeybox_synced"] is True
