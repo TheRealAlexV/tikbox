@@ -12,6 +12,7 @@ import sqlite3
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app import config
 from backend.app.main import app
 
 
@@ -75,8 +76,13 @@ def test_overlay_timer_and_auction_control(client):
     assert r.json()["payload"]["action"] == "off"
 
 
-def test_stream_deck_non_ws_keys_resolve(client):
-    """Every REST endpoint called by plugin/app.js must answer (not 404)."""
+def test_stream_deck_non_ws_keys_resolve(client, jockeybox_session):
+    """Every REST endpoint called by plugin/app.js must answer (not 404).
+
+    This only proves the route resolves. What the JockeyBox keys *forward* is
+    asserted by the tests below, because the route turns a transport failure
+    into a 200 and a status-code assertion therefore proves neither branch.
+    """
     calls = [
         ("/api/tts/mute", {"muted": True}),
         ("/api/tts/skip", None),
@@ -95,6 +101,68 @@ def test_stream_deck_non_ws_keys_resolve(client):
     for path, body in calls:
         r = client.post(path) if body is None else client.post(path, json=body)
         assert r.status_code == 200, f"{path} -> {r.status_code}: {r.text[:120]}"
+
+
+def test_skip_forwards_stop_all(client, jockeybox_session):
+    """The skip key must stop JockeyBox playback, not merely answer 200.
+
+    JockeyBox has no skip route, so "skip" is forwarded as the documented
+    ``POST /stop-all``.
+    """
+    r = client.post("/api/jockeybox/skip")
+    assert r.status_code == 200
+    assert r.json()["jockeybox"] == {"forwarded": True, "jockeybox": {}}
+    assert jockeybox_session.calls == [
+        ("GET", f"{config.JOCKEYBOX_URL}/cues"),
+        ("POST", f"{config.JOCKEYBOX_URL}/stop-all"),
+    ]
+
+
+def test_toggle_pause_forwards_playpause_to_deck_a(client, jockeybox_session):
+    """Seed a queued song first: with an empty queue the route takes its idle
+    branch, and a test that only ran that branch would pass even if the real
+    forward sent the wrong action."""
+    from backend.app.db import get_connection
+
+    seeded = client.post(
+        "/api/jockeybox/request",
+        json={"user_id": "u_toggle", "username": "alex", "query": "toggle test"},
+    )
+    assert seeded.status_code == 200
+    song_id = seeded.json()["id"]
+    try:
+        r = client.post("/api/jockeybox/toggle-pause")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == "success"
+        # The paused branch reports nothing about the forward: routers/jockeybox.py
+        # computes ``forwarded`` on line 134 and then omits it from the response,
+        # so the recorder is the only evidence the key reached the transport.
+        assert "jockeybox" not in body
+        assert jockeybox_session.calls[-1] == (
+            "POST",
+            f"{config.JOCKEYBOX_URL}/transport/a/playpause",
+        )
+    finally:
+        conn = get_connection()
+        try:
+            conn.execute("DELETE FROM song_requests WHERE id = ?", (song_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def test_skip_reports_degraded_forward_when_jockeybox_is_absent(client, jockeybox_session):
+    """The documented degraded branch: the queue still updates, the forward is
+    reported as failed. This is asserted here so the success path above cannot
+    be satisfied by a silent no-op."""
+    jockeybox_session.down = True
+    r = client.post("/api/jockeybox/skip")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "success"
+    assert body["jockeybox"]["forwarded"] is False
+    assert "no JockeyBox answered" in body["jockeybox"]["error"]
 
 
 def test_ws_ignores_unknown_frame_with_log(client, caplog):

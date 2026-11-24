@@ -18,12 +18,60 @@ def test_healthz_livebox_spec(client):
     assert isinstance(data["uptime_s"], (int, float))
     assert data["uptime_s"] >= 0
 
-def test_auth_verify_fallback(client):
+def _pin_authbot(monkeypatch, verdict):
+    """Pin the authbotlive HTTP boundary; returns the tokens it was asked about.
+
+    ``verify_token`` swallows every exception into ``None``, so a real outbound
+    connect is invisible to the caller: it cannot fail the test, only slow it
+    down and depend on a LAN address. Patching the client's method keeps the
+    router's branch logic under test and makes the verdict explicit.
+    """
+    from backend.app import authbot_client as authbot_module
+
+    seen = []
+
+    async def _verify(token):
+        seen.append(token)
+        return verdict
+
+    monkeypatch.setattr(authbot_module.authbot_client, "verify_token", _verify)
+    return seen
+
+
+def test_auth_verify_fallback(client, monkeypatch):
+    """authbot is consulted first; when it offers no verdict the dev-token
+    fallback answers."""
+    seen = _pin_authbot(monkeypatch, None)
     response = client.post("/api/auth/verify", json={"token": "tok_dev_test123"})
     assert response.status_code == 200
     data = response.json()
     assert data["valid"] is True
     assert data["role"] == "admin"
+    assert seen == ["tok_dev_test123"], "authbot must be consulted, not bypassed"
+
+
+def test_auth_verify_accepts_authbot_verdict(client, monkeypatch):
+    _pin_authbot(
+        monkeypatch,
+        {"valid": True, "user_id": "u_42", "username": "alexvanino", "role": "operator"},
+    )
+    response = client.post("/api/auth/verify", json={"token": "real-token"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["valid"] is True
+    assert data["user_id"] == "u_42"
+    assert data["username"] == "alexvanino"
+    assert data["role"] == "operator"
+
+
+def test_auth_verify_rejects_unknown_token(client, monkeypatch):
+    """The reject path: no authbot verdict and not a dev token."""
+    _pin_authbot(monkeypatch, None)
+    response = client.post("/api/auth/verify", json={"token": "nope"})
+    assert response.status_code == 200
+    data = response.json()
+    assert data["valid"] is False
+    assert data["error"] == "Invalid token"
 
 def test_overlay_settings_read_write(client):
     settings = {

@@ -43,12 +43,22 @@ live_only = pytest.mark.skipif(not LIVE, reason="needs the live app (TIKBOX_LIVE
 # ---------------------------------------------------------------- SSRF guard
 
 
-def test_webhook_rejects_loopback():
+def test_webhook_rejects_loopback(monkeypatch):
+    def fake_getaddrinfo(host, port, **kwargs):
+        assert host == "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     with pytest.raises(ValueError, match="blocked address"):
         validate_webhook_url("https://127.0.0.1/hook")
 
 
-def test_webhook_rejects_link_local_metadata():
+def test_webhook_rejects_link_local_metadata(monkeypatch):
+    def fake_getaddrinfo(host, port, **kwargs):
+        assert host == "169.254.169.254"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", 0))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
     with pytest.raises(ValueError, match="blocked address"):
         validate_webhook_url("https://169.254.169.254/latest/meta-data/")
 

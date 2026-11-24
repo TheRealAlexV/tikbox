@@ -119,3 +119,81 @@ def client():
 
     with TestClient(app) as c:
         yield c
+
+
+# --- JockeyBox transport boundary -------------------------------------------
+# ``POST /api/jockeybox/skip`` and ``/toggle-pause`` build a JockeyBoxClient and
+# forward to the real app over HTTP. The route degrades a transport failure into
+# a 200, so a test that only checks the status code cannot tell a working
+# forward from a silent no-op -- and it scans real ports while trying. Replacing
+# the client's session keeps the client's own code (``base()`` discovery plus
+# the transport request) in the path, records the exact request issued, and
+# touches no socket.
+
+
+class _FakeJockeyBoxResponse:
+    def __init__(self, status, body):
+        self.status = status
+        self._body = body
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc_info):
+        return False
+
+    async def text(self):
+        return self._body
+
+    async def json(self, content_type=None):
+        import json
+
+        return json.loads(self._body)
+
+
+class FakeJockeyBoxSession:
+    """aiohttp-shaped session that answers locally and records ``(method, url)``.
+
+    Set ``down = True`` to make every request raise ``ClientConnectionError``,
+    which is the degraded case (no JockeyBox answering).
+    """
+
+    closed = False
+
+    def __init__(self):
+        self.calls = []
+        self.down = False
+
+    def _respond(self, url):
+        import aiohttp
+
+        if self.down:
+            raise aiohttp.ClientConnectionError(f"connection refused: {url}")
+        return _FakeJockeyBoxResponse(200, "{}")
+
+    def get(self, url, headers=None):
+        self.calls.append(("GET", url))
+        return self._respond(url)
+
+    def request(self, method, url, json=None, headers=None):
+        self.calls.append((method, url))
+        return self._respond(url)
+
+    async def close(self):
+        pass
+
+
+@pytest.fixture
+def jockeybox_session(monkeypatch):
+    """Pin the JockeyBox boundary; returns the recorder for assertions."""
+    import backend.app.livebox.jockeybox_client as jockeybox_client
+
+    session = FakeJockeyBoxSession()
+
+    async def _fake_get_session(self):
+        return session
+
+    monkeypatch.setattr(
+        jockeybox_client.JockeyBoxClient, "_get_session", _fake_get_session
+    )
+    return session

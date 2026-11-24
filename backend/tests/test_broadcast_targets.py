@@ -307,7 +307,7 @@ def test_overlay_layer_registers_handlers():
         assert frame_type in handled, f"{frame_type} has no overlay handler"
 
 
-def test_every_emitted_frame_type_is_handled(client):
+def test_every_emitted_frame_type_is_handled(client, jockeybox_session):
     handled = _handled_types()
     recorder = client.recorder
 
