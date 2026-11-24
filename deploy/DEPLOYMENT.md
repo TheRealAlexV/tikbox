@@ -4,7 +4,7 @@ TikBox is two processes and a static overlay directory:
 
 - **`tikbox-api`** — one uvicorn worker (FastAPI) serving HTTP *and* every WebSocket
   route on a single port. Binds **`127.0.0.1`**, never a LAN address
-  (`package.json:7`).
+  (`deploy/tikbox.service:19`).
 - **`tikbox-ingest`** — a Node daemon that holds the TikTok Live connection and
   forwards normalized events into the API over `/ingest`.
 - **overlays** — plain HTML/JS under `frontend/overlays/`, served by the API.
@@ -15,10 +15,14 @@ the CT.
 
 | Item | Value | Verified in |
 |---|---|---|
-| CT | `112`, hostname `tikbox`, Debian 12 LXC, 4 cores / 4096 MB / 8 GB `ceph-ssd` | `deploy/provision-ct.sh:15-22` |
-| Internal IP | `10.100.0.12/22`, gw `10.100.0.1`, DNS `10.100.0.2` | `deploy/provision-ct.sh:17-19` |
-| Public name | `tikbox.therealalexv.com` | `backend/app/config.py:95-105` (CORS allow-list) |
-| API port | `8980` (HTTP + all WS), bound `127.0.0.1` | `backend/app/config.py:8`, `package.json:7` |
+| Host | `pve01`, unprivileged LXC **CT 146** | `pct config 146` on pve01 |
+| CT | hostname `tikbox`, **Ubuntu 24.04**, 4 cores / 4096 MB / 8 GB `ceph-ssd` | `pct config 146` |
+| Internal IP | `10.100.0.46/22`, gw `10.100.0.1`, resolver `10.100.0.2` | `pct config 146` |
+| Toolchain | Python **3.12.3**, Node **22.23.5** (NodeSource), nginx **1.24.0**, certbot **2.9.0** + `dns-cloudflare` | `python3 -V`, `node -v`, `nginx -v`, `certbot --version` on CT 146 |
+| Public name | `tikbox.therealalexv.com` → CNAME `hq.vaninollc.com` → `173.70.82.56`, **proxied false** (grey cloud) | Cloudflare; `dig @1.1.1.1` returns the CNAME, not a Cloudflare A record |
+| Internal name | same FQDN → CNAME `ingress-ex.vaninollc.com` → `10.200.4.12`, TTL 3600 | `dig @10.100.0.2`, `dig @10.100.0.1` |
+| Public terminator | `web01` (CT 102, `10.200.4.12`): own LE cert, `proxy_pass https://10.100.0.46:443` | `/etc/nginx/sites-available/tikbox.therealalexv.com` on web01 |
+| API port | `8980` (HTTP + all WS), bound `127.0.0.1` | `backend/app/config.py:8`, `deploy/tikbox.service:19` |
 | `8981` | Declared, **not bound** by the backend. Only a compose host mapping and a legacy plugin default | `backend/app/config.py:9`, `docker-compose.yml:48` |
 | `8982` | Declared, **not bound** by the backend | `backend/app/config.py:10` |
 | SQLite | `/home/alex/TikBox/data/tikbox.db` | `backend/app/config.py:12` |
@@ -32,12 +36,63 @@ the CT.
 
 ---
 
+## Read this first: two failures that look like something else
+
+### Euler needs a Business plan — an empty ingest is not a missing key
+
+`EULER_API_KEY` is **empty on the live CT, and that is the known state**, not a
+misconfiguration to chase. The signature route the connector calls rejects every tier below
+Business:
+
+```text
+[Ingest] Failed to connect to TikTok Live for @therealalexv: [Empty Payload]
+[fetchWebcastSignatureFromEulerRoute] Failed to sign a request: This endpoint requires a
+Business plan. Purchase one at https://www.eulerstream.com/pricing.. Retrying in 5s...
+```
+
+preceded by `{"name":"SignatureMissingTokensError","reason":"Empty Payload"}`. The daemon
+still starts, attaches to the backend, and retries every 5 s, so `systemctl status
+tikbox-ingest` reports `active` and the journal shows a live process. No TikTok event ever
+arrives. A key bought on a lower tier prints the same line — the failure is the plan, not
+the key's presence. Treat ingest as **connected but empty** until a Business key is set.
+
+### `tiktok-live-connector@2.5.0` is ESM — the class lives on `legacy`
+
+The package is `"type": "module"` and its main entry exports protobuf types only, so a bare
+`require('tiktok-live-connector')` yields something that is not the connection class:
+
+```text
+TypeError: WebcastPushConnection is not a constructor
+    at TikTokConnector.initTikTokConnection (/home/alex/TikBox/ingest/src/connector.js:61:23)
+    at TikTokConnector.start (/home/alex/TikBox/ingest/src/connector.js:20:10)
+```
+
+The import must be the `legacy` subpath — `require('tiktok-live-connector/legacy')`
+(`ingest/src/connector.js:10`). Nothing fails until the daemon first runs, so a deploy looks
+finished for hours before this shows up.
+
+---
+
 ## 0. Prerequisites
 
-### On the CT (`tikbox`, `10.100.0.12`)
+### On the CT (`tikbox`, `10.100.0.46`)
 
-- Debian 12, `python3`, `python3-venv`, `nginx`, `certbot`,
-  `python3-certbot-dns-cloudflare`, `node` 20+ (22 recommended), `git` optional.
+- **Ubuntu 24.04 — not Debian 12.** Both units run the venv interpreter
+  (`deploy/tikbox.service:19`), and that venv is Python **3.12**. Debian 12 ships Python 3.11
+  and has no 3.12 in any repository, so a Debian 12 CT cannot start `tikbox.service`: the unit
+  path resolves, the interpreter behind it does not exist. Ubuntu 24.04 ships Python 3.12.3,
+  which is what CT 146 runs.
+- Packages: `python3`, `python3-venv`, `nginx`, `certbot`,
+  `python3-certbot-dns-cloudflare`, `git` optional.
+- **Node 22 from NodeSource.** Ubuntu's own `nodejs` is 18; `tiktok-live-connector@2.5.0`
+  declares `"engines": {"node": ">=20.0.0"}`. Install 22 explicitly:
+
+  ```bash
+  curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+  sudo apt-get install -y nodejs
+  node -v    # v22.23.5
+  ```
+
 - The repo checked out at `/home/alex/TikBox`, owned by `alex`.
 - Outbound HTTPS to `acme-v02.api.letsencrypt.org` and the Cloudflare API.
 
@@ -56,8 +111,10 @@ the CT.
 - A Cloudflare API token scoped to `therealalexv.com` with **DNS:Edit**, for certbot.
 - The `vaninollc-deploy` conventions for this estate: IPs are recorded in NetBox, and a
   service is either **public** (explicit Cloudflare `CNAME → hq.vaninollc.com`) or
-  **internal** (no Cloudflare record; the name resolves to `10.100.0.12`). Section 3
-  applies that rule to TikBox.
+  **internal** (no Cloudflare record; the name resolves through BIND to an internal
+  address). TikBox needs **both**: the public CNAME for the name, and an internal CNAME in
+  `therealalexv.com` so LAN clients — the streaming rig included — can resolve it. Section 3
+  covers both records.
 
 ---
 
@@ -88,7 +145,7 @@ Where each value goes:
 | File | Key | Read by |
 |---|---|---|
 | `/home/alex/TikBox/.env` | `TIKBOX_ADMIN_TOKEN` | `backend/app/config.py:25` |
-| `/home/alex/TikBox/.env` | `TIKBOX_INGEST_TOKEN` | `backend/app/config.py:26` and `ingest/src/index.js:10` |
+| `/home/alex/TikBox/.env` | `TIKBOX_INGEST_TOKEN` | `backend/app/config.py:26` and `ingest/src/index.js:11` |
 | `plugin/com.alex.tikbox.sdPlugin/config.json` | `adminToken` | the Stream Deck plugin |
 
 Both systemd units load the **same** `EnvironmentFile` (`deploy/tikbox.service:18`,
@@ -113,35 +170,59 @@ the plugin's `config.json`.
 
 ## 2. Create the CT
 
-Dry run first, then apply. The script changes nothing without `--apply`
-(`deploy/provision-ct.sh:5-9`).
+The live CT is **146** on **pve01**. `112` is taken — it is `mcp-gateway` on pve04 — and
+`10.100.0.12` is `intweb01` (CT 301), so neither value in older notes is reusable. Do not
+copy an id or an address out of this document; **look one up**:
 
 ```bash
-cd /home/alex/TikBox/deploy
-./provision-ct.sh                 # prints the plan, changes nothing
-sudo ./provision-ct.sh --apply    # creates CT 112
+for n in pve01 pve02 pve03 pve04; do ssh $n pct list; done
 ```
 
-Override with environment variables if a value differs:
-`CTID`, `CT_HOSTNAME`, `PVE_NODE`, `CEPH_STORAGE`, `DISK_GB`, `CORES`, `MEMORY_MB`,
-`BRIDGE` (`deploy/provision-ct.sh:35-46`).
-
-Before the CT exists, confirm the address is free and record it:
+Pick an id that is absent from every node's list, then create the CT from an Ubuntu 24.04
+template (present on pve01 as `local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst`):
 
 ```bash
-ping -c1 -W1 10.100.0.12 || echo "free"
+pct create <free-id> local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst \
+  --hostname tikbox --cores 4 --memory 4096 --swap 512 \
+  --rootfs ceph-ssd:8 --unprivileged 1 --features nesting=1,keyctl=1 \
+  --net0 name=eth0,bridge=vmbr0,ip=<free-ip>/22,gw=10.100.0.1 \
+  --nameserver 10.100.0.2 --searchdomain vaninollc.com --onboot 1
 ```
 
-Reserve `10.100.0.12` in NetBox under the INFRA prefix `10.100.0.0/22`, then record the
-CT against it. Every other `vaninollc-deploy` service expects to find this address in
-NetBox; skipping it breaks DNS review later.
+`deploy/provision-ct.sh` still defaults to `CTID=112`, `CT_IP=10.100.0.12` and a
+**Debian 12** template (`deploy/provision-ct.sh:37,48,52`). Running it unmodified rebuilds the
+wrong machine — the CT that cannot start the units. Either override before running
+(`CTID=<free> CT_IP=<free>/22 TEMPLATE=local:vztmpl/ubuntu-24.04-standard_24.04-2_amd64.tar.zst
+sudo -E ./provision-ct.sh --apply`) or run `pct create` by hand as above. The script itself
+needs updating; that is tracked separately.
+
+**The address must be verified free cluster-wide, not just pinged.** A stopped CT keeps its
+static address and answers nothing, so a clean `ping` proves very little:
+
+```bash
+ping -c1 -W1 <free-ip> || echo "nothing answers"
+grep -rn '<free-ip>' /etc/pve/nodes/*/lxc/*.conf      # run on any cluster node
+```
+
+Only an address that appears in no CT config and answers no ping is free. Then reserve it in
+NetBox under the INFRA prefix `10.100.0.0/22` and record the CT against it. Skipping the
+NetBox record breaks DNS review later, because every other `vaninollc-deploy` service looks
+the address up there.
 
 ---
 
 ## 3. DNS: TikBox is a public service
 
 **Decision: public.** `tikbox.therealalexv.com` gets an explicit Cloudflare
-`CNAME → hq.vaninollc.com`, proxied.
+`CNAME → hq.vaninollc.com`, **proxied `false`** (grey cloud). Record id
+`bd6014fc489172af2fab406eb6f5c0e1` in the `therealalexv.com` zone.
+
+**Unproxied is not cosmetic.** web01 terminates TLS for this name with its own Let's
+Encrypt certificate and proxies to the CT over TLS. With the orange cloud on, Cloudflare
+would answer instead, terminate TLS with its own certificate, and the CT's certificate —
+the one web01 verifies with `proxy_ssl_verify on` — would never be presented. Grey cloud
+also keeps the ACME HTTP-01 path off the table, which is fine: both certificates are
+DNS-01.
 
 Why: the operator drives TikBox remotely (Stream Deck at the desk, `curl` and the
 settings UI from anywhere), and the Windows rig is not guaranteed to route to the INFRA
@@ -160,31 +241,73 @@ creates the `_acme-challenge` record inside that zone and fails immediately if i
 absent. The single-"alex" spelling `therealexv.com` is **not** a registered zone: never
 use it in a vhost, a certificate path or a `certbot -d` argument.
 
-Add the record in the `therealalexv.com` zone:
+Add the public record in the `therealalexv.com` zone:
 
 ```text
-tikbox.therealalexv.com   CNAME   hq.vaninollc.com   (proxied)
+tikbox.therealalexv.com   CNAME   hq.vaninollc.com   proxied=false
 ```
 
-That is the only DNS record TikBox needs. There is no internal name and no LAN origin:
-the API binds `127.0.0.1` only (`package.json:7`), so the HTTPS vhost on the CT is the
-single entry point for every client. A machine on the LAN uses the same public hostname
-over the same vhost; it does not get a second name or a second port. Overlay pages derive
-their `wss://` URL from `window.location`
-(`frontend/overlays/overlay-client.js`), so whatever hostname loads the page is the
-hostname the socket uses. Nothing to add.
+Then add the **internal** record in the same zone, which is what makes the name resolvable
+on the LAN at all:
+
+```text
+tikbox.therealalexv.com   CNAME   ingress-ex.vaninollc.com   TTL 3600
+```
+
+Managed in NetBox (zone `therealalexv.com`, zid 49, no `unmanaged` tag) and pushed by
+`notify-bind.py` to BIND on `10.100.0.2` and `10.100.0.36`. OPNsense Unbound on `10.100.0.1`
+needs **no** change: it forwards that zone to BIND, so the record appears there for free.
+
+### Why the internal record is not optional
+
+Without it, LAN clients cannot resolve `tikbox.therealalexv.com` at all — the public record
+is only visible to resolvers that reach Cloudflare, and an internal client asking an internal
+resolver gets NXDOMAIN or an unrelated answer. The failure mode is cruel: the public URL is
+healthy from a phone on mobile data and from `dig @1.1.1.1`, while every OBS browser source
+on the streaming rig fails to connect. Overlay pages derive their `wss://` URL from
+`window.location` (`frontend/overlays/overlay-client.js:21`), so a name that does not resolve
+inside the LAN means a blank overlay, a reconnect loop, and no useful error in OBS — the page
+simply never loads. Check the internal answer before blaming the overlay:
+
+```bash
+dig +short @10.100.0.2 tikbox.therealalexv.com     # expect ingress-ex.vaninollc.com. / 10.200.4.12
+dig +short @10.100.0.1 tikbox.therealalexv.com     # same answer via Unbound forwarding
+```
+
+Both records point at the same name and the same web01 origin. There is no separate internal
+hostname and no separate port: clients on either path reach `10.200.4.12:443`.
 
 ---
 
 ## 4. nginx and TLS
 
-### Topology correction
+### The two hops
 
-The previous revision of this runbook proxied from `web01` to `10.100.0.12:8980`. That no
-longer works: the API binds `127.0.0.1` (`package.json:7`), so nothing off-box can reach
-`8980`. **nginx must run on the TikBox CT itself** and proxy to `127.0.0.1:8980`.
+The name is served by **two** nginx instances. Both matter; forgetting either breaks the
+deploy in a way that looks like an application bug.
 
-### Install the vhost
+1. **web01** (CT 102, `10.200.4.12`, VLAN 53) is the public terminator. Its vhost
+   `/etc/nginx/sites-available/tikbox.therealalexv.com` holds web01's own Let's Encrypt
+   certificate for the name (expires 2027-02-22) and proxies to the CT over **TLS**:
+   `proxy_pass https://10.100.0.46:443`, verified with `proxy_ssl_verify on` against
+   `/etc/ssl/certs/ca-certificates.crt`, `proxy_ssl_server_name on`, depth 3. The CT has no
+   `:80` listener, so the internal hop is never downgraded to plain HTTP.
+2. **CT 146** holds `/etc/nginx/sites-available/tikbox.therealalexv.com.conf` with its own
+   Let's Encrypt certificate for the same name and `proxy_pass http://127.0.0.1:8980`
+   (`upstream tikbox_api`). The app binds loopback; this is the only process that can reach
+   it.
+
+web01 must keep the same WebSocket locations as the CT, or overlays and ingest go dark one
+hop earlier than expected: `/ws`, `/events/ws`, `/overlay/ws`, `/ingest` each need
+`proxy_set_header Upgrade $http_upgrade`, `Connection $http_upgrade`, and
+`proxy_http_version 1.1`. The audio path (`/api/tts/audio/`, `/api/v1/tts/audio/`) needs
+`proxy_buffering off` on both hops, or playback stutters and the TTS stream arrives late.
+
+**The web01 vhost must not be `default_server`.** That box serves 116 `server_name` entries;
+the `default` site owns `default_server` on 80 and 443, so an unknown Host lands there, not
+on TikBox. Never add `default_server` to this file to "make it work".
+
+### Install the CT vhost
 
 ```bash
 sudo cp /home/alex/TikBox/deploy/nginx-tikbox.therealalexv.com.conf \
@@ -194,23 +317,28 @@ sudo ln -sf /etc/nginx/sites-available/tikbox.therealalexv.com.conf \
 sudo nginx -t && sudo systemctl reload nginx
 ```
 
-The file defines one server block, and one origin:
+The file defines one server block and one origin:
 
 1. `443` for `tikbox.therealalexv.com` — the operator API **and** the overlays. TLS is
-   terminated here; auth is the app's Bearer check.
+   terminated here as well as at web01; auth is the app's Bearer check.
 
 Overlay pages derive their WebSocket URL from `window.location`
-(`frontend/overlays/overlay-client.js:resolveWsUrl`), so an `https` page opens
-`wss://tikbox.therealalexv.com/ws` — same origin, no extra port. That is why the old
-`10.100.0.12:8980` plain-HTTP overlay origin is gone: it existed only to feed a
-hardcoded `ws://<host>:8980/ws`. If the CT's IP changes, nothing in the vhost moves.
+(`frontend/overlays/overlay-client.js:21`), so an `https` page opens
+`wss://tikbox.therealalexv.com/ws` — same origin, no extra port, and the same path through
+both hops.
 
-### Certificate
+### Certificates
 
-One certificate per domain, no wildcards:
+Two certificates exist for one name, both DNS-01, both renewed by the certbot timer: web01's
+(public terminator, expires 2027-02-22) and the CT's. Check both:
 
-The zone must already exist in Cloudflare (Section 3) or this exits non-zero before any
-DNS write is attempted.
+```bash
+openssl x509 -enddate -noout -in /etc/letsencrypt/live/tikbox.therealalexv.com/cert.pem   # on web01
+openssl x509 -enddate -noout -in /etc/letsencrypt/live/tikbox.therealalexv.com/cert.pem   # on CT 146
+```
+
+Create the CT's certificate with the Cloudflare DNS plugin (Section 3 zone must exist or this
+exits non-zero before any DNS write):
 
 ```bash
 sudo certbot --dns-cloudflare \
@@ -220,7 +348,8 @@ sudo certbot --dns-cloudflare \
 ```
 
 `-d` takes the double-"alex" spelling only. The certificate lands in
-`/etc/letsencrypt/live/tikbox.therealalexv.com/`, which is the path the vhost expects.
+`/etc/letsencrypt/live/tikbox.therealalexv.com/`, which is the path both vhosts expect on
+their own host.
 
 `cloudflare.ini` holds the scoped token:
 
@@ -253,7 +382,7 @@ chmod 600 .env
 Create it before first start if you want the API usable. The service **does start
 without it**: `EnvironmentFile=-...` and `env_file.required: false` both treat the file
 as optional. With no `.env`, `TIKBOX_ADMIN_TOKEN` is unset and the backend fails closed
-(`backend/app/auth.py:52`): every mutating route returns `401 Authentication required`.
+(`backend/app/auth.py:53`): every mutating route returns `401 Authentication required`.
 That is the intended behaviour, not a bug to chase. The same applies to the ingest
 daemon, which exits `1` on a missing `TIKBOX_INGEST_TOKEN`.
 
@@ -292,6 +421,17 @@ TIKBOX_WEBHOOK_ALLOW_HOSTS=
 `TIKBOX_WS_PORT` and `TIKBOX_OVERLAY_PORT` are read into config but **nothing binds
 them**. Setting them changes nothing.
 
+**`TIKBOX_BACKEND_INGEST_WS` must be set explicitly on a bare-metal deploy.** The value
+shipped in `.env.example:65` is `ws://tikbox-api:8980/ingest` — `tikbox-api` is the
+docker-compose service name, which does not resolve inside the CT. The daemon's fallback
+default is `ws://127.0.0.1:8980/ingest` (`ingest/src/index.js:23-24`), but a copied
+`.env` wins over the fallback, so set `ws://127.0.0.1:8980/ingest` in `/home/alex/TikBox/.env`
+(that is what CT 146 runs). With the Docker hostname in place the daemon fails DNS resolution
+on every retry and never attaches.
+
+**`EULER_API_KEY` stays empty until a Business plan exists.** See "Read this first". The
+daemon runs and retries; TikTok events simply never appear.
+
 ### Backend
 
 ```bash
@@ -314,20 +454,35 @@ the one path re-opened read-write by the sandbox (`ReadWritePaths=`,
 
 ### Ingest
 
+`ingest/` is an npm workspace of the repo root (`package.json:13-15`), so dependencies
+install into `/home/alex/TikBox/node_modules`, not `ingest/node_modules`. Run it from the
+root:
+
 ```bash
-cd /home/alex/TikBox/ingest
-npm install --no-audit --no-fund
+cd /home/alex/TikBox
+npm install --no-audit --no-fund          # resolves the ingest workspace too
 
 sudo cp /home/alex/TikBox/deploy/tikbox-ingest.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now tikbox-ingest
 ```
 
+The daemon **must** import the connection class from the `legacy` subpath —
+`require('tiktok-live-connector/legacy')` (`ingest/src/connector.js:10`). `2.5.0` is
+`"type": "module"` and its main entry exports protobuf types only, so the bare import throws
+`TypeError: WebcastPushConnection is not a constructor` the first time the daemon runs. See
+"Read this first".
+
+All logging goes through `ingest/src/redact.js`; nothing else may touch `console` (a test
+asserts it), so the ingest token cannot reach a log line from the daemon.
+
 The unit `Requires=tikbox.service` and is ordered `After=` it
 (`deploy/tikbox-ingest.service:7-9`), so stopping the API stops ingest too. The daemon
 appends `?token=` itself and exits non-zero if the token is missing
-(`ingest/src/index.js:10-27`) — a crash-looping ingest service is almost always a missing
-or mismatched token, not a code fault.
+(`ingest/src/index.js:12-27`) — a crash-looping ingest service is almost always a missing
+or mismatched token, not a code fault. Note that uvicorn's own access log still records the
+`/ingest?token=…` request line on each reconnect; that is the API's log, not the daemon's,
+and it is why the query-string secret must never be reused as the admin token.
 
 ### Docker alternative
 
@@ -341,7 +496,10 @@ run it and the systemd units at the same time — both want port 8980.
 
 Add each overlay you want as a **Browser** source. Everything is on the one public origin:
 the page is served over HTTPS and its WebSocket is `wss://tikbox.therealalexv.com/ws`, same
-origin, no extra port. Nothing has to be exposed on the LAN for OBS.
+origin, no extra port. Nothing has to be exposed on the LAN for OBS — but the rig must be able
+to **resolve** `tikbox.therealalexv.com`, which is what the internal DNS record in Section 3
+provides. On the rig, `nslookup tikbox.therealalexv.com` must return `ingress-ex.vaninollc.com`
+/ `10.200.4.12`; if it returns a public address or nothing, fix DNS before touching OBS.
 
 | Overlay | URL |
 |---|---|
@@ -514,8 +672,17 @@ curl -s https://tikbox.therealalexv.com/healthz
 curl -s -o /dev/null -w '%{http_code}\n' https://tikbox.therealalexv.com/overlays/hud
 ```
 
-A `502` means nginx is up and uvicorn is not. A `521`/`525` means Cloudflare cannot reach
-the origin (TLS or firewall), not an app fault.
+A `502` means nginx is up and uvicorn is not. A `521`/`525` means the edge cannot reach the
+origin (TLS or firewall), not an app fault. Then prove the **internal** path separately,
+because a healthy public URL says nothing about the LAN:
+
+```bash
+dig +short @10.100.0.2 tikbox.therealalexv.com   # ingress-ex.vaninollc.com. + 10.200.4.12
+curl -s https://tikbox.therealalexv.com/healthz  # from the rig, not from the CT
+```
+
+A blank overlay on the rig with a green public URL is almost always the second command
+failing to resolve, not an overlay bug (Section 3).
 
 ### WebSocket contract
 
@@ -626,26 +793,32 @@ without binding, so validation succeeds regardless.
 
 ---
 
-## Appendix A — what the previous revision got wrong
+## Appendix A — what earlier revisions got wrong
 
 | Old claim | Reality | Source |
 |---|---|---|
-| nginx on `web01` proxies to `10.100.0.12:8980` | API binds `127.0.0.1`; nginx must run on the CT | `package.json:7` |
+| CT `112`, `10.100.0.12`, Debian 12 | CT **146** on pve01, `10.100.0.46/22`, **Ubuntu 24.04** — `112` is `mcp-gateway` on pve04, `.12` is `intweb01` (CT 301), and Debian 12 has no Python 3.12 for the units' venv | `pct config 146`; `python3 -V` → 3.12.3 |
+| Node 18 is enough | Ubuntu's `nodejs` is 18; `tiktok-live-connector@2.5.0` declares `engines.node >= 20`. Node 22.23.5 comes from NodeSource | dependency package.json on CT 146, `node -v` |
+| Public CNAME is proxied | `proxied=false`; web01 terminates TLS and the CT's cert must be presented and verified | Cloudflare record `bd6014fc489172af2fab406eb6f5c0e1`; `dig @1.1.1.1` shows the CNAME |
+| nginx on `web01` proxies to `10.100.0.12:8980` | Two hops: web01 terminates TLS and proxies `https://10.100.0.46:443`; the CT's nginx proxies `127.0.0.1:8980` | web01 + CT vhosts, `deploy/tikbox.service:19` |
+| A public name is all the DNS needed | LAN clients need the internal CNAME `→ ingress-ex.vaninollc.com` (`10.200.4.12`) or nothing resolves and every OBS source stays blank | `dig @10.100.0.2` and `@10.100.0.1` |
 | Ports 8980, 8981, 8982 are three listeners | One uvicorn on 8980 serves HTTP and every WS route; 8981/8982 are never bound | `backend/app/config.py:8-10`, `backend/app/main.py:99-128` |
-| No authentication | Bearer admin token + ingest token, both fail closed | `backend/app/auth.py`, `backend/app/main.py:137-141` |
+| No authentication | Bearer admin token + ingest token, both fail closed | `backend/app/auth.py:53`, `backend/app/main.py:137-141` |
 | `backend/.venv` | `/home/alex/TikBox/.venv` | `deploy/tikbox.service:19` |
 | `pytest backend/tests` from the repo root | `cd backend && PYTHONPATH=. ../.venv/bin/pytest -q` | `pytest.ini`, `backend/tests/conftest.py` |
-| Overlays at `http://localhost:8982` | Overlays at `:8980/overlays/<name>`; the client derives `wss://<page-host>/ws` from `window.location` | `overlay-client.js`, `overlay.py:147-167` |
+| Overlays at `http://localhost:8982` | Overlays at `:8980/overlays/<name>`; the client derives `wss://<page-host>/ws` from `window.location` | `overlay-client.js:21`, `overlay.py:147-167` |
 | Integrations are stubs / unspecified | OBS `:4455`, JockeyBox `:17890`+probe, ShockBox `:8972`, ShutterBox pipe/`47821`/`47822` | `backend/app/config.py:61-90`, `backend/app/livebox/` |
 | Plugin install is "copy the folder" | Gated `deploy.js`: quit → dry run → `--write` → set token → relaunch | `plugin/deploy.js:1-17` |
 
 ### Not verified / open
 
-- The exact Cloudflare → origin path beyond the `CNAME → hq.vaninollc.com` convention
-  (whether the ingress terminates TLS before the CT) depends on estate config not in this
-  repo.
+- The exact Cloudflare → origin path is now known for this service (public CNAME is
+  unproxied, ingress to origin is web01's own nginx on `10.200.4.12:443`). Other services in
+  the estate may differ; check per service.
 - No `vaninollc-deploy` repository exists on this host; the DNS/NetBox conventions above
   are taken from the estate rules as given, not read from a file.
+- `deploy/provision-ct.sh` still ships the old defaults (id `112`, `10.100.0.12`, Debian 12
+  template). The runbook works around it; the script itself needs a follow-up change.
 - `TIKBOX_SHUTTERBOX_*` defaults are Windows surfaces; the ShutterBox app source is not in
   this repo, so its contract is documented from
   `backend/app/livebox/shutterbox_client.py:1-17`.

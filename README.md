@@ -13,7 +13,22 @@ drives it from hardware.
 - **Frontend**: static HTML/JS overlays served from `/overlays/`.
 - **Plugin**: Elgato Stream Deck plugin.
 
-Production deployment: see **[`deploy/DEPLOYMENT.md`](deploy/DEPLOYMENT.md)**.
+## Production (as deployed)
+
+The live instance is CT **146** on pve01: Ubuntu 24.04, Python 3.12.3 venv at
+`/home/alex/TikBox/.venv`, Node 22.23.5, `10.100.0.46/22`. `tikbox.therealalexv.com` is an
+**unproxied** Cloudflare CNAME to `hq.vaninollc.com`, and also an internal CNAME to
+`ingress-ex.vaninollc.com` so the LAN — the streaming rig included — can resolve it. Public
+TLS terminates on **web01**, which proxies `https://10.100.0.46:443` to the CT; the CT's
+nginx proxies the loopback API. Without the internal record, every OBS browser source goes
+blank while the public URL still looks healthy.
+
+Two known state items, both intentional: `EULER_API_KEY` is empty (the signature endpoint
+requires a Business plan, so ingest connects and retries every 5 s without ever receiving
+events), and the ingest daemon imports the connection class from
+`tiktok-live-connector/legacy` because 2.5.0 is ESM.
+
+Full runbook: **[`deploy/DEPLOYMENT.md`](deploy/DEPLOYMENT.md)**.
 
 ---
 
@@ -35,7 +50,8 @@ Production deployment: see **[`deploy/DEPLOYMENT.md`](deploy/DEPLOYMENT.md)**.
 
 ## Local dev quickstart
 
-Requirements: Python 3.12, Node 22.
+Requirements: Python 3.12, Node 22 (`tiktok-live-connector@2.5.0` declares `node >= 20`;
+Ubuntu's packaged `nodejs` is 18, so install 22 from NodeSource on a server).
 
 ```bash
 # 1. Backend
@@ -53,9 +69,9 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"   # -> TIKBOX_INGE
 PYTHONPATH=. .venv/bin/uvicorn backend.app.main:app --host 127.0.0.1 --port 8980 --reload
 
 # 3. Ingest (separate terminal; it reads the same .env)
-cd ingest && npm install
-set -a; . ../.env; set +a
-node src/index.js
+npm install                      # repo root: ingest/ is an npm workspace
+set -a; . ./.env; set +a
+node ingest/src/index.js
 ```
 
 Health check: `curl -fsS http://127.0.0.1:8980/healthz`.
