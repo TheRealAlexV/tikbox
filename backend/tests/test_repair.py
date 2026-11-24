@@ -135,14 +135,42 @@ def test_toggle_pause_forwards_playpause_to_deck_a(client, jockeybox_session):
         assert r.status_code == 200
         body = r.json()
         assert body["status"] == "success"
-        # The paused branch reports nothing about the forward: routers/jockeybox.py
-        # computes ``forwarded`` on line 134 and then omits it from the response,
-        # so the recorder is the only evidence the key reached the transport.
-        assert "jockeybox" not in body
+        # The non-idle branch must report the forward the way ``skip`` and the
+        # idle branch do -- under the ``jockeybox`` key -- so a caller can tell
+        # a real forward from a silent degradation.
+        assert body["jockeybox"]["forwarded"] is True
         assert jockeybox_session.calls[-1] == (
             "POST",
             f"{config.JOCKEYBOX_URL}/transport/a/playpause",
         )
+    finally:
+        conn = get_connection()
+        try:
+            conn.execute("DELETE FROM song_requests WHERE id = ?", (song_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def test_toggle_pause_reports_degraded_forward_when_jockeybox_is_absent(client, jockeybox_session):
+    """The non-idle branch must also report a *failed* forward: the queue still
+    updates locally, but the caller learns the deck was never reached."""
+    from backend.app.db import get_connection
+
+    seeded = client.post(
+        "/api/jockeybox/request",
+        json={"user_id": "u_toggle_down", "username": "alex", "query": "toggle down"},
+    )
+    assert seeded.status_code == 200
+    song_id = seeded.json()["id"]
+    jockeybox_session.down = True
+    try:
+        r = client.post("/api/jockeybox/toggle-pause")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["status"] == "success"
+        assert body["jockeybox"]["forwarded"] is False
+        assert "no JockeyBox answered" in body["jockeybox"]["error"]
     finally:
         conn = get_connection()
         try:

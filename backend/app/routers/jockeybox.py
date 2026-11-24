@@ -137,6 +137,7 @@ async def toggle_pause_song():
             "id": row["id"],
             "song_status": new_status,
             "paused": new_status == "pending",
+            "jockeybox": forwarded,
         }
     finally:
         conn.close()
