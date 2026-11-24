@@ -125,7 +125,7 @@ TikBox uses two credentials, and they must be **different values**:
 | Variable | Who presents it | Where it travels |
 |---|---|---|
 | `TIKBOX_ADMIN_TOKEN` | Stream Deck plugin, operator, `curl` | `Authorization: Bearer <token>` header |
-| `TIKBOX_INGEST_TOKEN` | the Node ingest daemon | `?token=<token>` on the `/ingest` WebSocket upgrade |
+| `TIKBOX_INGEST_TOKEN` | the Node ingest daemon | `Authorization: Bearer <token>` header on the `/ingest` WebSocket upgrade |
 
 Generate one value for each:
 
@@ -134,8 +134,11 @@ python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 python3 -c "import secrets; print(secrets.token_urlsafe(32))"
 ```
 
-**Do not reuse one value for both.** The ingest token is a URL query parameter, so it
-can land in an nginx access log, a proxy log, or a terminal scrollback. The admin token
+**Do not reuse one value for both.** The ingest token travels only in the
+`Authorization: Bearer <token>` header of the `/ingest` handshake. The query-string
+carrier was removed because uvicorn's access log wrote `/ingest?token=…` to journald on
+every reconnect, which left the secret in the journal indefinitely; a header is not
+logged. The admin token
 grants every mutating route (`/api/actions/*`, `/api/points/*`, `/api/overlay/*` writes,
 TTS control, JockeyBox control). A leaked overlay of the ingest token must never be a
 leaked admin credential.
@@ -478,11 +481,14 @@ asserts it), so the ingest token cannot reach a log line from the daemon.
 
 The unit `Requires=tikbox.service` and is ordered `After=` it
 (`deploy/tikbox-ingest.service:7-9`), so stopping the API stops ingest too. The daemon
-appends `?token=` itself and exits non-zero if the token is missing
-(`ingest/src/index.js:12-27`) — a crash-looping ingest service is almost always a missing
-or mismatched token, not a code fault. Note that uvicorn's own access log still records the
-`/ingest?token=…` request line on each reconnect; that is the API's log, not the daemon's,
-and it is why the query-string secret must never be reused as the admin token.
+sends the token in an `Authorization: Bearer` header on the upgrade and exits non-zero
+if the token is missing
+(`ingest/src/index.js:14-24`). A crash-looping ingest service is almost always a missing
+or mismatched token, not a code fault. The query carrier is gone for the same reason it
+was always risky: uvicorn's own access log recorded the `/ingest?token=…` request line
+and wrote it to journald on every reconnect, so the secret outlived the connection in
+the journal. The log now records `/ingest` with no credential in it, and the ingest
+token still must never be reused as the admin token.
 
 ### Docker alternative
 
