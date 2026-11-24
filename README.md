@@ -23,10 +23,11 @@ TLS terminates on **web01**, which proxies `https://10.100.0.46:443` to the CT; 
 nginx proxies the loopback API. Without the internal record, every OBS browser source goes
 blank while the public URL still looks healthy.
 
-Two known state items, both intentional: `EULER_API_KEY` is empty (the signature endpoint
-requires a Business plan, so ingest connects and retries every 5 s without ever receiving
-events), and the ingest daemon imports the connection class from
-`tiktok-live-connector/legacy` because 2.5.0 is ESM.
+Two known state items, both intentional: `EULER_API_KEY` may be empty (the WebSocket
+connect runs on Euler's free Community tier; the paid `/tiktok/sign_url` route is only
+needed by `enableExtendedGiftInfo` and `sendChat`, which the daemon does not use), and the
+ingest daemon imports the connection class from `tiktok-live-connector/legacy` because
+2.5.0 is ESM.
 
 Full runbook: **[`deploy/DEPLOYMENT.md`](deploy/DEPLOYMENT.md)**.
 

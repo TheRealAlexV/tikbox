@@ -38,23 +38,35 @@ the CT.
 
 ## Read this first: two failures that look like something else
 
-### Euler needs a Business plan — an empty ingest is not a missing key
+### Signing is free by default — the Business-plan line was a daemon bug
 
-`EULER_API_KEY` is **empty on the live CT, and that is the known state**, not a
-misconfiguration to chase. The signature route the connector calls rejects every tier below
-Business:
+`EULER_API_KEY` may be empty on the live CT and ingest still connects. The WebSocket
+connect (`/webcast/rooms/{room_id}/connect`) runs on Euler's free Community tier: no key,
+no paid plan, 25 concurrent sockets, roughly 1.5K requests a day. One streamer needs one
+socket.
+
+Earlier revisions of this file claimed the Business plan was required and cited this line
+as proof:
 
 ```text
-[Ingest] Failed to connect to TikTok Live for @therealalexv: [Empty Payload]
 [fetchWebcastSignatureFromEulerRoute] Failed to sign a request: This endpoint requires a
 Business plan. Purchase one at https://www.eulerstream.com/pricing.. Retrying in 5s...
 ```
 
-preceded by `{"name":"SignatureMissingTokensError","reason":"Empty Payload"}`. The daemon
-still starts, attaches to the backend, and retries every 5 s, so `systemctl status
-tikbox-ingest` reports `active` and the journal shows a live process. No TikTok event ever
-arrives. A key bought on a lower tier prints the same line — the failure is the plan, not
-the key's presence. Treat ingest as **connected but empty** until a Business key is set.
+That claim was wrong and would cost the next operator $50/month for nothing. The line was
+caused by a single daemon option, `enableExtendedGiftInfo: true`, which makes the library
+fetch `webcast/gift/list/` through Euler's generic signer `/tiktok/sign_url` — that route
+*is* plan-gated. The daemon no longer sets the option (library default is `false`). Gift
+name, cost and icon still arrive, because the `legacy` build this daemon imports flattens
+the gift message's own `giftDetails`. Evidence and library line numbers:
+`docs/tiktok-signing.md`.
+
+What actually needs the paid signature add-on: `enableExtendedGiftInfo` (via
+`/tiktok/sign_url`) and `sendChat`. The daemon uses neither.
+
+If a key is set it must reach v2.5.0 as `signApiKey` (or the `SIGN_API_KEY` env var). The
+v1.x `clientParams.apiKey` option is silently ignored by v2.5.0; `enableWebsocketUpgrade`
+and `requestPollingIntervalMs` are v1.x options and are dead as well.
 
 ### `tiktok-live-connector@2.5.0` is ESM — the class lives on `legacy`
 
@@ -432,8 +444,9 @@ default is `ws://127.0.0.1:8980/ingest` (`ingest/src/index.js:23-24`), but a cop
 (that is what CT 146 runs). With the Docker hostname in place the daemon fails DNS resolution
 on every retry and never attaches.
 
-**`EULER_API_KEY` stays empty until a Business plan exists.** See "Read this first". The
-daemon runs and retries; TikTok events simply never appear.
+**`EULER_API_KEY` may stay empty.** The default connect path is free; see "Read this
+first". If a key is set, pass it as `signApiKey` — not `clientParams.apiKey`, which v2.5.0
+ignores.
 
 ### Backend
 

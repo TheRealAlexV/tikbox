@@ -70,18 +70,25 @@ class TikTokConnector {
   initTikTokConnection() {
     log.info(`[Ingest] Initializing TikTok Live connector for @${this.streamerHandle}...`);
 
-    const clientParams = {};
+    // v2.5.0 reads the Euler key from `signApiKey` (or the SIGN_API_KEY env
+    // var). The v1.x `clientParams.apiKey` option is silently ignored by
+    // v2.5.0, so it is gone. `enableWebsocketUpgrade` and
+    // `requestPollingIntervalMs` were also v1.x options and are dead here.
+    //
+    // `enableExtendedGiftInfo` stays at the library default (false). Setting
+    // it true fetches webcast/gift/list/ through Euler's generic signer
+    // (/tiktok/sign_url), which is a Business-plan endpoint, and is the one
+    // thing that made this daemon fail to connect. The WebSocket connect uses
+    // Euler's free Community tier. Gift name/cost still arrive: the legacy
+    // build this daemon uses flattens the message's own `giftDetails`.
+    const connectionOptions = {
+      processInitialData: false
+    };
     if (this.eulerApiKey) {
-      clientParams.apiKey = this.eulerApiKey;
+      connectionOptions.signApiKey = this.eulerApiKey;
     }
 
-    this.tiktokLive = new this.WebcastPushConnection(this.streamerHandle, {
-      processInitialData: false,
-      enableExtendedGiftInfo: true,
-      enableWebsocketUpgrade: true,
-      requestPollingIntervalMs: 2000,
-      clientParams: clientParams
-    });
+    this.tiktokLive = new this.WebcastPushConnection(this.streamerHandle, connectionOptions);
 
     // Chat event
     this.tiktokLive.on('chat', (data) => {
@@ -122,9 +129,14 @@ class TikTokConnector {
         display_name: data.nickname || data.uniqueId,
         profile_picture_url: data.profilePictureUrl || null,
         data: {
-          gift_id: data.giftId,
-          gift_name: data.giftName,
-          diamond_count: data.diamondCount,
+          gift_id: data.giftId || 0,
+          // The legacy build flattens the message's own `giftDetails` into the
+          // event, so the name/cost/icon survive without enableExtendedGiftInfo.
+          // They can still be absent (e.g. combo repeats), and the backend's
+          // GiftEventData requires a string name, so degrade honestly to
+          // "Gift #<id>" instead of letting JSON drop the key.
+          gift_name: data.giftName || `Gift #${data.giftId || 0}`,
+          diamond_count: data.diamondCount ?? 0,
           repeat_count: data.repeatCount || 1,
           combo_count: data.combo || data.repeatCount || 1,
           repeat_end: data.repeatEnd !== undefined ? data.repeatEnd : true,
