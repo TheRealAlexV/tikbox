@@ -42,6 +42,21 @@ function resolveWsUrl(override, loc) {
   return `${scheme}//${loc.hostname}${port}/ws`;
 }
 
+/**
+ * The CSS visibility value an overlay takes for the operator's show/hide flag.
+ * Pure and DOM-free so the contract is testable in plain Node.
+ */
+function visibilityStyle(visible) {
+  return visible === false ? 'hidden' : '';
+}
+
+/** Apply the flag to a document. Never throws; a widget without a body is fine. */
+function applyOverlayVisibility(doc, visible) {
+  if (!doc) return;
+  const el = doc.body || doc.documentElement;
+  if (el && el.style) el.style.visibility = visibilityStyle(visible);
+}
+
 class TikBoxOverlay {
   constructor(options = {}) {
     this.wsUrl = resolveWsUrl(
@@ -57,7 +72,42 @@ class TikBoxOverlay {
     // overlay on every OBS browser source.
     this.volume = 1;
     this.muted = false;
+    this.visibility = true;
+    this.installVisibility();
     this.init();
+  }
+
+  /**
+   * Honour the operator's overlay show/hide bit.
+   *
+   * Reads the persisted flag once on load (so a fresh OBS browser source starts
+   * hidden when the operator left it hidden) and follows every live
+   * `overlay_visibility` frame. Every widget loads this library, so one control
+   * reaches all of them, the same way `clear_overlays` does.
+   */
+  installVisibility() {
+    this.on('overlay_visibility', (e) => {
+      this.visibility = !(e && e.visible === false);
+      if (typeof document !== 'undefined') applyOverlayVisibility(document, this.visibility);
+    });
+    if (typeof document === 'undefined' || typeof fetch !== 'function') return this;
+    const load = () => {
+      fetch('/api/overlay/visibility')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (d && typeof d.visible === 'boolean') {
+            this.visibility = d.visible;
+            applyOverlayVisibility(document, d.visible);
+          }
+        })
+        .catch(() => {});
+    };
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', load);
+    } else {
+      load();
+    }
+    return this;
   }
 
   init() {
@@ -286,7 +336,8 @@ if (typeof window !== 'undefined') {
   window.TikBoxOverlay = TikBoxOverlay;
   window.TikBoxSafe = TikBoxSafe;
   window.resolveWsUrl = resolveWsUrl;
+  window.visibilityStyle = visibilityStyle;
 }
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { TikBoxOverlay, TikBoxSafe, resolveWsUrl };
+  module.exports = { TikBoxOverlay, TikBoxSafe, resolveWsUrl, visibilityStyle, applyOverlayVisibility };
 }

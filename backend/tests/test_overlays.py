@@ -55,3 +55,62 @@ def test_overlay_settings_api():
     saved = post_res.json()
     assert saved["gift_min_diamonds"] == 50
     assert saved["theme"] == "cyberpunk_neon"
+
+
+def test_overlay_visibility_persists_and_broadcasts():
+    """The overlayvis key needs a real mutation every overlay can follow.
+
+    Old code had no visibility route at all: the key wrote show_* flags into the
+    settings blob, which no overlay ever read, so pressing it changed nothing on
+    screen. This fails with a 404 on that code.
+    """
+    original = client.get("/api/overlay/visibility")
+    assert original.status_code == 200
+    assert original.json()["visible"] is True
+
+    try:
+        hidden = client.post("/api/overlay/visibility", json={"visible": False})
+        assert hidden.status_code == 200
+        assert hidden.json()["visible"] is False
+        # The frame an open OBS browser source reacts to, not just a DB write.
+        assert hidden.json()["broadcast"] == "overlay_visibility"
+        assert hidden.json()["payload"]["visible"] is False
+
+        # Persisted: a freshly loaded overlay reads it back.
+        assert client.get("/api/overlay/visibility").json()["visible"] is False
+    finally:
+        client.post("/api/overlay/visibility", json={"visible": True})
+
+    assert client.get("/api/overlay/visibility").json()["visible"] is True
+
+
+def test_overlay_assets_are_an_allowlist():
+    """A file dropped in overlays/ must not be served just because it is there.
+
+    The route used to serve any existing file before checking the widget list,
+    so the two .mjs test scripts were publicly fetchable as text. The probe is a
+    real file with a non-asset suffix: old code returns 200 for it.
+    """
+    from app.routers.overlay import OVERLAYS_DIR
+
+    probe = OVERLAYS_DIR / "probe_should_not_be_served.mjs"
+    probe.write_text("// probe\n", encoding="utf-8")
+    try:
+        assert client.get("/overlays/probe_should_not_be_served.mjs").status_code == 404
+    finally:
+        probe.unlink()
+
+    # The allowlisted types still work for the widgets that need them.
+    assert client.get("/overlays/common.css").status_code == 200
+    assert client.get("/overlays/overlay-client.js").status_code == 200
+    assert client.get("/overlays/avatar-fallback.svg").status_code == 200
+
+
+def test_test_scripts_live_outside_the_served_directory():
+    from app.routers.overlay import OVERLAYS_DIR
+
+    tests_dir = OVERLAYS_DIR.parent / "tests"
+    for name in ("test_ws_url.mjs", "test_xss.mjs"):
+        assert not (OVERLAYS_DIR / name).exists(), f"{name} is still inside the served overlay directory"
+        assert (tests_dir / name).exists(), f"{name} is missing from frontend/tests/"
+        assert client.get(f"/overlays/{name}").status_code == 404

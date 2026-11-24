@@ -1,6 +1,7 @@
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from typing import Optional
+from .. import config
 from ..authbot_client import authbot_client
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -26,8 +27,13 @@ async def verify_token(req: VerifyTokenRequest):
             username=res.get("username"),
             role=res.get("role", "viewer")
         )
-    # Fallback simulation validation for development
-    if req.token.startswith("tok_dev_") or req.token == "dev-secret-token":
+    # Fallback simulation validation for DEVELOPMENT ONLY. In production a dev
+    # token must never be a credential: this branch used to be live everywhere,
+    # so "tok_dev_*" was an admin login on the deployed box. Anything not
+    # development fails closed to the Invalid token response below.
+    if not config.IS_PRODUCTION and (
+        req.token.startswith("tok_dev_") or req.token == "dev-secret-token"
+    ):
         return VerifyTokenResponse(
             valid=True,
             user_id="dev_user_1",

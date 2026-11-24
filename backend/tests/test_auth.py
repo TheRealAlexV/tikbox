@@ -311,3 +311,39 @@ def test_ingest_status_requires_admin_token(admin_token, client):
     assert client.get("/api/ingest/status").status_code == 401
     resp = client.get("/api/ingest/status", headers=_auth_headers(admin_token))
     assert resp.status_code == 200
+
+# ------------------------------------------------------------- dev fallback
+# ``/api/auth/verify`` is deliberately unauthenticated (it IS the check), so the
+# dev fallback it carries must not exist on a deployed box. It used to accept
+# tok_dev_* / dev-secret-token as role=admin everywhere.
+
+async def _no_authbot(_token):
+    return None
+
+
+@pytest.mark.parametrize("token", ["dev-secret-token", "tok_dev_anything"])
+def test_dev_tokens_are_not_credentials_in_production(client, monkeypatch, token):
+    from backend.app.routers import auth as auth_router
+
+    monkeypatch.setattr(config, "IS_PRODUCTION", True, raising=False)
+    monkeypatch.setattr(auth_router.authbot_client, "verify_token", _no_authbot, raising=False)
+
+    res = client.post("/api/auth/verify", json={"token": token})
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["valid"] is False, f"{token!r} authenticated in production"
+    assert body["role"] != "admin"
+
+
+def test_dev_token_still_works_in_development(client, monkeypatch):
+    from backend.app.routers import auth as auth_router
+
+    monkeypatch.setattr(config, "IS_PRODUCTION", False, raising=False)
+    monkeypatch.setattr(auth_router.authbot_client, "verify_token", _no_authbot, raising=False)
+
+    res = client.post("/api/auth/verify", json={"token": "dev-secret-token"})
+
+    assert res.status_code == 200
+    assert res.json()["valid"] is True
+    assert res.json()["role"] == "admin"

@@ -2,7 +2,7 @@
  * TikBox overlay XSS regression test.
  *
  * Plain Node, no framework, no dependency. Run:
- *   node frontend/overlays/test_xss.mjs
+ *   node frontend/tests/test_xss.mjs
  *
  * It exercises the shared helpers in overlay-client.js against a minimal
  * DOM shim (so the text-node builders are testable) and statically scans the
@@ -15,6 +15,9 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+// The widgets still live in the served overlay directory; only the tests moved
+// out of it so the overlay route cannot hand them to the internet as text.
+const OVERLAYS = join(HERE, '..', 'overlays');
 const require = createRequire(import.meta.url);
 
 /* ---- minimal DOM shim (only what the helpers touch) ---- */
@@ -53,7 +56,7 @@ globalThis.document = {
   },
 };
 
-const { TikBoxSafe } = require('./overlay-client.js');
+const { TikBoxSafe } = require('../overlays/overlay-client.js');
 const {
   DEFAULT_AVATAR,
   escapeHtml,
@@ -183,11 +186,11 @@ test('zero-width, RTL override and emoji survive as text', () => {
 
 /* ---- 6. static scan: no event-data HTML sink remains ---- */
 test('no event-derived innerHTML / interpolated src in overlay HTML', () => {
-  const htmlFiles = readdirSync(HERE).filter((f) => f.endsWith('.html'));
+  const htmlFiles = readdirSync(OVERLAYS).filter((f) => f.endsWith('.html'));
   assert.ok(htmlFiles.length > 0, 'expected overlay HTML files');
   const offenders = [];
   for (const file of htmlFiles) {
-    const src = readFileSync(join(HERE, file), 'utf8');
+    const src = readFileSync(join(OVERLAYS, file), 'utf8');
     const re = /innerHTML\s*=\s*([^;]*)/g;
     let m;
     while ((m = re.exec(src))) {
@@ -201,9 +204,9 @@ test('no event-derived innerHTML / interpolated src in overlay HTML', () => {
 });
 
 test('the three named sinks are gone', () => {
-  const alerts = readFileSync(join(HERE, 'alerts.html'), 'utf8');
-  const feed = readFileSync(join(HERE, 'eventfeed.html'), 'utf8');
-  const throne = readFileSync(join(HERE, 'throne.html'), 'utf8');
+  const alerts = readFileSync(join(OVERLAYS, 'alerts.html'), 'utf8');
+  const feed = readFileSync(join(OVERLAYS, 'eventfeed.html'), 'utf8');
+  const throne = readFileSync(join(OVERLAYS, 'throne.html'), 'utf8');
   assert.ok(!alerts.includes('messageEl.innerHTML'));
   assert.ok(!feed.includes('<img class="feed-avatar"'));
   assert.ok(!/avatarEl\.src\s*=\s*(item\.avatar|avatar)/.test(alerts + throne));

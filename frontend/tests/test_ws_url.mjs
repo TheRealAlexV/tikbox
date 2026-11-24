@@ -2,7 +2,7 @@
  * TikBox overlay WebSocket URL test.
  *
  * Plain Node, no DOM, no browser. Run:
- *   node frontend/overlays/test_ws_url.mjs
+ *   node frontend/tests/test_ws_url.mjs
  *
  * Locks the same-origin contract: the overlay socket must follow the page's
  * scheme and port, never a hardcoded backend port. It also locks the failure
@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { resolveWsUrl } = require('./overlay-client.js');
+const { resolveWsUrl } = require('../overlays/overlay-client.js');
 
 let passed = 0;
 

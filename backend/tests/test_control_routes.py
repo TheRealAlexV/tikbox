@@ -498,3 +498,26 @@ def test_new_routes_reject_a_caller_without_a_token():
                 assert res.status_code == 401, f"{path} must require the admin token, got {res.status_code}"
     finally:
         app.dependency_overrides[require_admin] = lambda: None
+
+# ---------------------------------------------------------------- timer
+
+def test_timer_pause_and_resume_broadcast_timer_control(client, frames):
+    """The Pause key must pause, not merely re-post an extend.
+
+    frontend/overlays/timer.html sets ``isPaused`` from this frame and its 1s
+    tick skips while paused, so the frame IS the pause path. Locked here so a
+    later "simplify" cannot fold pause back into add.
+    """
+    res = client.post("/api/overlay/timer/extend", json={"action": "pause"})
+    assert res.status_code == 200
+    assert frames[-1]["type"] == "timer_control"
+    assert frames[-1]["action"] == "pause"
+
+    res = client.post("/api/overlay/timer/extend", json={"action": "resume"})
+    assert res.status_code == 200
+    assert frames[-1]["action"] == "resume"
+
+    res = client.post("/api/overlay/timer/extend", json={"action": "add", "seconds": 45})
+    assert res.status_code == 200
+    assert frames[-1]["action"] == "add"
+    assert frames[-1]["seconds"] == 45

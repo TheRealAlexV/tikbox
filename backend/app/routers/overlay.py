@@ -15,6 +15,22 @@ BASE_DIR = Path(__file__).resolve().parents[3]
 FRONTEND_DIR = BASE_DIR / "frontend"
 OVERLAYS_DIR = FRONTEND_DIR / "overlays"
 
+#: File types an overlay widget loads for itself. Anything else under
+#: frontend/overlays/ (test scripts, notes, future stray files) is not served.
+ASSET_SUFFIXES = {
+    ".css",
+    ".js",
+    ".svg",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".woff",
+    ".woff2",
+}
+
 # Create router for both API settings and Overlay HTML views
 router = APIRouter(tags=["overlay"])
 
@@ -51,6 +67,60 @@ async def update_overlay_settings(settings: OverlaySettings):
         return settings
     finally:
         conn.close()
+
+
+# -------------------------------------------------------------
+# Overlay visibility
+#
+# One operator bit that every overlay honours. The flag lives beside the
+# settings row so it survives a reconnect, and every change is broadcast as an
+# ``overlay_visibility`` frame after the write, so an already-open OBS browser
+# source reacts without a reload. The overlay-client library, which every
+# widget loads, applies both paths (clear_overlays follows the same shape).
+# -------------------------------------------------------------
+
+VISIBILITY_KEY = "visible"
+
+
+class OverlayVisibilityRequest(BaseModel):
+    visible: bool = True
+
+
+def _read_visibility(conn) -> bool:
+    cursor = conn.cursor()
+    cursor.execute("SELECT value FROM overlay_settings WHERE key = ?", (VISIBILITY_KEY,))
+    row = cursor.fetchone()
+    if row and row["value"]:
+        try:
+            return bool(json.loads(row["value"]).get("visible", True))
+        except (ValueError, AttributeError):
+            return True
+    return True
+
+
+@router.get("/api/overlay/visibility")
+async def get_overlay_visibility():
+    conn = get_connection()
+    try:
+        return {"visible": _read_visibility(conn)}
+    finally:
+        conn.close()
+
+
+@router.post("/api/overlay/visibility", dependencies=[Depends(require_admin)])
+async def set_overlay_visibility(req: OverlayVisibilityRequest):
+    conn = get_connection()
+    try:
+        conn.execute(
+            "INSERT OR REPLACE INTO overlay_settings (key, value) VALUES (?, ?)",
+            (VISIBILITY_KEY, json.dumps({"visible": req.visible})),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    result = await _broadcast_control("overlay_visibility", visible=req.visible)
+    result["visible"] = req.visible
+    return result
 
 # -------------------------------------------------------------
 # Overlay Control API (driven by Stream Deck keys)
@@ -147,9 +217,17 @@ OVERLAY_WIDGETS = [
 @router.get("/overlays/{widget_name}", response_class=HTMLResponse)
 @router.get("/overlays/{widget_name}.html", response_class=HTMLResponse)
 async def render_overlay(widget_name: str):
-    # Serve static assets (common.css, overlay-client.js) requested under /overlays/
-    asset = OVERLAYS_DIR / widget_name
-    if asset.is_file():
+    # Static assets a widget loads for itself (common.css, overlay-client.js,
+    # images). An ALLOWLIST, never a blocklist: two test scripts used to sit in
+    # this directory and were served to the internet as plain text because any
+    # file was. A new file dropped here is not served unless its type is named,
+    # and the resolved path must stay inside the overlay directory.
+    asset = (OVERLAYS_DIR / widget_name).resolve()
+    if (
+        asset.is_file()
+        and asset.parent == OVERLAYS_DIR
+        and asset.suffix.lower() in ASSET_SUFFIXES
+    ):
         return FileResponse(asset)
 
     # Normalize widget_name if it ends with .html

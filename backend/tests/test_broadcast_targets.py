@@ -92,6 +92,13 @@ def _handled_types() -> set[str]:
     types: set[str] = set()
     for page in OVERLAYS.glob("*.html"):
         types.update(re.findall(r"client\.on\('([a-z_]+)'", page.read_text(encoding="utf-8")))
+    # Cross-widget handlers (volume, mute, overlay visibility) live in the shared
+    # library every overlay loads, so it is a real browser consumer too.
+    shared = OVERLAYS / "overlay-client.js"
+    if shared.exists():
+        types.update(
+            re.findall(r"\.on\('([a-z_]+)'", shared.read_text(encoding="utf-8"))
+        )
     return types
 
 
@@ -328,6 +335,11 @@ def test_every_emitted_frame_type_is_handled(client, jockeybox_session):
             # backend bug. Fail so BODY_OVERRIDES/NAME_VALUES gets fixed.
             bad_bodies.append((method, path, response.text[:200]))
         elif response.status_code >= 500:
+            # A deliberately unconfigured dependency is an answer, not a crash:
+            # the HA routes return 503 with this exact detail when no token is
+            # set, and this harness has no Home Assistant to talk to.
+            if response.status_code == 503 and "Home Assistant is not configured" in response.text:
+                continue
             server_errors.append((method, path, response.text[:200]))
 
     assert not bad_bodies, f"no valid body synthesised for: {bad_bodies}"
