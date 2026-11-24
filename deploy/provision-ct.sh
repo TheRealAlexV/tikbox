@@ -474,6 +474,11 @@ push_tree() { # host checkout -> $REPO_DIR in the CT
     log "  -> push the source tree from $SRC_DIR"
     tar -C "$SRC_DIR" -czf "$tarball" "${exclude[@]}" . \
       || die "cannot archive the source tree at $SRC_DIR"
+    # A leftover archive from an earlier run would satisfy the arrival guard
+    # below, so clear the destination first: the postcondition must be this
+    # run's archive, never merely "an archive exists".
+    pct exec "$CTID" -- rm -f /tmp/tikbox-src.tar.gz \
+      || { rm -f "$tarball"; die "cannot clear a stale archive from CT $CTID"; }
     pct push "$CTID" "$tarball" /tmp/tikbox-src.tar.gz \
       --user 1000 --group 1000 --perms 644 \
       || { rm -f "$tarball"; die "pct push of the source tree failed"; }
@@ -488,6 +493,7 @@ push_tree() { # host checkout -> $REPO_DIR in the CT
   else
     log "  * push the source tree from $SRC_DIR"
     log "      tar -C $SRC_DIR -czf $tarball ${exclude[*]} ."
+    log "      pct exec $CTID -- rm -f /tmp/tikbox-src.tar.gz"
     log "      pct push $CTID $tarball /tmp/tikbox-src.tar.gz"
     log "      pct exec $CTID -- test -f /tmp/tikbox-src.tar.gz"
     log "      pct exec $CTID -- tar -C $REPO_DIR -xzf /tmp/tikbox-src.tar.gz"
