@@ -17,10 +17,53 @@ Note: some legacy suites import ``app.main`` while others import
 copy or ``dependency_overrides`` silently misses it.
 """
 
+import os
 import sys
+import tempfile
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+
+# --- Live-DB isolation (must run before any test module imports app.*) --------
+# ``app.config`` reads ``TIKBOX_DB_PATH`` once, at import, and ``app.db`` binds
+# that value as the default argument of ``init_db()``/``get_connection()``. A
+# ``config.DB_PATH = ...`` assignment made after those imports (what some suites
+# attempt) therefore reaches nothing: the lifespan's ``init_db()`` and every
+# request-time connection keep using the captured live path and rewrite
+# ``data/tikbox.db``. Setting the env var here, while this conftest is being
+# loaded and before any test module is imported, is the only point early enough
+# to redirect both. ``load_dotenv()`` does not override an existing env var, so
+# a developer's ``.env`` cannot undo this.
+_LIVE_DB_PATH = (Path(__file__).resolve().parents[2] / "data" / "tikbox.db").resolve()
+TEST_DB_PATH = Path(tempfile.mkdtemp(prefix="tikbox-test-db-")) / "tikbox.db"
+if TEST_DB_PATH.resolve() == _LIVE_DB_PATH:  # pragma: no cover - paranoia
+    raise RuntimeError(f"refusing to run tests against the live DB: {TEST_DB_PATH}")
+os.environ["TIKBOX_DB_PATH"] = str(TEST_DB_PATH)
+os.environ["TIKBOX_TEST_DB_PATH"] = str(TEST_DB_PATH)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _isolated_database():
+    """Prove the redirect reached the module that actually opens connections.
+
+    ``app.db`` captures ``config.DB_PATH`` at import; asserting on ``db.DB_PATH``
+    (not just ``config.DB_PATH``) catches the case where a suite re-assigns the
+    config value and believes it redirected the database. Then create the schema
+    in the temp file: the lifespan does this for context-managed clients, but
+    ``test_overlays`` builds a bare ``TestClient`` and would otherwise hit an
+    empty file.
+    """
+    from backend.app import config, db
+
+    assert Path(config.DB_PATH).resolve() == TEST_DB_PATH.resolve(), (
+        f"tests are pointed at {config.DB_PATH}, not the temp DB {TEST_DB_PATH}"
+    )
+    assert Path(db.DB_PATH).resolve() == TEST_DB_PATH.resolve(), (
+        f"db connections are pointed at {db.DB_PATH}, not the temp DB {TEST_DB_PATH}"
+    )
+    db.init_db()
+    yield
 
 
 def _loaded_backend_apps():
