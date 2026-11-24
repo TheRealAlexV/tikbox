@@ -5,8 +5,12 @@
 Description=TikBox TikTok Ingest Daemon (node)
 Documentation=file:///home/alex/TikBox/deploy/DEPLOYMENT.md
 After=network-online.target tikbox.service
-Wants=network-online.target
-Requires=tikbox.service
+Wants=network-online.target tikbox.service
+# Deliberately Wants=, not Requires=: this daemon retries the /ingest WebSocket
+# every 3s on its own (ingest/src/connector.js), so it does not need the API to
+# be up to survive. With Requires= an API restart (or a failed API start) tore
+# down this unit too, dropping a live TikTok room mid-stream. After= keeps the
+# boot ordering without tying the two lifetimes together.
 
 [Service]
 Type=simple
