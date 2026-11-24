@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="/overlays/common.css">
   <style>
     .song-card {
+      position: relative;
       background: var(--bg-card);
       border: 1px solid var(--accent-green);
       border-radius: 12px;
@@ -51,6 +52,27 @@
       font-size: 11px;
       color: var(--accent-cyan);
     }
+    /* Transient requester acknowledgement. Absolutely positioned above the
+       card so it never participates in layout: the ticker cannot shift when it
+       appears or clears. */
+    .song-ack {
+      position: absolute;
+      bottom: calc(100% + 0.4em);
+      left: 0;
+      max-width: 100%;
+      font-size: 0.75rem;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      opacity: 0;
+      transition: opacity 0.25s ease;
+      pointer-events: none;
+    }
+    .song-ack.is-visible {
+      opacity: 1;
+    }
   </style>
 </head>
 <body>
@@ -78,6 +100,40 @@
       artistEl.innerText = e.artist || "Unknown Artist";
       reqEl.innerText = e.requested_by ? `Requested by: @${e.requested_by}` : "Auto Playlist";
     });
+
+    // Transient acknowledgement for a viewer's song request. The frame is
+    // { type: "song_request_added", song: { id, user_id, username, query, title } }
+    // (backend/app/actions_engine.py add_request). Name and title are untrusted
+    // viewer input, so they only ever land in a text node via setText.
+    const ackEl = document.createElement('div');
+    ackEl.className = 'song-ack';
+    ackEl.id = 'song-ack';
+    document.getElementById('song-card').appendChild(ackEl);
+
+    const ACK_MS = 5000;
+    let ackTimer = null;
+
+    function showSongRequestAck(payload) {
+      const song = (payload && payload.song) || {};
+      const name = typeof song.username === 'string' ? song.username.trim() : '';
+      const title = typeof song.title === 'string' ? song.title.trim() : '';
+      if (!name && !title) return;
+
+      TikBoxSafe.setText(
+        ackEl,
+        title ? `${name || 'Someone'} requested: ${title}` : `${name} requested a song`
+      );
+      ackEl.classList.add('is-visible');
+
+      // A newer request replaces the showing one: one element, one timer.
+      if (ackTimer) clearTimeout(ackTimer);
+      ackTimer = setTimeout(() => {
+        ackEl.classList.remove('is-visible');
+        ackTimer = null;
+      }, ACK_MS);
+    }
+
+    client.on('song_request_added', showSongRequestAck);
   </script>
 </body>
 </html>
