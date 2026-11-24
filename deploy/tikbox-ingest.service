@@ -1,0 +1,32 @@
+[Unit]
+# TikBox ingest daemon — TikTok live connector that streams events into the API
+# over the /ingest WebSocket. Bare-metal alternative to the tikbox-ingest
+# compose service.
+Description=TikBox TikTok Ingest Daemon (node)
+Documentation=file:///home/alex/TikBox/deploy/DEPLOYMENT.md
+After=network-online.target tikbox.service
+Wants=network-online.target
+Requires=tikbox.service
+
+[Service]
+Type=simple
+User=alex
+Group=alex
+WorkingDirectory=/home/alex/TikBox/ingest
+# Leading `-` makes the file optional: the unit still starts without it, and the
+# daemon then exits 1 on its missing TIKBOX_INGEST_TOKEN rather than failing at load.
+EnvironmentFile=-/home/alex/TikBox/.env
+ExecStart=/usr/bin/node src/index.js
+Restart=always
+RestartSec=5
+# The daemon only reads the repo and writes nothing: it connects out to TikTok
+# and to the API. Read-only root is enough. A restart loop here is almost always
+# a missing/mismatched TIKBOX_INGEST_TOKEN (src/index.js exits 1 by design), not
+# a filesystem problem.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

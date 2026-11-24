@@ -1,0 +1,307 @@
+from fastapi import APIRouter, HTTPException, Depends
+import asyncio
+import time
+import uuid
+from pydantic import BaseModel, Field
+from typing import Dict, Any
+from ..models import (
+    TikTokEvent,
+    SimulateGiftRequest,
+    SimulateChatRequest,
+    SimulateLikeRequest,
+    SimulateFollowRequest,
+    SimulateSubscribeRequest,
+    GiftEventData,
+    ChatEventData,
+    LikeEventData
+)
+from ..event_bus import event_bus
+from ..db import get_connection
+from ..auth import require_admin
+import json
+
+router = APIRouter(prefix="/api/simulator", tags=["simulator"], dependencies=[Depends(require_admin)])
+
+class SimulateBatchRequest(BaseModel):
+    preset: str = "gift_combo"
+    count: int = Field(default=1, ge=1, le=50)
+    interval_ms: int = Field(default=100, ge=0, le=2000)
+
+@router.post("/events/batch")
+async def simulate_batch(req: SimulateBatchRequest):
+    """Burst of simulated events for the Stream Deck "simulate" key.
+
+    Reuses the single-event routes so batch and single events cannot drift.
+    count and interval_ms are bounded so one key press cannot flood the bus.
+    """
+    preset = req.preset.lower()
+    created_ids = []
+    for i in range(req.count):
+        username = f"BatchUser{i + 1}"
+        if preset in ("gift", "gift_combo"):
+            event = await simulate_gift(SimulateGiftRequest(
+                username=username,
+                user_id=f"sim_batch_{preset}_{i}",
+                display_name=username,
+                gift_name="Rose",
+                combo_count=5 if preset == "gift_combo" else 1,
+                is_streak=(preset == "gift_combo"),
+            ))
+        elif preset == "follow":
+            event = await simulate_follow(SimulateFollowRequest(
+                username=username, user_id=f"sim_batch_follow_{i}"
+            ))
+        elif preset == "like":
+            event = await simulate_like(SimulateLikeRequest(
+                username=username, like_count=10
+            ))
+        elif preset == "chat":
+            event = await simulate_chat(SimulateChatRequest(
+                username=username, user_id=f"sim_batch_chat_{i}", comment="!help"
+            ))
+        else:
+            raise HTTPException(status_code=400, detail=f"Unknown preset: {req.preset}")
+        created_ids.append(event.id)
+        if req.interval_ms and i < req.count - 1:
+            await asyncio.sleep(req.interval_ms / 1000.0)
+    return {
+        "status": "success",
+        "preset": req.preset,
+        "created": len(created_ids),
+        "event_ids": created_ids,
+    }
+
+# Known gift diamond mapping
+GIFT_DIAMONDS: Dict[str, int] = {
+    "Rose": 1,
+    "TikTok": 1,
+    "Ice Cream Cone": 1,
+    "Finger Heart": 5,
+    "Doughnut": 30,
+    "Paper Crane": 99,
+    "Cap and Moustache": 99,
+    "Sunglasses": 199,
+    "Heart Me": 10,
+    "Galaxy": 1000,
+    "Fireworks": 1088,
+    "Castle": 20000,
+    "Lion": 29999,
+    "TikBox Special": 15000,
+    "TikTok Universe": 34999
+}
+
+def record_event_in_db(event: TikTokEvent):
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT OR REPLACE INTO events (id, event_type, timestamp, user_id, username, display_name, raw_payload, processed, is_simulated)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                event.id,
+                event.event_type,
+                event.timestamp,
+                event.user_id,
+                event.username,
+                event.display_name,
+                json.dumps(event.model_dump()),
+                1 if event.is_simulated else 0,
+            )
+        )
+        # Update user points and last seen
+        if event.user_id and event.username:
+            cursor.execute(
+                """
+                INSERT INTO user_points (user_id, username, display_name, points, total_diamonds_gifted, last_seen)
+                VALUES (?, ?, ?, 0, 0, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
+                    username=excluded.username,
+                    display_name=excluded.display_name,
+                    last_seen=excluded.last_seen;
+                """,
+                (event.user_id, event.username, event.display_name or event.username, event.timestamp)
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+@router.post("/gift", response_model=TikTokEvent)
+async def simulate_gift(req: SimulateGiftRequest):
+    diamond_count = req.diamond_count or GIFT_DIAMONDS.get(req.gift_name, 1)
+    event_id = str(uuid.uuid4())
+    
+    gift_data = {
+        "gift_id": hash(req.gift_name) % 100000,
+        "gift_name": req.gift_name,
+        "diamond_count": diamond_count,
+        "repeat_count": req.combo_count,
+        "combo_count": req.combo_count,
+        "repeat_end": not req.is_streak,
+        "gift_type": 2 if req.is_streak else 1,
+        "icon_url": f"https://tikbox.therealalexv.com/icons/gifts/{req.gift_name.lower().replace(' ', '_')}.png"
+    }
+
+    event = TikTokEvent(
+        id=event_id,
+        event_type="gift",
+        timestamp=time.time(),
+        user_id=req.user_id,
+        username=req.username,
+        display_name=req.display_name or req.username,
+        data=gift_data,
+        is_simulated=True
+    )
+
+    record_event_in_db(event)
+    
+    # Update points for gifts
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        total_diamonds = diamond_count * req.combo_count
+        cursor.execute(
+            """
+            UPDATE user_points
+            SET points = points + ?, total_diamonds_gifted = total_diamonds_gifted + ?
+            WHERE user_id = ?
+            """,
+            (total_diamonds * 10, total_diamonds, req.user_id)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    await event_bus.publish(event)
+    return event
+
+@router.post("/chat", response_model=TikTokEvent)
+async def simulate_chat(req: SimulateChatRequest):
+    is_cmd = req.comment.startswith("!")
+    cmd_name = None
+    cmd_args = None
+    if is_cmd:
+        parts = req.comment[1:].split(" ", 1)
+        cmd_name = parts[0].lower()
+        cmd_args = parts[1] if len(parts) > 1 else ""
+
+    chat_data = {
+        "comment": req.comment,
+        "is_command": is_cmd,
+        "command": cmd_name,
+        "command_args": cmd_args
+    }
+
+    event = TikTokEvent(
+        id=str(uuid.uuid4()),
+        event_type="chat",
+        timestamp=time.time(),
+        user_id=req.user_id,
+        username=req.username,
+        display_name=req.username,
+        data=chat_data,
+        is_simulated=True
+    )
+
+    record_event_in_db(event)
+    await event_bus.publish(event)
+    return event
+
+@router.post("/like", response_model=TikTokEvent)
+async def simulate_like(req: SimulateLikeRequest):
+    like_data = {
+        "like_count": req.like_count,
+        "total_likes": req.like_count
+    }
+
+    event = TikTokEvent(
+        id=str(uuid.uuid4()),
+        event_type="like",
+        timestamp=time.time(),
+        user_id=f"user_{req.username.lower()}",
+        username=req.username,
+        display_name=req.username,
+        data=like_data,
+        is_simulated=True
+    )
+
+    record_event_in_db(event)
+    await event_bus.publish(event)
+    return event
+
+@router.post("/events/clear")
+async def clear_simulated_events():
+    """Remove only data the simulator created, leaving real ingest data intact.
+
+    Simulator events set ``is_simulated=1`` on the events row at insert time. The
+    old filter string-matched ``raw_payload``, which deleted a real comment that
+    happened to contain the marker and missed compact JSON; the column is exact.
+    A viewer's points row is deleted only when no real event references them, so
+    a real viewer who was also simulated is never wiped.
+    """
+    events_deleted = 0
+    points_deleted = 0
+    simulated_viewers = 0
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT DISTINCT user_id FROM events WHERE user_id IS NOT NULL AND is_simulated = 1"
+        )
+        sim_user_ids = [row["user_id"] for row in cursor.fetchall()]
+        simulated_viewers = len(sim_user_ids)
+        cursor.execute("DELETE FROM events WHERE is_simulated = 1")
+        events_deleted = cursor.rowcount
+        for uid in sim_user_ids:
+            cursor.execute("SELECT COUNT(*) AS n FROM events WHERE user_id = ?", (uid,))
+            if cursor.fetchone()["n"] == 0:
+                cursor.execute("DELETE FROM user_points WHERE user_id = ?", (uid,))
+                points_deleted += cursor.rowcount
+        conn.commit()
+    finally:
+        conn.close()
+
+    # clear_overlays is a frame the widgets already handle; no invented type.
+    await event_bus.broadcast({"type": "clear_overlays", "event_type": "clear_overlays"})
+    return {
+        "status": "success",
+        "events_deleted": events_deleted,
+        "user_points_deleted": points_deleted,
+        "simulated_viewers": simulated_viewers,
+    }
+
+
+@router.post("/follow", response_model=TikTokEvent)
+async def simulate_follow(req: SimulateFollowRequest):
+    event = TikTokEvent(
+        id=str(uuid.uuid4()),
+        event_type="follow",
+        timestamp=time.time(),
+        user_id=req.user_id,
+        username=req.username,
+        display_name=req.username,
+        data={"action": "follow"},
+        is_simulated=True
+    )
+
+    record_event_in_db(event)
+    await event_bus.publish(event)
+    return event
+
+@router.post("/subscribe", response_model=TikTokEvent)
+async def simulate_subscribe(req: SimulateSubscribeRequest):
+    event = TikTokEvent(
+        id=str(uuid.uuid4()),
+        event_type="subscribe",
+        timestamp=time.time(),
+        user_id=req.user_id,
+        username=req.username,
+        display_name=req.username,
+        data={"tier": req.tier, "action": "subscribe"},
+        is_simulated=True
+    )
+
+    record_event_in_db(event)
+    await event_bus.publish(event)
+    return event

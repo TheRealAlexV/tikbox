@@ -1,0 +1,19 @@
+{
+  "_comment": "Copy to config.json and fill in adminToken. config.json is operator-local; never commit a real token. TIKBOX_ADMIN_TOKEN overrides adminToken when set.",
+  "baseUrl": "http://127.0.0.1:8980",
+  "adminToken": "",
+  "smartplugEntity": "switch.stream_plug",
+  "haDomain": "light",
+  "haService": "turn_on",
+  "haEntity": "light.stream",
+  "goalKey": "gifts",
+  "pointsUserId": "operator",
+  "pointsDelta": 100,
+  "sceneName": "Scenes 1",
+  "webhookUrl": "",
+  "auctionItem": "TikBox Auction",
+  "auctionDuration": 120,
+  "throneUserId": "operator",
+  "throneUsername": "Alex",
+  "throneDiamonds": 100
+}

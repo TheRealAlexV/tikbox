@@ -1,0 +1,125 @@
+from typing import Optional, Any, List, Dict
+from pydantic import BaseModel, Field
+import time
+import uuid
+
+# Base Event Payload Model
+class TikTokEvent(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    event_type: str  # gift, chat, like, follow, share, subscribe, join
+    timestamp: float = Field(default_factory=time.time)
+    user_id: Optional[str] = None
+    username: str
+    display_name: Optional[str] = None
+    profile_picture_url: Optional[str] = None
+    data: Dict[str, Any] = Field(default_factory=dict)
+    is_simulated: bool = False
+
+# Gift Event Data Details
+class GiftEventData(BaseModel):
+    gift_id: int
+    gift_name: str
+    diamond_count: int
+    repeat_count: int = 1
+    combo_count: int = 1
+    repeat_end: bool = True
+    gift_type: int = 1  # 1: normal, 2: streak
+    icon_url: Optional[str] = None
+
+# Chat Event Data Details
+class ChatEventData(BaseModel):
+    comment: str
+    is_command: bool = False
+    command: Optional[str] = None
+    command_args: Optional[str] = None
+
+# Like Event Data Details
+class LikeEventData(BaseModel):
+    like_count: int = 1
+    total_likes: int = 0
+
+# Points Model
+class UserPoints(BaseModel):
+    user_id: str
+    username: str
+    display_name: Optional[str] = None
+    points: int = 0
+    total_diamonds_gifted: int = 0
+    last_seen: float = Field(default_factory=time.time)
+
+# Gamification Model
+class GamificationProfile(BaseModel):
+    user_id: str
+    streak_count: int = 0
+    highest_combo: int = 0
+    badges: List[str] = Field(default_factory=list)
+    level: int = 1
+    xp: int = 0
+
+# Song Request Model
+class SongRequest(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    user_id: str
+    username: str
+    query: str
+    title: Optional[str] = None
+    url: Optional[str] = None
+    status: str = "pending"  # pending, playing, played, rejected
+    created_at: float = Field(default_factory=time.time)
+    played_at: Optional[float] = None
+
+# Blacklist Item Model
+class BlacklistItem(BaseModel):
+    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
+    type: str  # user, word, command
+    value: str
+    reason: Optional[str] = None
+    created_at: float = Field(default_factory=time.time)
+
+# Overlay Settings
+class OverlaySettings(BaseModel):
+    theme: str = "neon_cyber"
+    show_chat: bool = True
+    show_gifts: bool = True
+    show_likes: bool = True
+    show_alerts: bool = True
+    gift_min_diamonds: int = 1
+    tts_enabled: bool = True
+    tts_min_diamonds: int = 10
+    custom_css: Optional[str] = None
+
+# Simulation Request Models
+class SimulateGiftRequest(BaseModel):
+    username: str = "SimulatedUser"
+    user_id: Optional[str] = "sim_user_123"
+    display_name: Optional[str] = "Simulated Legend"
+    gift_name: str = "Rose"  # Rose, Galaxy, Lion, Universe, etc.
+    diamond_count: Optional[int] = None
+    combo_count: int = 1
+    is_streak: bool = False
+
+class SimulateChatRequest(BaseModel):
+    username: str = "ChatSimUser"
+    user_id: Optional[str] = "sim_chat_123"
+    comment: str = "!help"
+
+class SimulateLikeRequest(BaseModel):
+    username: str = "LikeSimUser"
+    like_count: int = 15
+
+class SimulateFollowRequest(BaseModel):
+    username: str = "FollowSimUser"
+    user_id: Optional[str] = "sim_follow_123"
+
+class SimulateSubscribeRequest(BaseModel):
+    username: str = "SubSimUser"
+    user_id: Optional[str] = "sim_sub_123"
+    tier: int = 1
+
+# LiveBox Health Response
+class LiveBoxHealthResponse(BaseModel):
+    app: str = "TikBox"
+    version: str = "1.0.0"
+    protocol: int = 1
+    state: str = "running"
+    uptime_s: float

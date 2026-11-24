@@ -1,0 +1,28 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Runtime database and its sidecars/backups
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/*.db.bak*
+
+# Secrets — .env.example is the tracked template
+.env
+.env.*
+!.env.example
+
+# Operator-local Stream Deck plugin config (real adminToken lives here).
+# config.example.json is the tracked template. Redeploy rewrites config.json at runtime.
+plugin/com.alex.tikbox.sdPlugin/config.json
+
+# Local scratch
+*.log
+.DS_Store

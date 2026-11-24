@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Particle & Like Fountains</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    body, html, canvas {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      margin: 0;
+      padding: 0;
+    }
+    #canvas {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="canvas"></canvas>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    let width, height;
+
+    function resize() {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const particles = [];
+    const colors = ['#fe2c55', '#25f4ee', '#ffd700', '#9d4edd', '#00f076', '#ff007f'];
+    const emojis = ['❤️', '💖', '🔥', '✨', '⭐', '🎉', '💎', '🚀', '👑'];
+
+    class Particle {
+      constructor(x, y, type = 'heart', text = null) {
+        this.x = x !== undefined ? x : width * 0.8 + (Math.random() * 80 - 40);
+        this.y = y !== undefined ? y : height;
+        this.vx = (Math.random() - 0.5) * 4;
+        this.vy = -(Math.random() * 6 + 7);
+        this.gravity = 0.08;
+        this.alpha = 1.0;
+        this.scale = Math.random() * 0.6 + 0.8;
+        this.type = type;
+        this.text = text || emojis[Math.floor(Math.random() * emojis.length)];
+        this.color = colors[Math.floor(Math.random() * colors.length)];
+        this.rotation = (Math.random() - 0.5) * 0.4;
+        this.angle = 0;
+      }
+
+      update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.vy += this.gravity;
+        this.angle += this.rotation;
+        this.alpha -= 0.008;
+        return this.alpha > 0 && this.y < height + 50;
+      }
+
+      draw(ctx) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, this.alpha);
+        ctx.translate(this.x, this.y);
+        ctx.rotate(this.angle);
+        ctx.scale(this.scale, this.scale);
+
+        if (this.type === 'heart') {
+          ctx.font = '28px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(this.text, 0, 0);
+        } else if (this.type === 'circle') {
+          ctx.fillStyle = this.color;
+          ctx.beginPath();
+          ctx.arc(0, 0, 10, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        ctx.restore();
+      }
+    }
+
+    function spawnFountain(count = 5, type = 'heart', originX = null) {
+      for (let i = 0; i < count; i++) {
+        setTimeout(() => {
+          particles.push(new Particle(originX, height, type));
+        }, i * 40);
+      }
+    }
+
+    function animate() {
+      ctx.clearRect(0, 0, width, height);
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        if (p.update()) {
+          p.draw(ctx);
+        } else {
+          particles.splice(i, 1);
+        }
+      }
+      requestAnimationFrame(animate);
+    }
+    animate();
+
+    const client = new TikBoxOverlay();
+
+    client.on('like', (e) => {
+      const count = Math.min((e.data && e.data.like_count) || 1, 15);
+      spawnFountain(count, 'heart', width * 0.85);
+    });
+
+    client.on('chat', (e) => {
+      spawnFountain(2, 'heart', width * 0.2);
+    });
+
+    client.on('gift', (e) => {
+      spawnFountain(25, 'heart', width * 0.5);
+    });
+
+    client.on('clear_overlays', () => {
+      particles.length = 0;
+      ctx.clearRect(0, 0, width, height);
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,198 @@
+import os
+from pathlib import Path
+from fastapi import APIRouter, HTTPException, Request, Depends
+from fastapi.responses import HTMLResponse, FileResponse
+from pydantic import BaseModel
+from ..auth import require_admin
+from ..models import OverlaySettings
+from ..db import get_connection
+from ..event_bus import event_bus
+from ..config import HTTP_PORT
+import json
+
+# Correct base dir: /home/alex/TikBox
+BASE_DIR = Path(__file__).resolve().parents[3]
+FRONTEND_DIR = BASE_DIR / "frontend"
+OVERLAYS_DIR = FRONTEND_DIR / "overlays"
+
+# Create router for both API settings and Overlay HTML views
+router = APIRouter(tags=["overlay"])
+
+# -------------------------------------------------------------
+# Overlay Settings API
+# -------------------------------------------------------------
+
+@router.get("/api/overlay/settings", response_model=OverlaySettings)
+async def get_overlay_settings():
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute("SELECT value FROM overlay_settings WHERE key = 'current'")
+        row = cursor.fetchone()
+        if row and row["value"]:
+            return OverlaySettings(**json.loads(row["value"]))
+        return OverlaySettings()
+    finally:
+        conn.close()
+
+@router.post("/api/overlay/settings", response_model=OverlaySettings, dependencies=[Depends(require_admin)])
+async def update_overlay_settings(settings: OverlaySettings):
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+        cursor.execute(
+            """
+            INSERT OR REPLACE INTO overlay_settings (key, value)
+            VALUES ('current', ?)
+            """,
+            (json.dumps(settings.model_dump()),)
+        )
+        conn.commit()
+        return settings
+    finally:
+        conn.close()
+
+# -------------------------------------------------------------
+# Overlay Control API (driven by Stream Deck keys)
+#
+# The overlay widgets listen on /ws for these control events. Each key calls
+# one of these REST endpoints, which broadcasts the matching frame so the
+# served overlays actually react.
+# -------------------------------------------------------------
+
+class TimerExtendRequest(BaseModel):
+    action: str = "add"
+    seconds: float = 60.0
+
+
+class AuctionToggleRequest(BaseModel):
+    action: str = "toggle"
+
+
+async def _broadcast_control(event_type: str, **extra):
+    payload = {"type": event_type, "event_type": event_type, **extra}
+    await event_bus.broadcast(payload)
+    return {"status": "success", "broadcast": event_type, "payload": payload}
+
+
+@router.post("/api/overlay/clear", dependencies=[Depends(require_admin)])
+async def clear_overlays():
+    return await _broadcast_control("clear_overlays")
+
+
+@router.post("/api/overlay/rotator/next", dependencies=[Depends(require_admin)])
+async def rotator_next():
+    return await _broadcast_control("rotator_next")
+
+
+@router.post("/api/overlay/throne/reset", dependencies=[Depends(require_admin)])
+async def throne_reset():
+    return await _broadcast_control("throne_reset")
+
+
+@router.post("/api/overlay/timer/extend", dependencies=[Depends(require_admin)])
+async def overlay_timer_extend(req: TimerExtendRequest):
+    return await _broadcast_control("timer_control", action=req.action, seconds=req.seconds)
+
+
+@router.post("/api/overlay/wheel/spin", dependencies=[Depends(require_admin)])
+async def overlay_wheel_spin():
+    return await _broadcast_control("wheel_spin")
+
+
+@router.post("/api/overlay/auction/toggle", dependencies=[Depends(require_admin)])
+async def overlay_auction_toggle(req: AuctionToggleRequest):
+    return await _broadcast_control("auction_toggle", action=req.action)
+
+
+class PauseRequest(BaseModel):
+    paused: bool = True
+
+
+@router.post("/api/overlay/eventfeed/clear", dependencies=[Depends(require_admin)])
+async def eventfeed_clear():
+    return await _broadcast_control("eventfeed_clear")
+
+
+@router.post("/api/overlay/eventfeed/pause", dependencies=[Depends(require_admin)])
+async def eventfeed_pause(req: PauseRequest):
+    return await _broadcast_control("eventfeed_pause", paused=req.paused)
+
+
+@router.post("/api/overlay/rotator/pause", dependencies=[Depends(require_admin)])
+async def rotator_pause(req: PauseRequest):
+    return await _broadcast_control("rotator_pause", paused=req.paused)
+
+
+# -------------------------------------------------------------
+# Overlay Routes (Served at /overlays/...)
+# -------------------------------------------------------------
+
+OVERLAY_WIDGETS = [
+    "alerts",
+    "fountains",
+    "goals",
+    "timer",
+    "throne",
+    "auction",
+    "wheel",
+    "giftbox",
+    "fireworks",
+    "eventfeed",
+    "rotator",
+    "songticker",
+    "hud"
+]
+
+@router.get("/overlays/{widget_name}", response_class=HTMLResponse)
+@router.get("/overlays/{widget_name}.html", response_class=HTMLResponse)
+async def render_overlay(widget_name: str):
+    # Serve static assets (common.css, overlay-client.js) requested under /overlays/
+    asset = OVERLAYS_DIR / widget_name
+    if asset.is_file():
+        return FileResponse(asset)
+
+    # Normalize widget_name if it ends with .html
+    clean_name = widget_name.replace(".html", "")
+    if clean_name not in OVERLAY_WIDGETS:
+        raise HTTPException(status_code=404, detail=f"Overlay widget '{widget_name}' not found")
+    
+    file_path = OVERLAYS_DIR / f"{clean_name}.html"
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail=f"Overlay template '{clean_name}.html' not found")
+    
+    with open(file_path, "r", encoding="utf-8") as f:
+        content = f.read()
+    
+    return HTMLResponse(content=content)
+
+@router.get("/overlays", response_class=HTMLResponse)
+@router.get("/overlays/", response_class=HTMLResponse)
+async def list_overlays():
+    """Index page previewing all available standalone overlay URLs"""
+    index_path = OVERLAYS_DIR / "index.html"
+    if not index_path.exists():
+        raise HTTPException(status_code=404, detail="Index template not found")
+    
+    with open(index_path, "r", encoding="utf-8") as f:
+        content = f.read()
+    
+    cards_html = ""
+    for w in OVERLAY_WIDGETS:
+        cards_html += f"""
+        <div class="card">
+          <div>
+            <h3>{w}</h3>
+            <p>OBS Browser Source: <code>http://127.0.0.1:8980/overlays/{w}</code></p>
+          </div>
+          <a href="/overlays/{w}" target="_blank" class="btn">Open Preview</a>
+        </div>
+        """
+    
+    rendered = content.replace("{{ http_port }}", str(HTTP_PORT)).replace("{{ ws_port }}", str(HTTP_PORT))
+    if "{% for widget in widgets %}" in rendered:
+        start = rendered.find("{% for widget in widgets %}")
+        end = rendered.find("{% endfor %}") + len("{% endfor %}")
+        rendered = rendered[:start] + cards_html + rendered[end:]
+        
+    return HTMLResponse(content=rendered)

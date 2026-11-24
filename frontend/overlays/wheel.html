@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Wheel of Actions</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    .wheel-container {
+      position: relative;
+      width: 440px;
+      height: 440px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    #wheelCanvas {
+      width: 400px;
+      height: 400px;
+      filter: drop-shadow(0 0 15px rgba(0,0,0,0.6));
+    }
+    .pointer {
+      position: absolute;
+      top: 10px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 0;
+      height: 0;
+      border-left: 18px solid transparent;
+      border-right: 18px solid transparent;
+      border-top: 32px solid var(--accent-pink);
+      z-index: 10;
+      filter: drop-shadow(0 2px 6px rgba(0,0,0,0.8));
+    }
+    .wheel-winner {
+      position: absolute;
+      bottom: -60px;
+      background: var(--bg-card);
+      border: 2px solid var(--accent-gold);
+      padding: 10px 24px;
+      border-radius: 20px;
+      font-size: 18px;
+      font-weight: 800;
+      color: var(--accent-gold);
+      opacity: 0;
+      transform: translateY(10px);
+      transition: all 0.4s ease;
+    }
+    .wheel-winner.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  </style>
+</head>
+<body>
+  <div class="overlay-container">
+    <div class="wheel-container">
+      <div class="pointer"></div>
+      <canvas id="wheelCanvas" width="400" height="400"></canvas>
+      <div id="winner-tag" class="wheel-winner">🎉 Winner!</div>
+    </div>
+  </div>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    const canvas = document.getElementById('wheelCanvas');
+    const ctx = canvas.getContext('2d');
+    const winnerTag = document.getElementById('winner-tag');
+
+    const slices = [
+      { label: "Confetti", color: "#fe2c55" },
+      { label: "Disco Lights", color: "#25f4ee" },
+      { label: "Airhorn", color: "#ffd700" },
+      { label: "+500 Pts", color: "#9d4edd" },
+      { label: "Jumpscare", color: "#ff007f" },
+      { label: "Dance 30s", color: "#00f076" }
+    ];
+
+    let currentAngle = 0;
+    let isSpinning = false;
+
+    function drawWheel() {
+      const numSlices = slices.length;
+      const arcSize = (2 * Math.PI) / numSlices;
+      const radius = canvas.width / 2;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.save();
+      ctx.translate(radius, radius);
+      ctx.rotate(currentAngle);
+
+      for (let i = 0; i < numSlices; i++) {
+        const sliceAngle = i * arcSize;
+        ctx.beginPath();
+        ctx.fillStyle = slices[i].color;
+        ctx.moveTo(0, 0);
+        ctx.arc(0, 0, radius - 10, sliceAngle, sliceAngle + arcSize);
+        ctx.lineTo(0, 0);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 3;
+        ctx.stroke();
+
+        // Label
+        ctx.save();
+        ctx.rotate(sliceAngle + arcSize / 2);
+        ctx.textAlign = 'right';
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 15px sans-serif';
+        ctx.shadowColor = 'rgba(0,0,0,0.8)';
+        ctx.shadowBlur = 4;
+        ctx.fillText(slices[i].label, radius - 30, 5);
+        ctx.restore();
+      }
+
+      // Center cap
+      ctx.beginPath();
+      ctx.arc(0, 0, 25, 0, Math.PI * 2);
+      ctx.fillStyle = '#1e1e2a';
+      ctx.fill();
+      ctx.strokeStyle = '#ffd700';
+      ctx.lineWidth = 4;
+      ctx.stroke();
+
+      ctx.restore();
+    }
+
+    drawWheel();
+
+    function spin(targetIndex = null) {
+      if (isSpinning) return;
+      isSpinning = true;
+      winnerTag.classList.remove('show');
+
+      const numSlices = slices.length;
+      const arcSize = (2 * Math.PI) / numSlices;
+      const target = targetIndex !== null ? targetIndex : Math.floor(Math.random() * numSlices);
+      
+      // Calculate target angle so pointer (top, 270 deg / 3pi/2) lands on target
+      const spins = 5 + Math.random() * 3;
+      const targetRotation = spins * 2 * Math.PI + (3 * Math.PI / 2) - (target * arcSize + arcSize / 2);
+
+      const duration = 4000;
+      const startAngle = currentAngle;
+      const startTime = performance.now();
+
+      function easeOutCubic(t) {
+        return 1 - Math.pow(1 - t, 3);
+      }
+
+      function animate(time) {
+        const elapsed = time - startTime;
+        const progress = Math.min(1, elapsed / duration);
+        const ease = easeOutCubic(progress);
+
+        currentAngle = startAngle + (targetRotation - startAngle) * ease;
+        drawWheel();
+
+        if (progress < 1) {
+          requestAnimationFrame(animate);
+        } else {
+          isSpinning = false;
+          winnerTag.innerText = `🎉 ${slices[target].label}!`;
+          winnerTag.classList.add('show');
+          client.playSound('fanfare');
+        }
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    const client = new TikBoxOverlay();
+
+    client.on('wheel_spin', (e) => {
+      spin(e.target_index);
+    });
+
+    client.on('wheel_reset', () => {
+      // Back to a neutral wheel: no in-flight spin, no previous winner on screen.
+      isSpinning = false;
+      currentAngle = 0;
+      winnerTag.classList.remove('show');
+      winnerTag.innerText = '';
+      drawWheel();
+    });
+
+    client.on('gift', (e) => {
+      const data = e.data || {};
+      if ((data.diamond_count || 1) >= 50) {
+        spin();
+      }
+    });
+  </script>
+</body>
+</html>

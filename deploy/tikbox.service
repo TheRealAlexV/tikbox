@@ -1,0 +1,34 @@
+[Unit]
+# TikBox API — bare-metal alternative to the tikbox-api compose service.
+# Serves HTTP and all WebSocket routes (/ws, /events/ws, /overlay/ws, /ingest)
+# on a single uvicorn port. Bind 0.0.0.0 only if this host is not fronted by
+# nginx on the same box; production uses 127.0.0.1 + nginx on web01.
+Description=TikBox API (FastAPI + uvicorn)
+Documentation=file:///home/alex/TikBox/deploy/DEPLOYMENT.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=alex
+Group=alex
+WorkingDirectory=/home/alex/TikBox/backend
+# Leading `-` makes the file optional: the unit still starts without it.
+# Auth then fails closed (401 on every mutating route), see deploy/DEPLOYMENT.md.
+EnvironmentFile=-/home/alex/TikBox/.env
+ExecStart=/home/alex/TikBox/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8980
+Restart=always
+RestartSec=3
+# Hardening. The whole filesystem is read-only except the one directory the app
+# writes: SQLite (plus its -wal/-shm siblings) lives in /home/alex/TikBox/data.
+# Everything else the process needs -- .env, the venv, the overlays, the TTS
+# models -- is read-only, which is all this app does. If it ever starts writing
+# elsewhere, add that path to ReadWritePaths rather than dropping the sandbox.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/alex/TikBox/data
+
+[Install]
+WantedBy=multi-user.target

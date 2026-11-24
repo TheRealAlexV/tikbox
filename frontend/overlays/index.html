@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Overlay Suite Hub</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    body {
+      background: #0d0d12 !important;
+      padding: 40px;
+      overflow-y: auto;
+    }
+    .header {
+      margin-bottom: 30px;
+    }
+    .header h1 {
+      font-size: 32px;
+      color: var(--accent-pink);
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 20px;
+    }
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+      transition: transform 0.2s, border-color 0.2s;
+    }
+    .card:hover {
+      transform: translateY(-4px);
+      border-color: var(--accent-cyan);
+    }
+    .card h3 {
+      font-size: 18px;
+      color: var(--accent-cyan);
+      text-transform: capitalize;
+    }
+    .card p {
+      font-size: 13px;
+      color: var(--text-sub);
+    }
+    .btn {
+      display: inline-block;
+      text-align: center;
+      background: var(--accent-pink);
+      color: #fff;
+      padding: 8px 16px;
+      border-radius: 8px;
+      text-decoration: none;
+      font-weight: bold;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>TikBox Visual Overlay Suite</h1>
+    <p style="color: var(--text-sub); margin-top: 6px;">Standalone high-performance browser sources for OBS Studio</p>
+  </div>
+  <div class="grid">
+    {% for widget in widgets %}
+    <div class="card">
+      <div>
+        <h3>{{ widget }}</h3>
+        <p>OBS Browser Source: <code>/overlays/{{ widget }}</code></p>
+      </div>
+      <a href="/overlays/{{ widget }}" target="_blank" class="btn">Open Preview</a>
+    </div>
+    {% endfor %}
+  </div>
+</body>
+</html>

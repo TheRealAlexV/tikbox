@@ -1,0 +1,293 @@
+"""Authentication regression guard.
+
+The security property these tests enforce is a trust boundary, not prompt
+hardening: every mutating HTTP route must refuse an unauthenticated caller, and
+the ``/ingest`` WebSocket must refuse a bad handshake token *before* accept.
+
+The route list is read from ``app.routes`` rather than hard-coded, so a newly
+added mutating route cannot silently escape the gate -- if someone adds a POST
+without ``Depends(require_admin)``, ``test_every_mutating_route_requires_admin_token``
+fails and names the offender.
+"""
+
+import inspect
+import logging
+import re
+
+import pytest
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from backend.app import auth as auth_module
+from backend.app import config
+from backend.app.main import app
+
+ADMIN_TOKEN = "test-admin-token-0123456789"
+INGEST_TOKEN = "test-ingest-token-abcdefghij"
+
+
+@pytest.fixture
+def client():
+    # raise_server_exceptions=False so an authenticated route that 500s on an
+    # empty body surfaces as a status code instead of exploding the assertion.
+    with TestClient(app, raise_server_exceptions=False) as c:
+        yield c
+
+
+@pytest.fixture
+def admin_token(monkeypatch):
+    monkeypatch.setattr(config, "TIKBOX_ADMIN_TOKEN", ADMIN_TOKEN, raising=False)
+    return ADMIN_TOKEN
+
+
+@pytest.fixture
+def ingest_token(monkeypatch):
+    monkeypatch.setattr(config, "TIKBOX_INGEST_TOKEN", INGEST_TOKEN, raising=False)
+    return INGEST_TOKEN
+
+
+# Routes that legitimately stay open even though they accept a mutating method.
+OPEN_MUTATING_ROUTES = {
+    # Credential-verification endpoint: it *is* the auth check. Requiring the
+    # admin token to verify a token would be circular and break login.
+    ("POST", "/api/auth/verify"),
+}
+
+_MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _iter_api_routes(routes):
+    """Yield every APIRoute, recursing into included routers.
+
+    This FastAPI version keeps ``include_router`` results as nested
+    ``_IncludedRouter`` objects instead of flattening them, so a flat scan of
+    ``app.routes`` would see zero APIRoutes and make every assertion vacuous.
+    """
+    for route in routes:
+        if isinstance(route, APIRoute):
+            yield route
+            continue
+        nested = getattr(route, "original_router", None)
+        if nested is not None:
+            yield from _iter_api_routes(nested.routes)
+            continue
+        sub = getattr(route, "routes", None)
+        if sub:
+            yield from _iter_api_routes(sub)
+
+
+def _mutating_routes():
+    """(method, path) for every mutating APIRoute registered on the app."""
+    return [
+        (method, route.path)
+        for route in _iter_api_routes(app.routes)
+        for method in sorted(route.methods & _MUTATING_METHODS)
+    ]
+
+
+def _concrete(path: str) -> str:
+    """Replace ``{param}`` placeholders with a dummy path segment."""
+    return re.sub(r"\{[^}]+\}", "test", path)
+
+
+def _auth_headers(token: str) -> dict:
+    return {"Authorization": f"Bearer {token}"}
+
+
+# ---------------------------------------------------------------------------
+# The regression guard: every mutating route, enumerated from the app itself.
+# ---------------------------------------------------------------------------
+
+def test_route_enumeration_finds_mutating_routes():
+    # Guard against the enumeration silently matching nothing (which would make
+    # every assertion below vacuous).
+    routes = _mutating_routes()
+    assert len(routes) > 10
+    paths = {p for _, p in routes}
+    assert "/api/actions/trigger" in paths
+    assert "/api/points/{user_id}/adjust" in paths
+
+
+def test_every_mutating_route_requires_admin_token(admin_token, client):
+    missing = []
+    for method, path in _mutating_routes():
+        if (method, path) in OPEN_MUTATING_ROUTES:
+            continue
+        resp = client.request(method, _concrete(path), json={})
+        if resp.status_code != 401:
+            missing.append((method, path, resp.status_code))
+    assert not missing, f"mutating routes did not require a token: {missing}"
+
+
+def test_every_mutating_route_accepts_admin_token(admin_token, client):
+    rejected = []
+    for method, path in _mutating_routes():
+        if (method, path) in OPEN_MUTATING_ROUTES:
+            continue
+        resp = client.request(
+            method, _concrete(path), json={}, headers=_auth_headers(admin_token)
+        )
+        if resp.status_code == 401:
+            rejected.append((method, path))
+    assert not rejected, f"valid admin token was rejected on: {rejected}"
+
+
+@pytest.mark.parametrize(
+    "method,path,body",
+    [
+        # A representative happy path: with a valid token these return 200, not
+        # just "not 401". Routes that need richer bodies are covered by the
+        # "accepts admin token" assertion above.
+        ("POST", "/api/simulator/gift", {}),
+        ("POST", "/api/overlay/clear", {}),
+        ("POST", "/api/actions/wheel/spin", {}),
+        ("POST", "/api/tts/mute", {"muted": True}),
+    ],
+)
+def test_gated_route_returns_200_with_valid_token(admin_token, client, method, path, body):
+    resp = client.request(method, path, json=body, headers=_auth_headers(admin_token))
+    assert resp.status_code == 200, f"{method} {path} -> {resp.status_code}: {resp.text}"
+
+
+# ---------------------------------------------------------------------------
+# Wrong / malformed / missing credentials.
+# ---------------------------------------------------------------------------
+
+def test_wrong_token_is_rejected(admin_token, client):
+    resp = client.post("/api/overlay/clear", headers=_auth_headers("not-the-token"))
+    assert resp.status_code == 401
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "",                     # present but empty
+        "Bearer",               # scheme with no token
+        "Bearer   ",            # scheme and only whitespace
+        "Basic dXNlcjpwYXNz",   # wrong scheme
+        "token-without-scheme", # raw token, not Bearer
+    ],
+)
+def test_malformed_authorization_header_is_rejected(admin_token, client, header):
+    resp = client.post("/api/overlay/clear", headers={"Authorization": header})
+    assert resp.status_code == 401
+
+
+def test_missing_authorization_header_is_rejected(admin_token, client):
+    assert client.post("/api/overlay/clear").status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# Fail closed: token unset means refuse, never open.
+# ---------------------------------------------------------------------------
+
+def test_fail_closed_when_admin_token_unset(monkeypatch, client):
+    monkeypatch.setattr(config, "TIKBOX_ADMIN_TOKEN", "", raising=False)
+    rejected = []
+    for method, path in _mutating_routes():
+        if (method, path) in OPEN_MUTATING_ROUTES:
+            continue
+        # Even a caller *presenting* a token must be refused when none is set.
+        resp = client.request(
+            method, _concrete(path), json={}, headers=_auth_headers("anything")
+        )
+        if resp.status_code != 401:
+            rejected.append((method, path, resp.status_code))
+    assert not rejected, f"routes were open while admin token unset: {rejected}"
+
+
+# ---------------------------------------------------------------------------
+# Constant-time comparison.
+# ---------------------------------------------------------------------------
+
+def test_constant_time_compare_is_used(monkeypatch, admin_token, client):
+    # Source-level: the comparator must be hmac.compare_digest, not ==.
+    assert "hmac.compare_digest" in inspect.getsource(auth_module)
+
+    calls = {"n": 0}
+    real = __import__("hmac").compare_digest
+
+    def spy(a, b):
+        calls["n"] += 1
+        return real(a, b)
+
+    monkeypatch.setattr(auth_module.hmac, "compare_digest", spy)
+    client.post("/api/overlay/clear", headers=_auth_headers(admin_token))
+    assert calls["n"] >= 1, "require_admin did not use hmac.compare_digest"
+
+
+# ---------------------------------------------------------------------------
+# The token must never leak into logs.
+# ---------------------------------------------------------------------------
+
+def test_token_never_appears_in_logs(admin_token, client, caplog):
+    secret_supplied = "SUPERSECRET-DO-NOT-LOG-9f8e7d"
+    with caplog.at_level(logging.DEBUG):
+        resp = client.post("/api/overlay/clear", headers=_auth_headers(secret_supplied))
+    assert resp.status_code == 401
+    # Neither the presented value nor the configured value may be logged.
+    assert secret_supplied not in caplog.text
+    assert ADMIN_TOKEN not in caplog.text
+    # And a rejection was actually logged (so the assertion above is meaningful).
+    assert "bad token" in caplog.text.lower()
+
+
+# ---------------------------------------------------------------------------
+# /ingest: reject before accept.
+# ---------------------------------------------------------------------------
+
+def test_ingest_rejects_missing_token(ingest_token, client):
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ingest") as ws:
+            pass
+
+
+def test_ingest_rejects_wrong_token(ingest_token, client):
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ingest?token=wrong-token") as ws:
+            pass
+
+
+def test_ingest_fails_closed_when_token_unset(monkeypatch, client):
+    monkeypatch.setattr(config, "TIKBOX_INGEST_TOKEN", "", raising=False)
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect("/ingest?token=anything") as ws:
+            pass
+
+
+def test_ingest_accepts_correct_token(ingest_token, client):
+    # No exception == the handshake was accepted.
+    with client.websocket_connect(f"/ingest?token={ingest_token}") as ws:
+        pass
+
+
+# ---------------------------------------------------------------------------
+# Deliberately-open browser-source routes still serve without a token.
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "path",
+    ["/overlays", "/overlays/", "/overlays/alerts", "/overlays/common.css", "/overlays/overlay-client.js"],
+)
+def test_overlay_pages_open_without_token(client, path):
+    resp = client.get(path)
+    assert resp.status_code == 200, f"{path} -> {resp.status_code}"
+
+
+def test_overlay_settings_get_open_without_token(client):
+    assert client.get("/api/overlay/settings").status_code == 200
+
+
+def test_tts_audio_get_is_not_admin_gated(admin_token, client):
+    # The audio stream is fetched by the browser source with no header; a
+    # missing buffer must be 404, never 401 (which would mean it got gated).
+    resp = client.get("/api/v1/tts/audio/does-not-exist")
+    assert resp.status_code == 404
+
+
+def test_ingest_status_requires_admin_token(admin_token, client):
+    """Operator state (handle, connection timing) is not anonymous."""
+    assert client.get("/api/ingest/status").status_code == 401
+    resp = client.get("/api/ingest/status", headers=_auth_headers(admin_token))
+    assert resp.status_code == 200

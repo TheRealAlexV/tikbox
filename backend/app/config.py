@@ -1,0 +1,108 @@
+import logging
+import os
+from pydantic import BaseModel
+from dotenv import load_dotenv
+
+load_dotenv()
+
+HTTP_PORT: int = int(os.getenv("TIKBOX_HTTP_PORT", "8980"))
+WS_PORT: int = int(os.getenv("TIKBOX_WS_PORT", "8981"))
+OVERLAY_PORT: int = int(os.getenv("TIKBOX_OVERLAY_PORT", "8982"))
+
+DB_PATH: str = os.getenv("TIKBOX_DB_PATH", "/home/alex/TikBox/data/tikbox.db")
+EULER_API_KEY: str = os.getenv("EULER_API_KEY", "")
+AUTH_BOT_LIVE_URL: str = os.getenv("AUTH_BOT_LIVE_URL", "https://authbotlive.therealalexv.com")
+
+# --- Auth credentials ---------------------------------------------------------
+# Two distinct tokens, on purpose:
+#   * ADMIN  -- operator/Stream Deck credential for the mutating HTTP API
+#               (Authorization: Bearer <token>).
+#   * INGEST -- Node ingest daemon handshake token, delivered as ?token= on the
+#               /ingest WebSocket upgrade. Kept separate because a query-string
+#               secret is far more likely to appear in access logs than a header.
+# Both are required in production. If unset, the backend fails CLOSED: every
+# authenticated route is refused (see app/auth.py), never left open.
+TIKBOX_ADMIN_TOKEN: str = os.getenv("TIKBOX_ADMIN_TOKEN", "")
+TIKBOX_INGEST_TOKEN: str = os.getenv("TIKBOX_INGEST_TOKEN", "")
+
+# Treat any non-development environment as production so a missing token is
+# surfaced loudly at startup instead of quietly failing closed.
+TIKBOX_ENV: str = os.getenv("TIKBOX_ENV", "development")
+IS_PRODUCTION: bool = TIKBOX_ENV.lower() not in ("development", "dev", "test")
+
+
+def warn_if_auth_tokens_missing(logger) -> None:
+    """Log a prominent warning when an auth token is unset.
+
+    Never logs the token value. Called once at backend startup.
+    """
+    missing = [
+        name
+        for name, value in (
+            ("TIKBOX_ADMIN_TOKEN", TIKBOX_ADMIN_TOKEN),
+            ("TIKBOX_INGEST_TOKEN", TIKBOX_INGEST_TOKEN),
+        )
+        if not value
+    ]
+    if not missing:
+        return
+    level = logging.ERROR if IS_PRODUCTION else logging.WARNING
+    logger.log(
+        level,
+        "AUTH NOT CONFIGURED: %s unset. Authenticated routes will FAIL CLOSED "
+        "(refuse all requests) until the token(s) are provided. Generate one with: "
+        'python -c "import secrets;print(secrets.token_urlsafe(32))"',
+        ", ".join(missing),
+    )
+
+# --- Downstream service endpoints -------------------------------------------
+# Every integration in actions_engine / livebox reads these; nothing hardcodes
+# a host or port any more. Defaults match the local rig.
+HA_URL: str = os.getenv("TIKBOX_HA_URL", "http://127.0.0.1:8123").rstrip("/")
+HA_TOKEN: str = os.getenv("TIKBOX_HA_TOKEN", "")
+
+# JockeyBox binds 127.0.0.1:17890 and walks upward when the port is busy, so
+# this is a base URL the client probes, not a single address.
+# Song ticker: polls JockeyBox so overlay/songticker.html receives song_update.
+# Set TIKBOX_SONG_TICKER=0 to disable the poller (tests do this).
+SONG_TICKER_ENABLED: bool = os.getenv("TIKBOX_SONG_TICKER", "1") != "0"
+JOCKEYBOX_URL: str = os.getenv("TIKBOX_JOCKEYBOX_URL", "http://127.0.0.1:17890").rstrip("/")
+JOCKEYBOX_TOKEN: str = os.getenv("TIKBOX_JOCKEYBOX_TOKEN", "")
+JOCKEYBOX_PORT_SCAN: int = int(os.getenv("TIKBOX_JOCKEYBOX_PORT_SCAN", "10"))
+
+# ShockBox: loopback HTTP + SSE, routes auto-prefixed with /api/<module>.
+SHOCKBOX_URL: str = os.getenv("TIKBOX_SHOCKBOX_URL", "http://127.0.0.1:8972").rstrip("/")
+
+# ShutterBox: one named pipe (Windows) plus ws/http with ?token=. Token is
+# ControlToken in %APPDATA%\ShutterBox\config.json on the Windows rig.
+SHUTTERBOX_PIPE: str = os.getenv("TIKBOX_SHUTTERBOX_PIPE", r"\\.\pipe\ShutterBox.Control.v1")
+SHUTTERBOX_WS_URL: str = os.getenv("TIKBOX_SHUTTERBOX_WS_URL", "ws://127.0.0.1:47821")
+SHUTTERBOX_HTTP_URL: str = os.getenv("TIKBOX_SHUTTERBOX_HTTP_URL", "http://127.0.0.1:47822")
+SHUTTERBOX_TOKEN: str = os.getenv("TIKBOX_SHUTTERBOX_TOKEN", "")
+
+# OBS WebSocket v5.
+OBS_URL: str = os.getenv("TIKBOX_OBS_URL", "ws://127.0.0.1:4455")
+OBS_PASSWORD: str = os.getenv("OBS_WEBSOCKET_PASSWORD", "")
+
+# Webhook SSRF guard: operators may name hosts that must resolve to an
+# otherwise-blocked address (comma separated).
+WEBHOOK_ALLOW_HOSTS: list[str] = [
+    h.strip().lower()
+    for h in os.getenv("TIKBOX_WEBHOOK_ALLOW_HOSTS", "").split(",")
+    if h.strip()
+]
+
+CORS_ORIGINS: list[str] = [
+    "https://tikbox.therealalexv.com",
+    "http://tikbox.therealalexv.com",
+    "http://localhost:3000",
+    "http://localhost:8980",
+    "http://localhost:8981",
+    "http://localhost:8982",
+    "http://127.0.0.1:8980",
+    "http://127.0.0.1:8981",
+    "http://127.0.0.1:8982",
+]
+
+DEFAULT_STREAMER_HANDLE: str = os.getenv("TIKBOX_STREAMER_HANDLE", "therealalexv")
+COMBO_DEBOUNCE_MS: int = int(os.getenv("TIKBOX_COMBO_DEBOUNCE_MS", "2000"))

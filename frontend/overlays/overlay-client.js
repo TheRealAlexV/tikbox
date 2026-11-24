@@ -1,0 +1,274 @@
+/**
+ * TikBox Overlay Client Library
+ * Handles WebSocket reconnection, event dispatching, and sound playback.
+ */
+
+/**
+ * Build the overlay WebSocket URL from the page that served the overlay.
+ *
+ * Same-origin, always: an https page gets wss, an http page gets ws, and the
+ * page's own port is used when it has one. Nothing is hardcoded, so the socket
+ * survives the production TLS vhost. The old form pointed at the backend port with
+ * the http scheme, which is mixed content on an https page (blocked by Chromium) and
+ * named a port the API never publishes off-box, so every overlay connected to nothing.
+ *
+ * Pure and DOM-free so it is testable in plain Node: pass any location-like
+ * object (`{ protocol, hostname, port }`).
+ */
+function resolveWsUrl(override, loc) {
+  if (override) return override;
+  const page = loc || {};
+  const scheme = page.protocol === 'https:' ? 'wss:' : 'ws:';
+  const host = page.hostname || 'localhost';
+  const port = page.port ? `:${page.port}` : '';
+  return `${scheme}//${host}${port}/ws`;
+}
+
+class TikBoxOverlay {
+  constructor(options = {}) {
+    this.wsUrl = resolveWsUrl(
+      options.wsUrl,
+      typeof window !== 'undefined' ? window.location : undefined
+    );
+    this.handlers = {};
+    this.reconnectInterval = options.reconnectInterval || 3000;
+    this.audioContext = null;
+    this.ws = null;
+    // Playback level for alerts (0..1) and a hard mute, driven by the backend
+    // alerts_mute / alerts_volume frames so one operator control reaches every
+    // overlay on every OBS browser source.
+    this.volume = 1;
+    this.muted = false;
+    this.init();
+  }
+
+  init() {
+    this.connect();
+  }
+
+  connect() {
+    try {
+      this.ws = new WebSocket(this.wsUrl);
+
+      this.ws.onopen = () => {
+        console.log(`[TikBox] Connected to WebSocket at ${this.wsUrl}`);
+      };
+
+      this.ws.onmessage = (event) => {
+        try {
+          const payload = JSON.parse(event.data);
+          this.handleMessage(payload);
+        } catch (e) {
+          console.error('[TikBox] JSON parse error:', e);
+        }
+      };
+
+      this.ws.onclose = () => {
+        console.warn(`[TikBox] WebSocket closed. Reconnecting in ${this.reconnectInterval}ms...`);
+        setTimeout(() => this.connect(), this.reconnectInterval);
+      };
+
+      this.ws.onerror = (err) => {
+        console.error('[TikBox] WebSocket error:', err);
+        this.ws.close();
+      };
+    } catch (e) {
+      console.error('[TikBox] Connection error:', e);
+      setTimeout(() => this.connect(), this.reconnectInterval);
+    }
+  }
+
+  /** Set playback level (0..1); the alerts_volume frame maps 0-100 onto this. */
+  setVolume(level) {
+    const n = Number(level);
+    this.volume = Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 1;
+    return this;
+  }
+
+  /** Hard-mute every synthesized cue; the alerts_mute frame drives this. */
+  setMuted(muted) {
+    this.muted = !!muted;
+    return this;
+  }
+
+  on(eventType, callback) {
+    if (!this.handlers[eventType]) {
+      this.handlers[eventType] = [];
+    }
+    this.handlers[eventType].push(callback);
+    return this;
+  }
+
+  handleMessage(msg) {
+    const eventType = msg.event_type || msg.type;
+    if (this.handlers['*']) {
+      this.handlers['*'].forEach(cb => cb(msg));
+    }
+    if (eventType && this.handlers[eventType]) {
+      this.handlers[eventType].forEach(cb => cb(msg));
+    }
+  }
+
+  // Audio helper using Web Audio API synthesis for standalone reliability
+  playSound(type = 'bell') {
+    try {
+      if (!this.audioContext) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        this.audioContext = new AudioCtx();
+      }
+      if (this.audioContext.state === 'suspended') {
+        this.audioContext.resume();
+      }
+      const ctx = this.audioContext;
+      if (this.muted || this.volume <= 0) return;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const master = ctx.createGain();
+      master.gain.value = Math.max(0, Math.min(1, this.volume));
+
+      osc.connect(gain);
+      gain.connect(master);
+      master.connect(ctx.destination);
+
+      const now = ctx.currentTime;
+      if (type === 'bell' || type === 'gift') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(587.33, now); // D5
+        osc.frequency.exponentialRampToValueAtTime(880.0, now + 0.1); // A5
+        gain.gain.setValueAtTime(0.3, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.6);
+        osc.start(now);
+        osc.stop(now + 0.6);
+      } else if (type === 'fanfare' || type === 'big_gift') {
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(523.25, now); // C5
+        osc.frequency.setValueAtTime(659.25, now + 0.15); // E5
+        osc.frequency.setValueAtTime(783.99, now + 0.3); // G5
+        osc.frequency.setValueAtTime(1046.50, now + 0.45); // C6
+        gain.gain.setValueAtTime(0.4, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
+        osc.start(now);
+        osc.stop(now + 1.2);
+      } else if (type === 'pop') {
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(400, now);
+        osc.frequency.exponentialRampToValueAtTime(80, now + 0.08);
+        gain.gain.setValueAtTime(0.2, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.08);
+        osc.start(now);
+        osc.stop(now + 0.08);
+      }
+    } catch (e) {
+      console.warn('Audio playback error', e);
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * Shared safe-rendering helpers (XSS + avatar-beacon defence)
+ *
+ * Every overlay widget loads this file, so escaping, text-node building and
+ * avatar validation live here exactly once. Event data from a public TikTok
+ * live chat is untrusted: it must never be interpolated into an HTML string,
+ * and avatar URLs must never be fetched from a host the operator did not pick.
+ * ------------------------------------------------------------------ */
+
+const DEFAULT_AVATAR = '/overlays/avatar-fallback.svg';
+
+const SAFE_AVATAR_SUFFIXES = ['.tiktokcdn.com', '.tiktokcdn-us.com', '.ibytedtos.com'];
+const SAFE_AVATAR_EXACT = ['p16-sign.tiktokcdn-us.com'];
+
+/** Escape a string for the rare case it must sit in an HTML string context. */
+function escapeHtml(value) {
+  return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  }[ch]));
+}
+
+/** Assign text to an element without ever parsing it as HTML. */
+function setText(el, value) {
+  if (!el) return el;
+  el.textContent = value == null ? '' : String(value);
+  return el;
+}
+
+/** Create an element with an optional class and text content (text only). */
+function makeEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text != null) el.textContent = String(text);
+  return el;
+}
+
+/**
+ * Build a DocumentFragment from a list of parts. A part is either a plain
+ * string or { text, strong: true } to keep the bold emphasis the alert/gift
+ * copy uses. All text is inserted as text nodes, never parsed as HTML.
+ */
+function buildTextFragment(parts) {
+  const frag = document.createDocumentFragment();
+  (parts || []).forEach((part) => {
+    if (part && typeof part === 'object') {
+      if (part.strong) frag.appendChild(makeEl('strong', null, part.text));
+      else frag.appendChild(document.createTextNode(part.text == null ? '' : String(part.text)));
+    } else {
+      frag.appendChild(document.createTextNode(part == null ? '' : String(part)));
+    }
+  });
+  return frag;
+}
+
+/** True only for an https URL on a TikTok CDN host. */
+function isSafeAvatarUrl(url) {
+  if (typeof url !== 'string' || url.length === 0 || url.length > 2048) return false;
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (e) {
+    return false;
+  }
+  if (parsed.protocol !== 'https:') return false;
+  const host = parsed.hostname.toLowerCase();
+  if (SAFE_AVATAR_EXACT.indexOf(host) !== -1) return true;
+  return SAFE_AVATAR_SUFFIXES.some((suffix) => host.endsWith(suffix));
+}
+
+/**
+ * Return the URL only when it is a safe TikTok CDN avatar; otherwise return
+ * the bundled local fallback so no request leaves the OBS machine.
+ */
+function safeAvatarUrl(url, fallback) {
+  const fb = fallback || DEFAULT_AVATAR;
+  return isSafeAvatarUrl(url) ? new URL(url).href : fb;
+}
+
+/** Validate a URL and assign it to an <img>, never trusting event data. */
+function setAvatar(img, url, fallback) {
+  if (!img) return img;
+  img.src = safeAvatarUrl(url, fallback);
+  return img;
+}
+
+const TikBoxSafe = {
+  DEFAULT_AVATAR,
+  escapeHtml,
+  setText,
+  makeEl,
+  buildTextFragment,
+  isSafeAvatarUrl,
+  safeAvatarUrl,
+  setAvatar
+};
+
+if (typeof window !== 'undefined') {
+  window.TikBoxOverlay = TikBoxOverlay;
+  window.TikBoxSafe = TikBoxSafe;
+  window.resolveWsUrl = resolveWsUrl;
+}
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { TikBoxOverlay, TikBoxSafe, resolveWsUrl };
+}

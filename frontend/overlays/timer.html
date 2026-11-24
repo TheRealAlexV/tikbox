@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Subathon Timer</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    .timer-container {
+      background: var(--bg-card);
+      border: 2px solid var(--accent-pink);
+      border-radius: 16px;
+      padding: 16px 28px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      box-shadow: 0 0 25px rgba(254, 44, 85, 0.4);
+    }
+    .timer-label {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--accent-cyan);
+      letter-spacing: 2px;
+      text-transform: uppercase;
+      margin-bottom: 4px;
+    }
+    .timer-digits {
+      font-size: 48px;
+      font-weight: 900;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-main);
+      text-shadow: 0 0 10px rgba(255,255,255,0.3);
+    }
+    .timer-extension {
+      font-size: 14px;
+      font-weight: bold;
+      color: var(--accent-gold);
+      height: 20px;
+      opacity: 0;
+      transition: opacity 0.3s ease;
+    }
+  </style>
+</head>
+<body>
+  <div class="overlay-container">
+    <div class="timer-container" id="timer-box">
+      <div class="timer-label">⏱️ SUBATHON TIMER</div>
+      <div class="timer-digits" id="timer-digits">01:00:00</div>
+      <div class="timer-extension" id="timer-ext">+1m from gift!</div>
+    </div>
+  </div>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    let remainingSeconds = 3600; // 1 hour default
+    let isPaused = false;
+    const digitsEl = document.getElementById('timer-digits');
+    const extEl = document.getElementById('timer-ext');
+
+    function formatTime(totalSecs) {
+      const h = Math.floor(totalSecs / 3600);
+      const m = Math.floor((totalSecs % 3600) / 60);
+      const s = totalSecs % 60;
+      return [h, m, s].map(v => String(v).padStart(2, '0')).join(':');
+    }
+
+    function showExtension(text) {
+      extEl.innerText = text;
+      extEl.style.opacity = '1';
+      setTimeout(() => { extEl.style.opacity = '0'; }, 2000);
+    }
+
+    setInterval(() => {
+      if (!isPaused && remainingSeconds > 0) {
+        remainingSeconds -= 1;
+        digitsEl.innerText = formatTime(remainingSeconds);
+      }
+    }, 1000);
+
+    const client = new TikBoxOverlay();
+
+    // Gift extension: 1 diamond = 1 second, or sub = +5 mins
+    client.on('gift', (e) => {
+      const data = e.data || {};
+      const diamonds = (data.diamond_count || 1) * (data.repeat_count || 1);
+      const addSeconds = Math.max(5, diamonds * 2);
+      remainingSeconds += addSeconds;
+      showExtension(`+${addSeconds}s from @${e.username}!`);
+      digitsEl.innerText = formatTime(remainingSeconds);
+    });
+
+    client.on('subscribe', (e) => {
+      remainingSeconds += 300; // 5 mins
+      showExtension(`+5m from @${e.username}!`);
+      digitsEl.innerText = formatTime(remainingSeconds);
+    });
+
+    client.on('timer_extended', (e) => {
+      // Automation-extended subathon: sync to the server's remaining time instead of
+      // adding locally, so the visible countdown cannot drift from the backend clock.
+      const left = Number(e.time_remaining_s);
+      if (Number.isFinite(left)) remainingSeconds = left;
+      showExtension(`+${Number(e.added_seconds) || 0}s!`);
+      digitsEl.innerText = formatTime(remainingSeconds);
+    });
+
+    client.on('timer_control', (e) => {
+      if (e.action === 'pause') isPaused = true;
+      if (e.action === 'resume') isPaused = false;
+      if (e.action === 'add') {
+        remainingSeconds += (e.seconds || 60);
+        showExtension(`+${e.seconds || 60}s!`);
+      }
+      digitsEl.innerText = formatTime(remainingSeconds);
+    });
+  </script>
+</body>
+</html>

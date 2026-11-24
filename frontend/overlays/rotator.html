@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Automated Rotator Widget</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    .rotator-card {
+      background: var(--bg-card);
+      border: 2px solid var(--accent-cyan);
+      border-radius: 16px;
+      padding: 16px 24px;
+      width: 360px;
+      box-shadow: 0 0 20px rgba(37, 244, 238, 0.3);
+      position: relative;
+      overflow: hidden;
+      min-height: 140px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .rotator-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 6px;
+      margin-bottom: 8px;
+    }
+    .rotator-title {
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--accent-cyan);
+      text-transform: uppercase;
+      letter-spacing: 1.5px;
+    }
+    .rotator-slide {
+      display: none;
+      animation: popIn 0.4s ease-out forwards;
+    }
+    .rotator-slide.active {
+      display: block;
+    }
+    .slide-body {
+      font-size: 15px;
+      line-height: 1.4;
+      color: var(--text-main);
+    }
+    .progress-dots {
+      display: flex;
+      gap: 6px;
+      justify-content: center;
+      margin-top: 10px;
+    }
+    .dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.2);
+    }
+    .dot.active {
+      background: var(--accent-cyan);
+      width: 16px;
+      border-radius: 3px;
+    }
+  </style>
+</head>
+<body>
+  <div class="overlay-container">
+    <div class="rotator-card">
+      <div class="rotator-header">
+        <span class="rotator-title" id="rotator-category">GOALS</span>
+        <span style="font-size: 11px; color: var(--accent-pink);">TikBox LIVE</span>
+      </div>
+
+      <!-- Slide 1: Goal -->
+      <div class="rotator-slide active" id="slide-0">
+        <div class="slide-body">
+          <div style="font-weight: bold; margin-bottom: 4px;">🎯 Stream Goal: 5,000 💎</div>
+          <div style="font-size: 13px; color: var(--text-sub);">Every Rose sends an on-screen alert & builds the subathon!</div>
+        </div>
+      </div>
+
+      <!-- Slide 2: Top Gifter -->
+      <div class="rotator-slide" id="slide-1">
+        <div class="slide-body">
+          <div style="font-weight: bold; color: var(--accent-gold); margin-bottom: 4px;">👑 Top Gifter of the Day</div>
+          <div style="font-size: 14px;" id="top-gifter-text">@therealalexv (💎 2,500)</div>
+        </div>
+      </div>
+
+      <!-- Slide 3: Throne -->
+      <div class="rotator-slide" id="slide-2">
+        <div class="slide-body">
+          <div style="font-weight: bold; color: var(--accent-pink); margin-bottom: 4px;">⚔️ King of the Hill</div>
+          <div style="font-size: 13px;">Send the highest single gift to claim the throne and steal the crown!</div>
+        </div>
+      </div>
+
+      <!-- Slide 4: Stream Rules -->
+      <div class="rotator-slide" id="slide-3">
+        <div class="slide-body">
+          <div style="font-weight: bold; margin-bottom: 4px;">📜 Stream Rules</div>
+          <div style="font-size: 13px; color: var(--text-sub);">Be respectful, no spam, use !sr [song] to queue music!</div>
+        </div>
+      </div>
+
+      <!-- Slide 5: Active Campaigns -->
+      <div class="rotator-slide" id="slide-4">
+        <div class="slide-body">
+          <div style="font-weight: bold; color: var(--accent-green); margin-bottom: 4px;">✨ Heart Me Squad</div>
+          <div style="font-size: 13px;">Tap the screen rapidly to boost the live feed into the TikTok algorithm!</div>
+        </div>
+      </div>
+
+      <div class="progress-dots" id="dots">
+        <div class="dot active"></div>
+        <div class="dot"></div>
+        <div class="dot"></div>
+        <div class="dot"></div>
+        <div class="dot"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    const titles = ["STREAM GOALS", "TOP GIFTER", "THRONE BATTLE", "COMMUNITY RULES", "ACTIVE SQUAD"];
+    const slides = document.querySelectorAll('.rotator-slide');
+    const dots = document.querySelectorAll('.dot');
+    const categoryEl = document.getElementById('rotator-category');
+    let currentIndex = 0;
+    let timer = null;
+
+    function showSlide(index) {
+      slides.forEach((s, i) => s.classList.toggle('active', i === index));
+      dots.forEach((d, i) => d.classList.toggle('active', i === index));
+      categoryEl.innerText = titles[index];
+      currentIndex = index;
+    }
+
+    function nextSlide() {
+      const nextIndex = (currentIndex + 1) % slides.length;
+      showSlide(nextIndex);
+    }
+
+    function startAutoRotate() {
+      if (timer) clearInterval(timer);
+      timer = setInterval(nextSlide, 8000); // 8s per slide
+    }
+    startAutoRotate();
+
+    const client = new TikBoxOverlay();
+
+    client.on('rotator_next', () => {
+      nextSlide();
+      startAutoRotate(); // reset cycle
+    });
+
+    client.on('rotator_pause', (e) => {
+      if (e.paused) {
+        if (timer) clearInterval(timer);
+        timer = null;
+      } else {
+        startAutoRotate();
+      }
+    });
+
+    client.on('gift', (e) => {
+      const data = e.data || {};
+      const diamonds = (data.diamond_count || 1) * (data.repeat_count || 1);
+      document.getElementById('top-gifter-text').innerText = `@${e.username} (💎 ${diamonds.toLocaleString()})`;
+    });
+  </script>
+</body>
+</html>

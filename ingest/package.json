@@ -1,0 +1,20 @@
+{
+  "name": "tikbox-ingest",
+  "version": "1.0.0",
+  "description": "TikTok Live Connector Daemon for TikBox",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "tiktok-live-connector": "^2.5.0",
+    "ws": "^8.16.0",
+    "dotenv": "^16.4.5"
+  },
+  "devDependencies": {
+    "typescript": "^5.3.3",
+    "@types/node": "^20.11.0",
+    "@types/ws": "^8.5.10"
+  }
+}

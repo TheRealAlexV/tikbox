@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Song Ticker</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    .song-card {
+      background: var(--bg-card);
+      border: 1px solid var(--accent-green);
+      border-radius: 12px;
+      padding: 10px 18px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      box-shadow: 0 0 15px rgba(0, 240, 118, 0.3);
+      max-width: 420px;
+    }
+    .music-disc {
+      width: 36px;
+      height: 36px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #25f4ee 20%, #1e1e2a 21%, #1e1e2a 40%, #00f076 41%);
+      animation: spin 3s linear infinite;
+      flex-shrink: 0;
+    }
+    @keyframes spin {
+      100% { transform: rotate(360deg); }
+    }
+    .song-details {
+      flex: 1;
+      overflow: hidden;
+    }
+    .song-title {
+      font-size: 14px;
+      font-weight: 800;
+      color: var(--text-main);
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+    }
+    .song-artist {
+      font-size: 12px;
+      color: var(--text-sub);
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      overflow: hidden;
+    }
+    .song-requester {
+      font-size: 11px;
+      color: var(--accent-cyan);
+    }
+  </style>
+</head>
+<body>
+  <div class="overlay-container" style="justify-content: flex-start; align-items: flex-end;">
+    <div class="song-card" id="song-card">
+      <div class="music-disc"></div>
+      <div class="song-details">
+        <div class="song-title" id="song-title">Stream Playlist / Lo-Fi Vibes</div>
+        <div class="song-artist" id="song-artist">TikTok Radio • 24/7 Live</div>
+        <div class="song-requester" id="song-requester">Requested by: @streamer</div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    const titleEl = document.getElementById('song-title');
+    const artistEl = document.getElementById('song-artist');
+    const reqEl = document.getElementById('song-requester');
+
+    const client = new TikBoxOverlay();
+
+    client.on('song_update', (e) => {
+      titleEl.innerText = e.title || "No track playing";
+      artistEl.innerText = e.artist || "Unknown Artist";
+      reqEl.innerText = e.requested_by ? `Requested by: @${e.requested_by}` : "Auto Playlist";
+    });
+  </script>
+</body>
+</html>

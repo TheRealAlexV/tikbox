@@ -1,0 +1,16 @@
+{
+  "name": "tikbox-workspace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TikBox - LiveBox TikTok Live Integration and Automation Suite",
+  "scripts": {
+    "start:backend": "python3 -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8980 --reload",
+    "start:ingest": "node ingest/src/index.js",
+    "test:backend": "pytest backend/tests"
+  },
+  "workspaces": [
+    "ingest"
+  ],
+  "author": "Alex Vanino",
+  "license": "MIT"
+}

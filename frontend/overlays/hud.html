@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Unified Composite HUD (9:16 & 16:9)</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    body, html {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      background: transparent;
+    }
+    .hud-layer {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      left: 0;
+      top: 0;
+      pointer-events: none;
+    }
+    .hud-canvas {
+      position: absolute;
+      width: 100%;
+      height: 100%;
+      left: 0;
+      top: 0;
+      pointer-events: none;
+    }
+    .hud-widget {
+      position: absolute;
+      pointer-events: auto;
+    }
+    /* Default 1080x1920 layout positions */
+    .pos-top-left { top: 30px; left: 30px; }
+    .pos-top-right { top: 30px; right: 30px; }
+    .pos-top-center { top: 30px; left: 50%; transform: translateX(-50%); }
+    .pos-center { top: 40%; left: 50%; transform: translate(-50%, -50%); }
+    .pos-bottom-left { bottom: 30px; left: 30px; }
+    .pos-bottom-right { bottom: 30px; right: 30px; }
+  </style>
+</head>
+<body>
+  <div class="hud-layer">
+    <!-- Particle Canvas Layer -->
+    <canvas id="hud-canvas" class="hud-canvas"></canvas>
+
+    <!-- Top Left: Rotator -->
+    <div class="hud-widget pos-top-left" id="widget-rotator">
+      <iframe src="/overlays/rotator" frameborder="0" width="380" height="180"></iframe>
+    </div>
+
+    <!-- Top Center: Timer -->
+    <div class="hud-widget pos-top-center" id="widget-timer">
+      <iframe src="/overlays/timer" frameborder="0" width="320" height="140"></iframe>
+    </div>
+
+    <!-- Top Right: Goals -->
+    <div class="hud-widget pos-top-right" id="widget-goals">
+      <iframe src="/overlays/goals" frameborder="0" width="440" height="240"></iframe>
+    </div>
+
+    <!-- Center: Alerts & Wheel & GiftBox -->
+    <div class="hud-widget pos-center" id="widget-alerts">
+      <iframe src="/overlays/alerts" frameborder="0" width="500" height="300"></iframe>
+    </div>
+
+    <!-- Bottom Left: Event Feed & Song Ticker -->
+    <div class="hud-widget pos-bottom-left" id="widget-feed" style="display: flex; flex-direction: column; gap: 10px;">
+      <iframe src="/overlays/songticker" frameborder="0" width="440" height="90"></iframe>
+      <iframe src="/overlays/eventfeed" frameborder="0" width="380" height="420"></iframe>
+    </div>
+
+    <!-- Bottom Right: Throne -->
+    <div class="hud-widget pos-bottom-right" id="widget-throne">
+      <iframe src="/overlays/throne" frameborder="0" width="340" height="240"></iframe>
+    </div>
+  </div>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    // Global HUD particle canvas for high-performance direct fireworks & fountains
+    const canvas = document.getElementById('hud-canvas');
+    const ctx = canvas.getContext('2d');
+    let width, height;
+
+    function resize() {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    const particles = [];
+    const colors = ['#fe2c55', '#25f4ee', '#ffd700', '#ff007f', '#00f076'];
+
+    class Particle {
+      constructor(x, y, vx, vy, color, text = null) {
+        this.x = x;
+        this.y = y;
+        this.vx = vx;
+        this.vy = vy;
+        this.color = color;
+        this.alpha = 1.0;
+        this.text = text;
+      }
+      update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        this.vy += 0.08;
+        this.alpha -= 0.01;
+        return this.alpha > 0;
+      }
+      draw(ctx) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, this.alpha);
+        if (this.text) {
+          ctx.font = '24px sans-serif';
+          ctx.fillText(this.text, this.x, this.y);
+        } else {
+          ctx.fillStyle = this.color;
+          ctx.beginPath();
+          ctx.arc(this.x, this.y, 6, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+    }
+
+    function animate() {
+      ctx.clearRect(0, 0, width, height);
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        if (p.update()) {
+          p.draw(ctx);
+        } else {
+          particles.splice(i, 1);
+        }
+      }
+      requestAnimationFrame(animate);
+    }
+    animate();
+
+    const client = new TikBoxOverlay();
+
+    client.on('like', () => {
+      for (let i = 0; i < 4; i++) {
+        particles.push(new Particle(
+          width * 0.85 + (Math.random() * 40 - 20),
+          height,
+          (Math.random() - 0.5) * 3,
+          -(Math.random() * 6 + 6),
+          '#fe2c55',
+          '❤️'
+        ));
+      }
+    });
+
+    client.on('clear_overlays', () => {
+      particles.length = 0;
+      ctx.clearRect(0, 0, width, height);
+    });
+  </script>
+</body>
+</html>

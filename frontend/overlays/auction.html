@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Live Auction Tracker</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    .auction-card {
+      background: var(--bg-card);
+      border: 2px solid var(--accent-purple);
+      border-radius: 16px;
+      padding: 20px 28px;
+      width: 380px;
+      box-shadow: 0 0 25px rgba(157, 78, 221, 0.4);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .auction-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 8px;
+    }
+    .auction-badge {
+      background: var(--accent-purple);
+      color: #fff;
+      font-size: 11px;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 10px;
+      letter-spacing: 1px;
+    }
+    .auction-title {
+      font-size: 18px;
+      font-weight: 800;
+      color: var(--accent-cyan);
+    }
+    .bid-info {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: rgba(0,0,0,0.3);
+      padding: 10px 14px;
+      border-radius: 10px;
+    }
+    .bidder-name {
+      font-weight: bold;
+      color: var(--accent-gold);
+    }
+    .bid-amount {
+      font-size: 20px;
+      font-weight: 900;
+      color: var(--text-main);
+    }
+    .auction-timer {
+      font-size: 24px;
+      font-weight: 900;
+      text-align: center;
+      color: var(--accent-pink);
+    }
+    .snipe-alert {
+      font-size: 12px;
+      color: var(--accent-gold);
+      text-align: center;
+      animation: crownBounce 1s infinite;
+    }
+  </style>
+</head>
+<body>
+  <div class="overlay-container">
+    <div class="auction-card" id="auction-box">
+      <div class="auction-header">
+        <span class="auction-badge">LIVE AUCTION</span>
+        <span id="auction-status" style="font-size: 12px; color: var(--accent-green);">ACTIVE</span>
+      </div>
+      <div class="auction-title" id="item-name">Signed Merch / VIP Mod</div>
+      <div class="bid-info">
+        <div>
+          <div style="font-size: 11px; color: var(--text-sub);">HIGHEST BIDDER</div>
+          <div class="bidder-name" id="highest-bidder">@nobody</div>
+        </div>
+        <div class="bid-amount" id="highest-bid">0 💎</div>
+      </div>
+      <div class="auction-timer" id="auction-timer">01:30</div>
+      <div class="snipe-alert" id="snipe-alert" style="display:none;">⚡ SNIPE EXTENSION +30s! ⚡</div>
+    </div>
+  </div>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    let remaining = 90;
+    let highestBid = 0;
+    let highestUser = "None";
+    let active = true;
+
+    const timerEl = document.getElementById('auction-timer');
+    const bidEl = document.getElementById('highest-bid');
+    const bidderEl = document.getElementById('highest-bidder');
+    const snipeEl = document.getElementById('snipe-alert');
+
+    setInterval(() => {
+      if (active && remaining > 0) {
+        remaining -= 1;
+        const m = Math.floor(remaining / 60).toString().padStart(2, '0');
+        const s = (remaining % 60).toString().padStart(2, '0');
+        timerEl.innerText = `${m}:${s}`;
+      } else if (remaining <= 0) {
+        timerEl.innerText = "ENDED";
+        active = false;
+      }
+    }, 1000);
+
+    const client = new TikBoxOverlay();
+
+    client.on('gift', (e) => {
+      if (!active) return;
+      const data = e.data || {};
+      const diamonds = (data.diamond_count || 1) * (data.repeat_count || 1);
+      if (diamonds > highestBid) {
+        highestBid = diamonds;
+        highestUser = e.username;
+        bidEl.innerText = `${diamonds.toLocaleString()} 💎`;
+        bidderEl.innerText = `@${e.username}`;
+        
+        // Snipe protection under 15s
+        if (remaining < 15) {
+          remaining += 30;
+          snipeEl.style.display = 'block';
+          setTimeout(() => { snipeEl.style.display = 'none'; }, 3000);
+        }
+        client.playSound('fanfare');
+      }
+    });
+
+    client.on('auction_toggle', (e) => {
+      const action = (e && e.action) || 'toggle';
+      if (action === 'cancel') {
+        active = false;
+        remaining = 0;
+        document.getElementById('auction-status').innerText = "CANCELLED";
+        timerEl.innerText = "CANCELLED";
+        return;
+      }
+      if (action === 'extend') {
+        remaining += Number(e.seconds) || 0;
+        if (remaining > 0) active = true;
+        return;
+      }
+      if (action === 'show' || action === 'hide') {
+        // Explicit desired visibility, so a repeated key press cannot drift.
+        active = action === 'show';
+        if (active && remaining <= 0) remaining = 90;
+        document.getElementById('auction-status').innerText = active ? "ACTIVE" : "PAUSED";
+        return;
+      }
+      active = !active;
+      if (active && remaining <= 0) remaining = 90;
+      document.getElementById('auction-status').innerText = active ? "ACTIVE" : "PAUSED";
+    });
+
+    client.on('auction_cancel', () => {
+      active = false;
+      remaining = 0;
+      highestBid = 0;
+      highestUser = "None";
+      document.getElementById('auction-status').innerText = "CANCELLED";
+      timerEl.innerText = "CANCELLED";
+      bidEl.innerText = "0 💎";
+      bidderEl.innerText = "None";
+    });
+
+    client.on('auction_settle', (e) => {
+      active = false;
+      remaining = 0;
+      document.getElementById('auction-status').innerText = "SOLD";
+      timerEl.innerText = "SOLD";
+      const winner = e.winner || null;
+      if (winner) {
+        highestBid = winner.amount || 0;
+        highestUser = winner.username || "None";
+        bidEl.innerText = `${highestBid.toLocaleString()} 💎`;
+        bidderEl.innerText = `@${highestUser}`;
+      }
+      client.playSound('fanfare');
+    });
+
+    client.on('auction_extend', (e) => {
+      // Server is the source of truth: prefer its remaining time over local math.
+      const left = Number(e.time_remaining_s);
+      remaining = Number.isFinite(left) ? Math.round(left) : remaining + (Number(e.seconds) || 0);
+      if (remaining > 0) active = true;
+    });
+  </script>
+</body>
+</html>

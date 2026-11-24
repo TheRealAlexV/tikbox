@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Glowing Gift Box</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    .giftbox-wrapper {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 16px;
+    }
+    .box-container {
+      width: 140px;
+      height: 140px;
+      position: relative;
+      background: linear-gradient(135deg, #fe2c55, #9d4edd);
+      border-radius: 20px;
+      box-shadow: 0 0 30px rgba(254, 44, 85, 0.6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 70px;
+      transition: transform 0.2s cubic-bezier(0.175, 0.885, 0.32, 1.275);
+    }
+    .box-container.filling {
+      animation: crownBounce 0.4s ease-in-out;
+    }
+    .box-container.burst {
+      animation: popIn 0.8s ease-out forwards;
+      box-shadow: 0 0 60px rgba(255, 215, 0, 0.9), 0 0 100px rgba(37, 244, 238, 0.8);
+    }
+    .gauge-container {
+      width: 220px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 10px 14px;
+      text-align: center;
+    }
+    .gauge-bar-bg {
+      width: 100%;
+      height: 12px;
+      background: rgba(255,255,255,0.1);
+      border-radius: 6px;
+      overflow: hidden;
+      margin-top: 6px;
+    }
+    .gauge-bar-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--accent-pink), var(--accent-gold));
+      transition: width 0.3s ease;
+    }
+  </style>
+</head>
+<body>
+  <div class="overlay-container">
+    <div class="giftbox-wrapper">
+      <div class="box-container" id="giftbox">🎁</div>
+      <div class="gauge-container">
+        <div style="font-size: 13px; font-weight: bold; color: var(--accent-gold);" id="box-label">GIFT MYSTERY BOX</div>
+        <div style="font-size: 12px; color: var(--text-sub); margin-top: 2px;" id="box-count">0 / 1,000 💎</div>
+        <div class="gauge-bar-bg">
+          <div class="gauge-bar-fill" id="box-fill"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    let currentDiamonds = 0;
+    const targetDiamonds = 1000;
+
+    const boxEl = document.getElementById('giftbox');
+    const countEl = document.getElementById('box-count');
+    const fillEl = document.getElementById('box-fill');
+
+    function updateBox() {
+      const pct = Math.min(100, (currentDiamonds / targetDiamonds) * 100);
+      fillEl.style.width = `${pct}%`;
+      countEl.innerText = `${currentDiamonds.toLocaleString()} / ${targetDiamonds.toLocaleString()} 💎`;
+
+      if (currentDiamonds >= targetDiamonds) {
+        boxEl.innerText = '💎';
+        boxEl.classList.add('burst');
+        client.playSound('fanfare');
+        setTimeout(() => {
+          currentDiamonds = 0;
+          boxEl.innerText = '🎁';
+          boxEl.classList.remove('burst');
+          updateBox();
+        }, 5000);
+      }
+    }
+
+    const client = new TikBoxOverlay();
+
+    client.on('gift', (e) => {
+      const data = e.data || {};
+      const diamonds = (data.diamond_count || 1) * (data.repeat_count || 1);
+      currentDiamonds += diamonds;
+      boxEl.classList.add('filling');
+      setTimeout(() => boxEl.classList.remove('filling'), 400);
+      updateBox();
+    });
+
+    updateBox();
+  </script>
+</body>
+</html>

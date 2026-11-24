@@ -1,0 +1,201 @@
+const WebSocket = require('ws');
+const { WebcastPushConnection } = require('tiktok-live-connector');
+
+class TikTokConnector {
+  constructor(options = {}) {
+    this.streamerHandle = options.streamerHandle || process.env.TIKBOX_STREAMER_HANDLE || 'therealalexv';
+    this.backendWsUrl = options.backendWsUrl || process.env.TIKBOX_BACKEND_INGEST_WS || 'ws://127.0.0.1:8980/ingest';
+    this.eulerApiKey = options.eulerApiKey || process.env.EULER_API_KEY || '';
+    this.reconnectIntervalMs = options.reconnectIntervalMs || 5000;
+    
+    this.wsClient = null;
+    this.tiktokLive = null;
+    this.isConnectedToTiktok = false;
+    this.isWsConnected = false;
+    this._reconnectTimer = null;
+  }
+
+  start() {
+    this.initWebSocket();
+    this.initTikTokConnection();
+  }
+
+  initWebSocket() {
+    console.log(`[Ingest] Connecting to TikBox backend at ${this.backendWsUrl}...`);
+    this.wsClient = new WebSocket(this.backendWsUrl);
+
+    this.wsClient.on('open', () => {
+      this.isWsConnected = true;
+      console.log('[Ingest] Connected to TikBox backend ingest WebSocket.');
+    });
+
+    this.wsClient.on('close', () => {
+      this.isWsConnected = false;
+      console.log('[Ingest] Disconnected from TikBox backend. Retrying in 3s...');
+      setTimeout(() => this.initWebSocket(), 3000);
+    });
+
+    this.wsClient.on('error', (err) => {
+      console.error('[Ingest] WebSocket error:', err.message);
+    });
+  }
+
+  sendToBackend(eventPayload) {
+    if (this.wsClient && this.isWsConnected && this.wsClient.readyState === WebSocket.OPEN) {
+      try {
+        this.wsClient.send(JSON.stringify(eventPayload));
+      } catch (err) {
+        console.error('[Ingest] Error sending event to backend:', err);
+      }
+    }
+  }
+
+  initTikTokConnection() {
+    console.log(`[Ingest] Initializing TikTok Live connector for @${this.streamerHandle}...`);
+
+    const clientParams = {};
+    if (this.eulerApiKey) {
+      clientParams.apiKey = this.eulerApiKey;
+    }
+
+    this.tiktokLive = new WebcastPushConnection(this.streamerHandle, {
+      processInitialData: false,
+      enableExtendedGiftInfo: true,
+      enableWebsocketUpgrade: true,
+      requestPollingIntervalMs: 2000,
+      clientParams: clientParams
+    });
+
+    // Chat event
+    this.tiktokLive.on('chat', (data) => {
+      const isCmd = data.comment && data.comment.startsWith('!');
+      let command = null;
+      let commandArgs = null;
+      if (isCmd) {
+        const parts = data.comment.slice(1).split(' ');
+        command = parts[0].toLowerCase();
+        commandArgs = parts.slice(1).join(' ');
+      }
+
+      const normalized = {
+        event_type: 'chat',
+        timestamp: Date.now() / 1000,
+        user_id: data.userId || data.uniqueId,
+        username: data.uniqueId,
+        display_name: data.nickname || data.uniqueId,
+        profile_picture_url: data.profilePictureUrl || null,
+        data: {
+          comment: data.comment,
+          is_command: isCmd,
+          command: command,
+          command_args: commandArgs
+        },
+        is_simulated: false
+      };
+      this.sendToBackend(normalized);
+    });
+
+    // Gift event
+    this.tiktokLive.on('gift', (data) => {
+      const normalized = {
+        event_type: 'gift',
+        timestamp: Date.now() / 1000,
+        user_id: data.userId || data.uniqueId,
+        username: data.uniqueId,
+        display_name: data.nickname || data.uniqueId,
+        profile_picture_url: data.profilePictureUrl || null,
+        data: {
+          gift_id: data.giftId,
+          gift_name: data.giftName,
+          diamond_count: data.diamondCount,
+          repeat_count: data.repeatCount || 1,
+          combo_count: data.combo || data.repeatCount || 1,
+          repeat_end: data.repeatEnd !== undefined ? data.repeatEnd : true,
+          gift_type: data.giftType || 1,
+          icon_url: data.giftPictureUrl || null
+        },
+        is_simulated: false
+      };
+      this.sendToBackend(normalized);
+    });
+
+    // Like event
+    this.tiktokLive.on('like', (data) => {
+      const normalized = {
+        event_type: 'like',
+        timestamp: Date.now() / 1000,
+        user_id: data.userId || data.uniqueId,
+        username: data.uniqueId,
+        display_name: data.nickname || data.uniqueId,
+        profile_picture_url: data.profilePictureUrl || null,
+        data: {
+          like_count: data.likeCount || 1,
+          total_likes: data.totalLikeCount || 0
+        },
+        is_simulated: false
+      };
+      this.sendToBackend(normalized);
+    });
+
+    // Follow event
+    this.tiktokLive.on('follow', (data) => {
+      const normalized = {
+        event_type: 'follow',
+        timestamp: Date.now() / 1000,
+        user_id: data.userId || data.uniqueId,
+        username: data.uniqueId,
+        display_name: data.nickname || data.uniqueId,
+        profile_picture_url: data.profilePictureUrl || null,
+        data: { action: 'follow' },
+        is_simulated: false
+      };
+      this.sendToBackend(normalized);
+    });
+
+    // Subscribe event
+    this.tiktokLive.on('subscribe', (data) => {
+      const normalized = {
+        event_type: 'subscribe',
+        timestamp: Date.now() / 1000,
+        user_id: data.userId || data.uniqueId,
+        username: data.uniqueId,
+        display_name: data.nickname || data.uniqueId,
+        profile_picture_url: data.profilePictureUrl || null,
+        data: { tier: data.subMonth || 1, action: 'subscribe' },
+        is_simulated: false
+      };
+      this.sendToBackend(normalized);
+    });
+
+    // Connect
+    this.tiktokLive.connect()
+      .then((state) => {
+        this.isConnectedToTiktok = true;
+        console.log(`[Ingest] Successfully connected to TikTok live stream for room: ${state.roomId}`);
+      })
+      .catch((err) => {
+        this.isConnectedToTiktok = false;
+        console.warn(`[Ingest] Failed to connect to TikTok Live for @${this.streamerHandle}: ${err.message}. Retrying in ${this.reconnectIntervalMs / 1000}s...`);
+        this._scheduleReconnect();
+      });
+
+    this.tiktokLive.on('disconnected', () => {
+      this.isConnectedToTiktok = false;
+      console.warn('[Ingest] TikTok Live disconnected. Scheduling reconnect...');
+      this._scheduleReconnect();
+    });
+
+    this.tiktokLive.on('error', (err) => {
+      console.error('[Ingest] TikTok Live error:', err);
+    });
+  }
+
+  _scheduleReconnect() {
+    if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = setTimeout(() => {
+      this.initTikTokConnection();
+    }, this.reconnectIntervalMs);
+  }
+}
+
+module.exports = { TikTokConnector };

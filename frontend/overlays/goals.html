@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Goal Bars & Heart Me</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    .goals-wrapper {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      width: 420px;
+    }
+    .goal-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 12px;
+      padding: 14px 18px;
+      box-shadow: 0 4px 15px rgba(0,0,0,0.4);
+      position: relative;
+      overflow: hidden;
+    }
+    .goal-header {
+      display: flex;
+      justify-content: space-between;
+      font-size: 14px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .goal-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .progress-bar-bg {
+      width: 100%;
+      height: 18px;
+      background: rgba(255, 255, 255, 0.1);
+      border-radius: 9px;
+      overflow: hidden;
+      position: relative;
+    }
+    .progress-bar-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 9px;
+      transition: width 0.5s ease-out;
+      background: linear-gradient(90deg, var(--accent-pink), var(--accent-cyan));
+    }
+    .heart-me-card {
+      border-color: var(--accent-pink);
+      background: radial-gradient(circle at top right, rgba(254, 44, 85, 0.25), var(--bg-card));
+    }
+    .heart-pulse {
+      animation: crownBounce 1.5s infinite ease-in-out;
+      display: inline-block;
+    }
+  </style>
+</head>
+<body>
+  <div class="overlay-container" style="justify-content: flex-start; align-items: flex-start;">
+    <div class="goals-wrapper">
+      
+      <!-- Follower Goal -->
+      <div class="goal-card" id="goal-followers">
+        <div class="goal-header">
+          <span class="goal-title">⭐ Follower Goal</span>
+          <span id="follow-counter">0 / 100</span>
+        </div>
+        <div class="progress-bar-bg">
+          <div class="progress-bar-fill" id="follow-bar" style="background: linear-gradient(90deg, #25f4ee, #00f076);"></div>
+        </div>
+      </div>
+
+      <!-- Coin / Diamonds Goal -->
+      <div class="goal-card" id="goal-coins">
+        <div class="goal-header">
+          <span class="goal-title">💎 Diamonds Goal</span>
+          <span id="coin-counter">0 / 5,000</span>
+        </div>
+        <div class="progress-bar-bg">
+          <div class="progress-bar-fill" id="coin-bar" style="background: linear-gradient(90deg, #fe2c55, #ffd700);"></div>
+        </div>
+      </div>
+
+      <!-- Heart Me / Likes Goal -->
+      <div class="goal-card heart-me-card" id="goal-likes">
+        <div class="goal-header">
+          <span class="goal-title"><span class="heart-pulse">❤️</span> Heart Me / Likes</span>
+          <span id="like-counter">0 / 10,000</span>
+        </div>
+        <div class="progress-bar-bg">
+          <div class="progress-bar-fill" id="like-bar" style="background: linear-gradient(90deg, #fe2c55, #ff007f);"></div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    let follows = 0, followTarget = 100;
+    let coins = 0, coinTarget = 5000;
+    let likes = 0, likeTarget = 10000;
+
+    const followCounter = document.getElementById('follow-counter');
+    const followBar = document.getElementById('follow-bar');
+    const coinCounter = document.getElementById('coin-counter');
+    const coinBar = document.getElementById('coin-bar');
+    const likeCounter = document.getElementById('like-counter');
+    const likeBar = document.getElementById('like-bar');
+
+    function updateBars() {
+      followCounter.innerText = `${follows.toLocaleString()} / ${followTarget.toLocaleString()}`;
+      followBar.style.width = Math.min(100, (follows / followTarget) * 100) + '%';
+
+      coinCounter.innerText = `${coins.toLocaleString()} / ${coinTarget.toLocaleString()}`;
+      coinBar.style.width = Math.min(100, (coins / coinTarget) * 100) + '%';
+
+      likeCounter.innerText = `${likes.toLocaleString()} / ${likeTarget.toLocaleString()}`;
+      likeBar.style.width = Math.min(100, (likes / likeTarget) * 100) + '%';
+    }
+
+    const client = new TikBoxOverlay();
+
+    client.on('follow', () => {
+      follows += 1;
+      updateBars();
+    });
+
+    client.on('like', (e) => {
+      const added = (e.data && e.data.like_count) || 1;
+      likes += added;
+      updateBars();
+    });
+
+    client.on('gift', (e) => {
+      const data = e.data || {};
+      const count = data.repeat_count || 1;
+      const diamonds = (data.diamond_count || 1) * count;
+      coins += diamonds;
+      updateBars();
+    });
+
+    client.on('goal_reset', (e) => {
+      const kind = (e.kind || '').toLowerCase();
+      if (kind === 'follow' || kind === 'all') follows = 0;
+      if (kind === 'gift' || kind === 'all') coins = 0;
+      // The Heart-Me bar shares the likes counter on this overlay.
+      if (kind === 'like' || kind === 'heartme' || kind === 'all') likes = 0;
+      updateBars();
+    });
+
+    client.on('goal_updated', (e) => {
+      // Two writers broadcast this frame: actions_engine sends {goal: {...}},
+      // the goals/update route sends flat fields. Accept both shapes.
+      const nested = (e && e.goal) || {};
+      const key = (e && e.goal_key) || nested.goal_key || '';
+      const current = Number(e && e.current !== undefined ? e.current : nested.current);
+      const target = Number(e && e.target !== undefined ? e.target : nested.target);
+      if (!Number.isFinite(current)) return;
+      // This page renders three bars: follow, diamonds and Heart-Me/likes.
+      // gift_box and campaign have no element here, so they are ignored rather
+      // than redirected into a bar that is not theirs.
+      if (key === 'follow_goal') {
+        follows = current;
+        if (Number.isFinite(target) && target > 0) followTarget = target;
+      } else if (key === 'gift_goal') {
+        coins = current;
+        if (Number.isFinite(target) && target > 0) coinTarget = target;
+      } else if (key === 'like_goal' || key === 'heart_me') {
+        likes = current;
+        // Only the real like goal owns the target; the Heart-Me bar shares the
+        // counter, matching goal_reset above.
+        if (key === 'like_goal' && Number.isFinite(target) && target > 0) likeTarget = target;
+      } else {
+        return;
+      }
+      updateBars();
+    });
+
+    updateBars();
+  </script>
+</body>
+</html>

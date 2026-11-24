@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Alert Overlay</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    .alert-box {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      background: var(--bg-card);
+      border: 2px solid var(--accent-pink);
+      border-radius: 16px;
+      padding: 24px 36px;
+      box-shadow: var(--shadow-glow);
+      animation: popIn 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+      max-width: 480px;
+      text-align: center;
+    }
+    .alert-avatar {
+      width: 96px;
+      height: 96px;
+      border-radius: 50%;
+      border: 3px solid var(--accent-cyan);
+      object-fit: cover;
+      margin-bottom: 12px;
+    }
+    .alert-title {
+      font-size: 24px;
+      font-weight: 800;
+      color: var(--accent-gold);
+      text-transform: uppercase;
+      letter-spacing: 1px;
+    }
+    .alert-message {
+      font-size: 18px;
+      margin-top: 8px;
+      color: var(--text-main);
+    }
+    .alert-sub {
+      font-size: 14px;
+      color: var(--text-sub);
+      margin-top: 4px;
+    }
+    .gift-icon {
+      width: 48px;
+      height: 48px;
+      vertical-align: middle;
+      margin-right: 8px;
+    }
+    .diamond-badge {
+      display: inline-block;
+      background: rgba(254, 44, 85, 0.2);
+      border: 1px solid var(--accent-pink);
+      padding: 4px 12px;
+      border-radius: 20px;
+      font-weight: bold;
+      color: var(--accent-pink);
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="overlay-container">
+    <div id="alert-card" class="alert-box">
+      <img id="avatar" class="alert-avatar" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96' viewBox='0 0 24 24' fill='%2325f4ee'%3E%3Cpath d='M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z'/%3E%3C/svg%3E" alt="Avatar">
+      <div id="title" class="alert-title">NEW ALERT</div>
+      <div id="message" class="alert-message">Someone did something!</div>
+      <div id="subtext" class="alert-sub"></div>
+      <div id="diamond-badge" class="diamond-badge" style="display:none;">💎 0 Diamonds</div>
+    </div>
+  </div>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    const client = new TikBoxOverlay();
+    const alertCard = document.getElementById('alert-card');
+    const avatarEl = document.getElementById('avatar');
+    const titleEl = document.getElementById('title');
+    const messageEl = document.getElementById('message');
+    const subtextEl = document.getElementById('subtext');
+    const diamondBadge = document.getElementById('diamond-badge');
+
+    const queue = [];
+    let isShowing = false;
+
+    function processQueue() {
+      if (isShowing || queue.length === 0) return;
+      isShowing = true;
+      const item = queue.shift();
+
+      if (item.avatar) TikBoxSafe.setAvatar(avatarEl, item.avatar);
+      titleEl.innerText = item.title;
+      titleEl.style.color = item.color || '#ffd700';
+      messageEl.textContent = '';
+      messageEl.appendChild(TikBoxSafe.buildTextFragment(item.message));
+      subtextEl.innerText = item.subtext || '';
+
+      if (item.diamonds > 0) {
+        diamondBadge.innerText = `💎 ${item.diamonds} Diamonds`;
+        diamondBadge.style.display = 'inline-block';
+      } else {
+        diamondBadge.style.display = 'none';
+      }
+
+      alertCard.style.display = 'flex';
+      client.playSound(item.sound || 'bell');
+
+      setTimeout(() => {
+        alertCard.style.display = 'none';
+        isShowing = false;
+        setTimeout(processQueue, 300);
+      }, item.duration || 4000);
+    }
+
+    client.on('gift', (e) => {
+      const data = e.data || {};
+      const giftName = data.gift_name || 'Gift';
+      const count = data.repeat_count || 1;
+      const diamonds = (data.diamond_count || 1) * count;
+
+      queue.push({
+        title: diamonds >= 100 ? '🔥 MASSIVE GIFT! 🔥' : '🎁 NEW GIFT!',
+        color: diamonds >= 100 ? '#fe2c55' : '#ffd700',
+        message: [{ text: `@${e.username}`, strong: true }, { text: ' sent ' }, { text: giftName, strong: true }, { text: ` x${count}!` }],
+        subtext: data.combo_count > 1 ? `Combo x${data.combo_count}!` : '',
+        diamonds: diamonds,
+        avatar: e.profile_picture_url,
+        sound: diamonds >= 100 ? 'fanfare' : 'gift',
+        duration: diamonds >= 100 ? 5500 : 3500
+      });
+      processQueue();
+    });
+
+    client.on('follow', (e) => {
+      queue.push({
+        title: '⭐ NEW FOLLOWER! ⭐',
+        color: '#25f4ee',
+        message: [{ text: 'Welcome ' }, { text: `@${e.username}`, strong: true }, { text: ' to the stream!' }],
+        avatar: e.profile_picture_url,
+        sound: 'bell',
+        duration: 3500
+      });
+      processQueue();
+    });
+
+    client.on('subscribe', (e) => {
+      queue.push({
+        title: '👑 NEW SUBSCRIBER! 👑',
+        color: '#ffd700',
+        message: [{ text: `@${e.username}`, strong: true }, { text: ' just subscribed!' }],
+        avatar: e.profile_picture_url,
+        sound: 'fanfare',
+        duration: 5000
+      });
+      processQueue();
+    });
+
+    client.on('share', (e) => {
+      queue.push({
+        title: '🚀 STREAM SHARED! 🚀',
+        color: '#9d4edd',
+        message: [{ text: `@${e.username}`, strong: true }, { text: ' shared the LIVE!' }],
+        avatar: e.profile_picture_url,
+        sound: 'pop',
+        duration: 2500
+      });
+      processQueue();
+    });
+
+    // Panic clear handler
+    client.on('alerts_mute', (e) => {
+      client.setMuted(!!e.muted);
+    });
+
+    client.on('alerts_volume', (e) => {
+      client.setVolume((Number(e.volume) || 0) / 100);
+    });
+
+    // Reflect the operator's current alert settings on load, not only on change.
+    fetch('/api/alerts/state')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((s) => {
+        if (!s) return;
+        client.setMuted(!!s.muted);
+        client.setVolume((Number(s.volume) || 0) / 100);
+      })
+      .catch(() => {});
+
+    client.on('clear_overlays', () => {
+      queue.length = 0;
+      alertCard.style.display = 'none';
+      isShowing = false;
+    });
+  </script>
+</body>
+</html>

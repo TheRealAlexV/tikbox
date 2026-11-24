@@ -1,0 +1,90 @@
+# =============================================================================
+# TikBox — production compose stack
+# Target: Debian 12 LXC CT on the INFRA VLAN (10.100.0.0/22)
+# See deploy/DEPLOYMENT.md for the full runbook.
+#
+# Single-purpose notes:
+#  * tikbox-api is the ONLY service that mounts ./data — SQLite is never shared.
+#  * The API runs one uvicorn process serving HTTP + all WS routes on 8980.
+#    The plugin derives its socket from config.baseUrl (default
+#    http://127.0.0.1:8980 -> /events/ws), so 8981 is only kept as a legacy
+#    compatibility mapping. 8982 is never bound.
+#  * redis has no published port; it is reachable only on the compose network.
+#  * `.env` is optional (long-form `env_file` with `required: false`, Compose
+#    >= 2.24). Without it both services still start and the API's auth fails
+#    closed: every mutating route returns 401 until the tokens are supplied.
+# =============================================================================
+name: tikbox
+
+services:
+  tikbox-api:
+    image: python:3.12-slim
+    working_dir: /app
+    # No Dockerfile: install requirements at start, then exec uvicorn.
+    command: >
+      sh -c "pip install --no-cache-dir -r requirements.txt &&
+             exec uvicorn app.main:app --host 0.0.0.0 --port 8980"
+    volumes:
+      # backend/ -> /app so `uvicorn app.main:app` and /app/requirements.txt work.
+      # main.py derives FRONTEND_DIR = BASE_DIR/frontend where BASE_DIR resolves
+      # to "/" for /app/app/main.py, hence frontend is mounted at /frontend.
+      - ./backend:/app
+      - ./frontend:/frontend
+      # Only the API touches the database.
+      - ./data:/app/data
+    environment:
+      - TIKBOX_DB_PATH=/app/data/tikbox.db
+      - TIKBOX_HTTP_PORT=8980
+    # Optional: `.env` is git-ignored and may not exist yet. Without it the API
+    # starts fine and auth fails closed (401 on every mutating route).
+    env_file:
+      - path: .env
+        required: false
+    ports:
+      # Loopback only, matching the bare-metal bind in package.json. nginx on
+      # the host is the single way in; publishing on 0.0.0.0 would expose the
+      # unauthenticated overlay routes to the whole network.
+      - "127.0.0.1:8980:8980"   # HTTP + WebSocket routes
+      - "127.0.0.1:8981:8980"   # plugin compatibility (expects WS on 8981)
+    restart: unless-stopped
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; r=urllib.request.urlopen('http://127.0.0.1:8980/healthz',timeout=3); sys.exit(0 if r.status==200 else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 45s
+
+  tikbox-ingest:
+    image: node:22-slim
+    working_dir: /app
+    command: >
+      sh -c "npm install --omit=dev --no-audit --no-fund &&
+             exec node src/index.js"
+    volumes:
+      - ./ingest:/app
+    environment:
+      # Overrides any value in .env: on the compose network the API is reached
+      # by service name on its single listening port.
+      - TIKBOX_BACKEND_INGEST_WS=ws://tikbox-api:8980/ingest
+    # Optional: `.env` is git-ignored and may not exist yet. Without it the API
+    # starts fine and auth fails closed (401 on every mutating route).
+    env_file:
+      - path: .env
+        required: false
+    depends_on:
+      - tikbox-api
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # No ports: internal network only.
+    # NOTE: no code path in backend/ or ingest/ uses Redis yet; provisioned for
+    # future event-bus / rate-limit work per the deployment spec.
+
+# ./data is a bind mount on tikbox-api only. No named volume is declared so the
+# host directory /home/alex/TikBox/data remains the single source of truth.

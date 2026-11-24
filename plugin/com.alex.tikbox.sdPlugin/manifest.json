@@ -1,0 +1,686 @@
+{
+  "Author": "Alex",
+  "Description": "TikBox - TikTok Live Stream Deck Integration (43 actions, every one proven against a live backend route)",
+  "Name": "TikBox Live Controller",
+  "Icon": "Images/plugin_icon.png",
+  "URL": "https://tikbox.therealalexv.com",
+  "Version": "1.1.0",
+  "SDKVersion": 2,
+  "Software": {
+    "MinimumVersion": "6.0"
+  },
+  "CodePath": "index.html",
+  "Category": "TikBox",
+  "CategoryIcon": "Images/plugin_icon.png",
+  "PropertyInspectorPath": "index.html",
+  "Actions": [
+    {
+      "UUID": "com.alex.tikbox.connect",
+      "Name": "Ingest Status",
+      "Tooltip": "Shows live backend / ingest health. Press re-probes and alerts when the backend is down.",
+      "Icon": "Images/connect_on.png",
+      "States": [
+        {
+          "Image": "Images/connect_off.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Offline"
+        },
+        {
+          "Image": "Images/connect_on.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Online"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.ttsmute",
+      "Name": "TTS Mute",
+      "Tooltip": "Mute / unmute TTS playback (POST /api/v1/tts/mute)",
+      "Icon": "Images/ttsmute_off.png",
+      "States": [
+        {
+          "Image": "Images/ttsmute_off.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Unmuted"
+        },
+        {
+          "Image": "Images/ttsmute_on.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Muted"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.ttsskip",
+      "Name": "TTS Skip",
+      "Tooltip": "Skip the current TTS line and clear the queue (POST /api/v1/tts/skip)",
+      "Icon": "Images/ttsskip.png",
+      "States": [
+        {
+          "Image": "Images/ttsskip.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Skip"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.simulate",
+      "Name": "Simulate Burst",
+      "Tooltip": "Fire a burst of simulated events (POST /api/simulator/events/batch)",
+      "Icon": "Images/simulate.png",
+      "States": [
+        {
+          "Image": "Images/simulate.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Simulate"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.clearoverlays",
+      "Name": "Panic Clear",
+      "Tooltip": "Clear every overlay animation (POST /api/overlay/clear)",
+      "Icon": "Images/clearoverlays.png",
+      "States": [
+        {
+          "Image": "Images/clearoverlays.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Clear"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.timercontrol",
+      "Name": "Timer Pause",
+      "Tooltip": "Pause / resume the subathon timer (POST /api/overlay/timer/extend)",
+      "Icon": "Images/timerresume.png",
+      "States": [
+        {
+          "Image": "Images/timerresume.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Running"
+        },
+        {
+          "Image": "Images/timerpause.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Paused"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.timeradd",
+      "Name": "Timer +60s",
+      "Tooltip": "Add 60 seconds to the subathon timer (POST /api/overlay/timer/extend)",
+      "Icon": "Images/timeradd.png",
+      "States": [
+        {
+          "Image": "Images/timeradd.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "+60s"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.wheelspin",
+      "Name": "Wheel Spin",
+      "Tooltip": "Spin the wheel overlay (POST /api/overlay/wheel/spin)",
+      "Icon": "Images/wheelspin.png",
+      "States": [
+        {
+          "Image": "Images/wheelspin.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Spin"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.songnext",
+      "Name": "Song Skip",
+      "Tooltip": "Stop playback and skip the current song request (POST /api/jockeybox/skip)",
+      "Icon": "Images/songnext.png",
+      "States": [
+        {
+          "Image": "Images/songnext.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Skip"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.songpause",
+      "Name": "Song Pause",
+      "Tooltip": "Pause / resume song playback (POST /api/jockeybox/toggle-pause)",
+      "Icon": "Images/songpause.png",
+      "States": [
+        {
+          "Image": "Images/songpause.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Pause"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.thronereset",
+      "Name": "Throne Reset",
+      "Tooltip": "Reset the throne overlay (POST /api/overlay/throne/reset)",
+      "Icon": "Images/thronereset.png",
+      "States": [
+        {
+          "Image": "Images/thronereset.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Reset"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.throneclaim",
+      "Name": "Throne Claim",
+      "Tooltip": "Crown a viewer on the throne (POST /api/actions/throne/claim)",
+      "Icon": "Images/throneclaim.png",
+      "States": [
+        {
+          "Image": "Images/throneclaim.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Crown"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.auctiontoggle",
+      "Name": "Auction Overlay",
+      "Tooltip": "Toggle the auction overlay (POST /api/overlay/auction/toggle)",
+      "Icon": "Images/auction_on.png",
+      "States": [
+        {
+          "Image": "Images/auction_on.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Live"
+        },
+        {
+          "Image": "Images/auction_off.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Hidden"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.auctionstart",
+      "Name": "Auction Start",
+      "Tooltip": "Open a new auction (POST /api/actions/auction/start)",
+      "Icon": "Images/auctionstart.png",
+      "States": [
+        {
+          "Image": "Images/auctionstart.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Start"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.smartplug",
+      "Name": "Smart Plug",
+      "Tooltip": "Toggle the configured Home Assistant entity (POST /api/homeassistant/toggle)",
+      "Icon": "Images/smartplug_on.png",
+      "States": [
+        {
+          "Image": "Images/smartplug_off.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Off"
+        },
+        {
+          "Image": "Images/smartplug_on.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "On"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.haentity",
+      "Name": "HA Service",
+      "Tooltip": "Call a configured Home Assistant service (POST /api/homeassistant/call_service)",
+      "Icon": "Images/haentity_on.png",
+      "States": [
+        {
+          "Image": "Images/haentity_off.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Off"
+        },
+        {
+          "Image": "Images/haentity_on.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "On"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.rotatornext",
+      "Name": "Rotator Next",
+      "Tooltip": "Advance the overlay rotator (POST /api/overlay/rotator/next)",
+      "Icon": "Images/rotatornext.png",
+      "States": [
+        {
+          "Image": "Images/rotatornext.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Next"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.goalprogress",
+      "Name": "Goal +1",
+      "Tooltip": "Add progress to a configured goal (POST /api/actions/goals/update)",
+      "Icon": "Images/goalprogress.png",
+      "States": [
+        {
+          "Image": "Images/goalprogress.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Goal +1"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.pointstopup",
+      "Name": "Points Top-Up",
+      "Tooltip": "Adjust points for the configured viewer (POST /api/points/{user_id}/adjust)",
+      "Icon": "Images/pointstopup.png",
+      "States": [
+        {
+          "Image": "Images/pointstopup.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Top-Up"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.simgift",
+      "Name": "Sim Gift",
+      "Tooltip": "Fire a simulated gift (POST /api/simulator/gift)",
+      "Icon": "Images/simgift.png",
+      "States": [
+        {
+          "Image": "Images/simgift.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Sim Gift"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.simfollow",
+      "Name": "Sim Follow",
+      "Tooltip": "Fire a simulated follow (POST /api/simulator/follow)",
+      "Icon": "Images/simfollow.png",
+      "States": [
+        {
+          "Image": "Images/simfollow.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Sim Follow"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.simlike",
+      "Name": "Sim Like",
+      "Tooltip": "Fire a simulated like (POST /api/simulator/like)",
+      "Icon": "Images/simlike.png",
+      "States": [
+        {
+          "Image": "Images/simlike.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Sim Like"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.simchat",
+      "Name": "Sim Chat",
+      "Tooltip": "Fire a simulated chat message (POST /api/simulator/chat)",
+      "Icon": "Images/simchat.png",
+      "States": [
+        {
+          "Image": "Images/simchat.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Sim Chat"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.sceneswitch",
+      "Name": "Scene Switch",
+      "Tooltip": "Switch the OBS program scene via the backend obs-websocket client (POST /api/actions/trigger)",
+      "Icon": "Images/sceneswitch.png",
+      "States": [
+        {
+          "Image": "Images/sceneswitch.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Scene"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.webhookfire",
+      "Name": "Webhook Fire",
+      "Tooltip": "Test-fire the configured webhook (POST /api/actions/trigger)",
+      "Icon": "Images/webhookfire.png",
+      "States": [
+        {
+          "Image": "Images/webhookfire.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Webhook"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.overlayvis",
+      "Name": "Overlays Show/Hide",
+      "Tooltip": "Toggle chat/gift/like/alert overlay visibility (POST /api/overlay/settings)",
+      "Icon": "Images/overlayvis_on.png",
+      "States": [
+        {
+          "Image": "Images/overlayvis_on.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Showing"
+        },
+        {
+          "Image": "Images/overlayvis_off.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Hidden"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.auctioncancel",
+      "Name": "Auction Cancel",
+      "Tooltip": "Abandon the auction with no winner (POST /api/actions/auction/cancel)",
+      "Icon": "Images/auctioncancel.png",
+      "States": [
+        {
+          "Image": "Images/auctioncancel.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Cancel"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.thronecrown",
+      "Name": "Throne Crown",
+      "Tooltip": "Crown the current throne holder now (POST /api/actions/throne/crown)",
+      "Icon": "Images/thronecrown.png",
+      "States": [
+        {
+          "Image": "Images/thronecrown.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Crown"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.ttsblacklist",
+      "Name": "TTS Filter",
+      "Tooltip": "Turn the TTS blacklist filter on / off (POST /api/v1/tts/blacklist/enabled)",
+      "Icon": "Images/ttsblacklist_off.png",
+      "States": [
+        {
+          "Image": "Images/ttsblacklist_off.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "On"
+        },
+        {
+          "Image": "Images/ttsblacklist_on.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Off"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.alertstest",
+      "Name": "Test Alert",
+      "Tooltip": "Fire a sample alert on air (POST /api/operator/alert/test)",
+      "Icon": "Images/alertstest.png",
+      "States": [
+        {
+          "Image": "Images/alertstest.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Fire"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.goalreset",
+      "Name": "Goal Reset",
+      "Tooltip": "Zero the current goal bars (POST /api/operator/goals/reset)",
+      "Icon": "Images/goalreset.png",
+      "States": [
+        {
+          "Image": "Images/goalreset.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Reset"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.auctionextend",
+      "Name": "Auction +30s",
+      "Tooltip": "Add time to the running auction (POST /api/operator/auction/extend)",
+      "Icon": "Images/auctionextend.png",
+      "States": [
+        {
+          "Image": "Images/auctionextend.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "+30s"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.ttsvoice",
+      "Name": "TTS Voice",
+      "Tooltip": "Select and persist the global TTS voice (POST /api/operator/tts/voice)",
+      "Icon": "Images/ttsvoice.png",
+      "States": [
+        {
+          "Image": "Images/ttsvoice.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Voice"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.ttsclear",
+      "Name": "TTS Clear Queue",
+      "Tooltip": "Drain pending TTS audio (POST /api/operator/tts/queue/clear)",
+      "Icon": "Images/ttsclear.png",
+      "States": [
+        {
+          "Image": "Images/ttsclear.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Clear"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.simclear",
+      "Name": "Clear Sim Data",
+      "Tooltip": "Remove simulated viewers only (POST /api/operator/simulator/clear)",
+      "Icon": "Images/simclear.png",
+      "States": [
+        {
+          "Image": "Images/simclear.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Clear"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.alertsmute",
+      "Name": "Alerts Mute",
+      "Tooltip": "Mute / unmute audio alerts (POST /api/alerts/mute)",
+      "Icon": "Images/alertsmute_off.png",
+      "States": [
+        {
+          "Image": "Images/alertsmute_off.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Alerts On"
+        },
+        {
+          "Image": "Images/alertsmute_on.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Alerts Muted"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.alertsvolume",
+      "Name": "Alerts Volume",
+      "Tooltip": "Set alert volume 0-100 from Settings.volume (default 100) (POST /api/alerts/volume)",
+      "Icon": "Images/alertsvolume.png",
+      "States": [
+        {
+          "Image": "Images/alertsvolume.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Volume"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.eventfeedclear",
+      "Name": "Event Feed Clear",
+      "Tooltip": "Wipe every row from the event feed overlay (POST /api/overlay/eventfeed/clear)",
+      "Icon": "Images/eventfeedclear.png",
+      "States": [
+        {
+          "Image": "Images/eventfeedclear.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Clear Feed"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.eventfeedpause",
+      "Name": "Event Feed Pause",
+      "Tooltip": "Freeze / resume the event feed overlay (POST /api/overlay/eventfeed/pause)",
+      "Icon": "Images/eventfeedpause_off.png",
+      "States": [
+        {
+          "Image": "Images/eventfeedpause_off.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Feed Live"
+        },
+        {
+          "Image": "Images/eventfeedpause_on.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Feed Paused"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.auctionclose",
+      "Name": "Auction Close",
+      "Tooltip": "Force-close the auction now instead of waiting for the clock (POST /api/actions/auction/close)",
+      "Icon": "Images/auctionsettle.png",
+      "States": [
+        {
+          "Image": "Images/auctionsettle.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Close Now"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.wheelreset",
+      "Name": "Wheel Reset",
+      "Tooltip": "Clear the wheel of actions back to an empty wheel (POST /api/actions/wheel/reset)",
+      "Icon": "Images/wheelreset.png",
+      "States": [
+        {
+          "Image": "Images/wheelreset.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Reset Wheel"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.rotatorpause",
+      "Name": "Rotator Pause",
+      "Tooltip": "Pause / resume the message rotator overlay (POST /api/overlay/rotator/pause)",
+      "Icon": "Images/rotatorpause_off.png",
+      "States": [
+        {
+          "Image": "Images/rotatorpause_off.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Rotator On"
+        },
+        {
+          "Image": "Images/rotatorpause_on.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Rotator Paused"
+        }
+      ]
+    },
+    {
+      "UUID": "com.alex.tikbox.seasonreset",
+      "Name": "Season Reset (ARM: double-press)",
+      "Tooltip": "Wipes EVERY viewer balance. Armed key: first press sets 'Press again', a second press within 2s fires POST /api/points/season/reset {confirm:true}. A lone press expires harmlessly.",
+      "Icon": "Images/seasonreset.png",
+      "States": [
+        {
+          "Image": "Images/seasonreset.png",
+          "TitleAlignment": "bottom",
+          "FontSize": 11,
+          "Name": "Season Reset"
+        }
+      ]
+    }
+  ]
+}
