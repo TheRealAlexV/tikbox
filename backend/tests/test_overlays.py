@@ -2,7 +2,12 @@ import pytest
 from fastapi.testclient import TestClient
 from pathlib import Path
 from app.main import app
-from app.routers.overlay import OVERLAY_WIDGETS
+from app.routers.overlay import (
+    ASSET_SUFFIXES,
+    OVERLAYS_DIR,
+    OVERLAY_WIDGETS,
+    is_servable_overlay_file,
+)
 
 client = TestClient(app)
 
@@ -114,3 +119,72 @@ def test_test_scripts_live_outside_the_served_directory():
         assert not (OVERLAYS_DIR / name).exists(), f"{name} is still inside the served overlay directory"
         assert (tests_dir / name).exists(), f"{name} is missing from frontend/tests/"
         assert client.get(f"/overlays/{name}").status_code == 404
+
+
+def test_every_file_in_overlay_directory_is_servable():
+    """Enumerate the REAL directory: nothing may sit there that HTTP would serve.
+
+    This is the drift guard for the hole closed in 2cef9b8's follow-up: a
+    StaticFiles mount served every suffix in this directory while the dynamic
+    route honoured ASSET_SUFFIXES. The assertion walks what is on disk now, so a
+    file dropped in later (a .mjs helper, a .bak, an accidentally copied .env)
+    fails the suite instead of silently becoming public.
+    """
+    files = sorted(p for p in OVERLAYS_DIR.rglob("*") if p.is_file())
+    assert files, f"no files under {OVERLAYS_DIR} - the walk would pass vacuously"
+
+    not_servable = sorted(
+        p.relative_to(OVERLAYS_DIR).as_posix()
+        for p in files
+        if not is_servable_overlay_file(p)
+    )
+    assert not not_servable, (
+        f"{OVERLAYS_DIR} contains file(s) the app must not serve: {not_servable}. "
+        "Move them out, or name the suffix in ASSET_SUFFIXES deliberately."
+    )
+
+    # Suffix-level statement of the same rule, so a nested-namespace .html cannot
+    # slip through the widget branch either.
+    unexpected = sorted({p.suffix.lower() for p in files} - ASSET_SUFFIXES - {".html"})
+    assert not unexpected, f"unlisted suffixes in the overlay directory: {unexpected}"
+
+
+def test_planted_disallowed_files_are_refused():
+    """Prove the rule bites: plant a .mjs and an .env, expect 404 not 200."""
+    planted = {
+        "probe_planted.mjs": "// planted\n",
+        "probe_planted.env": "SECRET=planted\n",
+    }
+    for name, body in planted.items():
+        (OVERLAYS_DIR / name).write_text(body, encoding="utf-8")
+    try:
+        for name in planted:
+            assert client.get(f"/overlays/{name}").status_code == 404, name
+        # The real widgets are unaffected while the plants are present.
+        for widget in OVERLAY_WIDGETS:
+            assert client.get(f"/overlays/{widget}").status_code == 200, widget
+    finally:
+        for name in planted:
+            (OVERLAYS_DIR / name).unlink(missing_ok=True)
+
+
+def test_no_static_mount_serves_the_overlay_directory():
+    """The root-cause guard: no Mount may expose frontend/overlays again.
+
+    A mount is matched after the routers, so it silently served every subpath the
+    dynamic route did not handle -- any suffix, any subdirectory.
+    """
+    from starlette.routing import Mount
+
+    offenders = [
+        route.path
+        for route in app.routes
+        if isinstance(route, Mount) and str(route.path).rstrip("/") == "/overlays"
+    ]
+    assert not offenders, (
+        f"StaticFiles mount(s) on /overlays: {offenders}. Overlay files must be "
+        "served only through overlay.py so the ASSET_SUFFIXES rule cannot be bypassed."
+    )
+
+    assert client.get("/overlays/overlays_probe/sub/probe.mjs").status_code == 404
+

@@ -218,17 +218,11 @@ OVERLAY_WIDGETS = [
 @router.get("/overlays/{widget_name}.html", response_class=HTMLResponse)
 async def render_overlay(widget_name: str):
     # Static assets a widget loads for itself (common.css, overlay-client.js,
-    # images). An ALLOWLIST, never a blocklist: two test scripts used to sit in
-    # this directory and were served to the internet as plain text because any
-    # file was. A new file dropped here is not served unless its type is named,
-    # and the resolved path must stay inside the overlay directory.
-    asset = (OVERLAYS_DIR / widget_name).resolve()
-    if (
-        asset.is_file()
-        and asset.parent == OVERLAYS_DIR
-        and asset.suffix.lower() in ASSET_SUFFIXES
-    ):
-        return FileResponse(asset)
+    # images). One predicate decides, shared with the directory-enumeration
+    # test: an allowlisted suffix, resolved inside the overlay directory.
+    asset = OVERLAYS_DIR / widget_name
+    if asset.suffix.lower() in ASSET_SUFFIXES and is_servable_overlay_file(asset):
+        return FileResponse(asset.resolve())
 
     # Normalize widget_name if it ends with .html
     clean_name = widget_name.replace(".html", "")
@@ -274,3 +268,27 @@ async def list_overlays():
         rendered = rendered[:start] + cards_html + rendered[end:]
         
     return HTMLResponse(content=rendered)
+
+
+def is_servable_overlay_file(path: Path) -> bool:
+    """The single rule for what under OVERLAYS_DIR may ever reach HTTP.
+
+    A file is servable only if it resolves inside OVERLAYS_DIR *and* is either an
+    allowlisted asset (ASSET_SUFFIXES) or an .html template that belongs to a
+    known widget (or the listing). An ALLOWLIST, never a blocklist: two test
+    scripts once sat in this directory and were served as plain text because any
+    file was.
+
+    Every HTTP path that serves this directory goes through here, and the test
+    suite enumerates the real directory against it, so a second route or a static
+    mount cannot reintroduce a second, drifting rule.
+    """
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    if resolved.parent != OVERLAYS_DIR:
+        return False
+    if resolved.suffix.lower() == ".html":
+        return resolved.name == "index.html" or resolved.stem in OVERLAY_WIDGETS
+    return resolved.suffix.lower() in ASSET_SUFFIXES

@@ -5,8 +5,6 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
 
-from fastapi.staticfiles import StaticFiles
-from pathlib import Path
 from . import config
 from .config import (
     HTTP_PORT,
@@ -36,9 +34,6 @@ from .routers import (
     ingest,
     index,
 )
-
-BASE_DIR = Path(__file__).resolve().parent.parent.parent
-FRONTEND_DIR = BASE_DIR / "frontend"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("tikbox.main")
@@ -114,10 +109,11 @@ def create_app() -> FastAPI:
     application.include_router(alerts.router)
     application.include_router(ingest.router)
 
-    # Mount static overlays files
-    if (FRONTEND_DIR / "overlays").exists():
-        application.mount("/overlays", StaticFiles(directory=str(FRONTEND_DIR / "overlays"), html=True), name="overlays")
-
+    # Overlay pages and their assets have exactly one path: the overlay router.
+    # There is deliberately no StaticFiles mount here -- a mount served every
+    # file in frontend/overlays/ regardless of suffix (and every subdirectory),
+    # which is the hole the ASSET_SUFFIXES allowlist in render_overlay closed on
+    # the dynamic route only. One rule, one place: is_servable_overlay_file().
 
     # WebSocket endpoint for real-time live events and ingestion
     @application.websocket("/ws")
