@@ -824,6 +824,70 @@ without binding, so validation succeeds regardless.
 
 ---
 
+## 10. Deploying a new revision
+
+The CT has been a real git checkout since 2026-11-24. `/home/alex/TikBox` tracks
+`origin/main`, and `origin` is not a network remote: it is a **git bundle** at
+`/home/alex/.tikbox-deploy/tikbox.bundle` (mode 600, owned by `alex`). The bundle is
+the deploy channel — it carries the full history, so replacing one file moves the box
+to any commit.
+
+### Build and ship the bundle
+
+On the workstation that holds the repo:
+
+```bash
+git bundle create /tmp/tikbox.bundle --all
+git bundle verify /tmp/tikbox.bundle
+sha256sum /tmp/tikbox.bundle
+```
+
+`pct push` resolves its source on pve01, not on the workstation, and **exits 0 when it
+cannot open the source**. Copy to pve01 first, push from there, and hash at every hop:
+
+```bash
+scp /tmp/tikbox.bundle pve01:/tmp/tikbox.bundle
+ssh pve01 'sha256sum /tmp/tikbox.bundle'          # must match the workstation hash
+ssh pve01 'pct push 146 /tmp/tikbox.bundle /tmp/tikbox.bundle'
+ssh pve01 'pct exec 146 -- sha256sum /tmp/tikbox.bundle'
+```
+
+Install over the durable copy — `/tmp` is wiped on reboot, so a bundle left there is
+not a deploy:
+
+```bash
+ssh pve01 'pct exec 146 -- install -o alex -g alex -m 600 /tmp/tikbox.bundle /home/alex/.tikbox-deploy/tikbox.bundle'
+```
+
+### Apply it
+
+```bash
+cd /home/alex/TikBox
+git fetch origin && git reset --hard origin/main
+git rev-parse HEAD        # the commit the box is now running
+```
+
+A newer commit on the box implies a newer bundle: the objects come from the bundle, so
+a stale bundle makes `fetch` a no-op, and `reset` a no-op with it. If `git rev-parse
+HEAD` does not name the commit you meant to deploy, the bundle was not replaced.
+
+**`git rev-parse HEAD` on the box is the authority on what is running.** Not the
+workstation repo, not a manifest, not file mtimes.
+
+### Two rules that keep it working
+
+- **Never `git clean` here, in any form.** `node_modules/`, `.venv/`, `.env`,
+  `data/tikbox.db` and the plugin's `config.json` are gitignored and live in this tree.
+  `git clean -fdx` deletes the venv, the live database and both production tokens.
+- **The deploy must leave the tree owned by `alex`.** `git reset --hard` rewrites
+  tracked files in place and needs write access to every directory that holds one. A
+  deploy that extracts as root (`pct push` + tar) creates new directories as `root`,
+  and the next reset then dies with `Permission denied` on a path nobody touched.
+  `deploy/verify-deploy.sh` step 8 asserts this and fails listing the offending paths;
+  fix with `chown -R alex:alex /home/alex/TikBox`.
+
+---
+
 ## Appendix A — what earlier revisions got wrong
 
 | Old claim | Reality | Source |
