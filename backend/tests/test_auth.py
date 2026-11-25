@@ -12,7 +12,9 @@ fails and names the offender.
 
 import inspect
 import logging
+import os
 import re
+from pathlib import Path
 
 import pytest
 from fastapi.routing import APIRoute
@@ -315,17 +317,58 @@ def test_ingest_status_requires_admin_token(admin_token, client):
 # ------------------------------------------------------------- dev fallback
 # ``/api/auth/verify`` is deliberately unauthenticated (it IS the check), so the
 # dev fallback it carries must not exist on a deployed box. It used to accept
-# tok_dev_* / dev-secret-token as role=admin everywhere.
+# tok_dev_* / dev-secret-token as role=admin everywhere, gated only on
+# ``not IS_PRODUCTION`` -- and ``IS_PRODUCTION`` is False when TIKBOX_ENV is
+# absent, so the bypass was live by default and refused only because a deployed
+# box happened to set TIKBOX_ENV. The gate now requires an explicit opt-in
+# (``TIKBOX_DEV_TOKENS=1``) *and* non-production. conftest.py sets the opt-in for
+# the suite so the branch is reachable; each test flips it per case.
 
 async def _no_authbot(_token):
     return None
 
 
 @pytest.mark.parametrize("token", ["dev-secret-token", "tok_dev_anything"])
+def test_dev_tokens_are_not_credentials_without_opt_in(client, monkeypatch, token):
+    """Regression lock: absence of the opt-in refuses, on a dev box."""
+    from backend.app.routers import auth as auth_router
+
+    monkeypatch.setattr(config, "IS_PRODUCTION", False, raising=False)
+    monkeypatch.setattr(config, "DEV_TOKENS_ENABLED", False, raising=False)
+    monkeypatch.setattr(auth_router.authbot_client, "verify_token", _no_authbot, raising=False)
+
+    res = client.post("/api/auth/verify", json={"token": token})
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["valid"] is False, f"{token!r} authenticated with no opt-in"
+    assert body["error"] == "Invalid token"
+    assert body["role"] != "admin"
+
+
+@pytest.mark.parametrize("token", ["dev-secret-token", "tok_dev_anything"])
+def test_dev_tokens_work_with_opt_in_outside_production(client, monkeypatch, token):
+    from backend.app.routers import auth as auth_router
+
+    monkeypatch.setattr(config, "IS_PRODUCTION", False, raising=False)
+    monkeypatch.setattr(config, "DEV_TOKENS_ENABLED", True, raising=False)
+    monkeypatch.setattr(auth_router.authbot_client, "verify_token", _no_authbot, raising=False)
+
+    res = client.post("/api/auth/verify", json={"token": token})
+
+    assert res.status_code == 200
+    body = res.json()
+    assert body["valid"] is True
+    assert body["role"] == "admin"
+
+
+@pytest.mark.parametrize("token", ["dev-secret-token", "tok_dev_anything"])
 def test_dev_tokens_are_not_credentials_in_production(client, monkeypatch, token):
+    """The production gate holds on its own: opting in cannot re-enable it."""
     from backend.app.routers import auth as auth_router
 
     monkeypatch.setattr(config, "IS_PRODUCTION", True, raising=False)
+    monkeypatch.setattr(config, "DEV_TOKENS_ENABLED", True, raising=False)
     monkeypatch.setattr(auth_router.authbot_client, "verify_token", _no_authbot, raising=False)
 
     res = client.post("/api/auth/verify", json={"token": token})
@@ -336,14 +379,28 @@ def test_dev_tokens_are_not_credentials_in_production(client, monkeypatch, token
     assert body["role"] != "admin"
 
 
-def test_dev_token_still_works_in_development(client, monkeypatch):
-    from backend.app.routers import auth as auth_router
+def test_dev_tokens_flag_defaults_to_off_when_env_absent():
+    """Absence must mean refusal at the source, not just at the gate.
 
-    monkeypatch.setattr(config, "IS_PRODUCTION", False, raising=False)
-    monkeypatch.setattr(auth_router.authbot_client, "verify_token", _no_authbot, raising=False)
+    ``config`` reads the env at import, so the only honest check is a fresh
+    interpreter with TIKBOX_DEV_TOKENS unset. AuthBot and the DB are never
+    touched by importing config alone.
+    """
+    import subprocess
+    import sys
 
-    res = client.post("/api/auth/verify", json={"token": "dev-secret-token"})
+    backend_dir = Path(__file__).resolve().parents[1]
+    env = {k: v for k, v in os.environ.items() if k != "TIKBOX_DEV_TOKENS"}
+    env["TIKBOX_DB_PATH"] = os.environ["TIKBOX_TEST_DB_PATH"]
 
-    assert res.status_code == 200
-    assert res.json()["valid"] is True
-    assert res.json()["role"] == "admin"
+    out = subprocess.run(
+        [sys.executable, "-c", "import app.config as c; print(int(c.DEV_TOKENS_ENABLED))"],
+        cwd=str(backend_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "0", "dev tokens must be OFF when the env var is absent"

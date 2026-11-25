@@ -32,6 +32,31 @@ TIKBOX_INGEST_TOKEN: str = os.getenv("TIKBOX_INGEST_TOKEN", "")
 TIKBOX_ENV: str = os.getenv("TIKBOX_ENV", "development")
 IS_PRODUCTION: bool = TIKBOX_ENV.lower() not in ("development", "dev", "test")
 
+# The dev-token fallback in /api/auth/verify (tok_dev_* / dev-secret-token) is
+# opt-in, not opt-out: with this unset the branch is dead and those strings are
+# ordinary invalid tokens. "Absent means refused" is the point. It is a second
+# gate, not a replacement for IS_PRODUCTION: even an explicit opt-in cannot
+# revive the branch on a non-development box (see app/routers/auth.py).
+DEV_TOKENS_ENABLED: bool = os.getenv("TIKBOX_DEV_TOKENS", "") == "1"
+
+# The interactive docs (/docs, /redoc, /openapi.json) fail CLOSED, mirroring the
+# auth gate above: the schema hands out the whole route map -- every mutating
+# route and the shape of the auth gate with it. They are served only when
+# TIKBOX_ENV says *explicitly* that this is a development box. An absent variable
+# is not development: TIKBOX_ENV defaults to "development" for IS_PRODUCTION's
+# sake, so the raw value is inspected here rather than the defaulted one, and a
+# typo hides the docs instead of publishing them.
+def _docs_enabled(raw_env: str | None) -> bool:
+    """True only when TIKBOX_ENV *explicitly* names a development environment.
+
+    A separate function so the derivation can be tested as a table: "absent" and
+    "some typo" are exactly the cases that used to fail open.
+    """
+    return (raw_env or "").strip().lower() in ("development", "dev", "test")
+
+
+DOCS_ENABLED: bool = _docs_enabled(os.getenv("TIKBOX_ENV"))
+
 
 def warn_if_auth_tokens_missing(logger) -> None:
     """Log a prominent warning when an auth token is unset.

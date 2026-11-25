@@ -186,6 +186,12 @@ the plugin's `config.json`.
   `process.exit(1)` with a FATAL line (`ingest/src/index.js:11-20`).
 - Set `TIKBOX_ENV=production` so a missing token is surfaced at startup rather than
   silently failing closed (`backend/app/config.py:30-31`, `main.py:50-51`).
+- **Dev tokens** — `POST /api/auth/verify` has a development fallback that accepts
+  `tok_dev_*` and `dev-secret-token` as an admin login. It exists so a local checkout can
+  log in without AuthBot, and it is opt-in: `TIKBOX_DEV_TOKENS=1` must be set explicitly
+  *and* the box must not be production. The deployed CT sets `TIKBOX_ENV=production` and
+  does not set `TIKBOX_DEV_TOKENS` at all, so both strings are refused there. Do not add
+  `TIKBOX_DEV_TOKENS` to its `.env`: those tokens are in git history and are public.
 
 ---
 

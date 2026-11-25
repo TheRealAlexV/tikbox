@@ -27,11 +27,14 @@ async def verify_token(req: VerifyTokenRequest):
             username=res.get("username"),
             role=res.get("role", "viewer")
         )
-    # Fallback simulation validation for DEVELOPMENT ONLY. In production a dev
-    # token must never be a credential: this branch used to be live everywhere,
-    # so "tok_dev_*" was an admin login on the deployed box. Anything not
-    # development fails closed to the Invalid token response below.
-    if not config.IS_PRODUCTION and (
+    # Fallback simulation validation, opt-in and development only. Two gates,
+    # because either alone has failed before:
+    #   * TIKBOX_DEV_TOKENS=1 -- explicit operator opt-in. Unset means the branch
+    #     is dead, so absence refuses rather than grants. The token strings are in
+    #     git history and are therefore public; they must never be a default.
+    #   * not IS_PRODUCTION    -- a hard block that an opt-in cannot override.
+    # Anything else falls through to the Invalid token response below.
+    if config.DEV_TOKENS_ENABLED and not config.IS_PRODUCTION and (
         req.token.startswith("tok_dev_") or req.token == "dev-secret-token"
     ):
         return VerifyTokenResponse(

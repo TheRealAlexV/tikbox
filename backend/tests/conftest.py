@@ -25,6 +25,14 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+# --- Environment pin: the suite must not inherit the developer's .env ---------
+# ``config.IS_PRODUCTION`` and ``config.DOCS_ENABLED`` are both derived from
+# ``TIKBOX_ENV`` at import. Unpinned, a machine whose .env says production runs a
+# different suite than a development host -- ``test_auth_verify_fallback`` fails
+# there, so "all green" would only ever be true on one kind of box. Set it here,
+# before any test module imports app.*, so the result is the same everywhere.
+os.environ["TIKBOX_ENV"] = "development"
+
 # --- Live-DB isolation (must run before any test module imports app.*) --------
 # ``app.config`` reads ``TIKBOX_DB_PATH`` once, at import, and ``app.db`` binds
 # that value as the default argument of ``init_db()``/``get_connection()``. A
@@ -41,6 +49,16 @@ if TEST_DB_PATH.resolve() == _LIVE_DB_PATH:  # pragma: no cover - paranoia
     raise RuntimeError(f"refusing to run tests against the live DB: {TEST_DB_PATH}")
 os.environ["TIKBOX_DB_PATH"] = str(TEST_DB_PATH)
 os.environ["TIKBOX_TEST_DB_PATH"] = str(TEST_DB_PATH)
+
+# --- Dev-token opt-in (same import-order trap as TIKBOX_DB_PATH above) --------
+# ``config.DEV_TOKENS_ENABLED`` is read once, at import, from TIKBOX_DEV_TOKENS.
+# Setting it inside a test body would reach nothing, so it is set here while the
+# conftest is being loaded, before any test module imports app.*. The suite runs
+# with the opt-in ON so the dev fallback can be exercised at all (the gate tests
+# flip the flag per case with monkeypatch). ``load_dotenv()`` does not override an
+# already-set env var, so a developer's .env cannot turn this off, and the live
+# box -- which sets neither variable -- stays refused by default.
+os.environ["TIKBOX_DEV_TOKENS"] = "1"
 
 
 @pytest.fixture(scope="session", autouse=True)
