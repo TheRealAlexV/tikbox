@@ -8,16 +8,20 @@ __pycache__/
 # Node
 node_modules/
 
-# Runtime database and its sidecars/backups
-data/*.db
-data/*.db-wal
-data/*.db-shm
-data/*.db.bak*
+# Runtime data directory: the DB, its WAL/SHM sidecars, exports and backups.
+# Ignore the directory, not just *.db, so a future export cannot be committed
+# by default.
+data/
 
 # Secrets — .env.example is the tracked template
 .env
 .env.*
 !.env.example
+
+# Backups and key material: never committable by default
+*.bak
+*.pem
+*.key
 
 # Operator-local Stream Deck plugin config (real adminToken lives here).
 # config.example.json is the tracked template. Redeploy rewrites config.json at runtime.

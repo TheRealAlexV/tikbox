@@ -557,6 +557,12 @@ section "8. Deploy TikBox into $REPO_DIR from $SRC_DIR"
 step "ensure user $CT_USER exists" "id -u ${CT_USER} >/dev/null 2>&1 || useradd -m -s /bin/bash ${CT_USER}"
 step "create $REPO_DIR owned by $CT_USER" "install -d -o ${CT_USER} -g ${CT_USER} -m 0755 ${REPO_DIR}"
 push_tree
+# systemd refuses to start a unit whose ReadWritePaths directory does not exist,
+# and tikbox.service binds ReadWritePaths=${REPO_DIR}/data. data/ holds the live
+# DB and is untracked, so push_tree excludes it and never creates it: on a fresh
+# CT the unit would start against a directory that is not there. Create it here,
+# owned by the service user, before the units are enabled below.
+step "create the data directory the unit requires" "install -d -o ${CT_USER} -g ${CT_USER} -m 0755 ${REPO_DIR}/data"
 step "venv on Python 3.12 and backend requirements" "cd ${REPO_DIR} && test -x .venv/bin/python || python3 -m venv .venv; cd ${REPO_DIR} && .venv/bin/pip install --upgrade pip wheel && .venv/bin/pip install -r backend/requirements.txt"
 # The lockfile lives at the repo root: package.json there is a workspace root and npm
 # resolves every member's install against it, so `npm ci` runs once at the root and
