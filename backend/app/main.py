@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
+from . import config
 from .config import (
     HTTP_PORT,
     WS_PORT,
@@ -33,6 +34,7 @@ from .routers import (
     homeassistant,
     alerts,
     ingest,
+    index,
 )
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -61,102 +63,129 @@ async def lifespan(app: FastAPI):
             logger.info("Song ticker poller stopped.")
         logger.info("TikBox backend shutting down.")
 
-app = FastAPI(
-    title="TikBox Backend API",
-    version="1.0.0",
-    lifespan=lifespan
-)
+def _docs_urls() -> dict:
+    """Docs and the schema are a local development convenience, not a public page.
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+    On a public host ``/openapi.json`` hands out the whole route map -- every
+    mutating route and the shape of the auth gate with it -- so non-development
+    boxes switch all three off and let them 404, and a box with no ``TIKBOX_ENV``
+    at all counts as non-development (fail closed; see ``config.DOCS_ENABLED``).
 
-# Register routers
-app.include_router(health.router)
-app.include_router(events.router)
-app.include_router(simulator.router)
-app.include_router(auth.router)
-app.include_router(points.router)
-app.include_router(actions.router)
-app.include_router(overlay.router)
-app.include_router(tts.router)
-app.include_router(tts.legacy_router)
-app.include_router(jockeybox.router)
-app.include_router(homeassistant.router)
-app.include_router(alerts.router)
-app.include_router(ingest.router)
-
-# Mount static overlays files
-if (FRONTEND_DIR / "overlays").exists():
-    app.mount("/overlays", StaticFiles(directory=str(FRONTEND_DIR / "overlays"), html=True), name="overlays")
-
-
-# WebSocket endpoint for real-time live events and ingestion
-@app.websocket("/ws")
-@app.websocket("/events/ws")
-@app.websocket("/overlay/ws")
-async def websocket_endpoint(websocket: WebSocket):
-    await websocket.accept()
-    await event_bus.register_ws(websocket)
-    try:
-        while True:
-            data = await websocket.receive_text()
-            try:
-                # Handle client messages or heartbeat
-                payload = json.loads(data)
-                frame_type = payload.get("type")
-                if frame_type == "ping":
-                    await websocket.send_text(json.dumps({"type": "pong"}))
-                else:
-                    # Control keys go through REST now; log so a future dead key
-                    # is visible instead of being silently swallowed.
-                    logger.warning(
-                        f"Ignoring unknown frame on /ws: type={frame_type!r} payload={payload}"
-                    )
-            except json.JSONDecodeError:
-                logger.warning(f"Ignoring non-JSON frame on /ws: {data[:120]!r}")
-    except WebSocketDisconnect:
-        await event_bus.unregister_ws(websocket)
-    except Exception as e:
-        logger.error(f"WebSocket error: {e}")
-        await event_bus.unregister_ws(websocket)
-
-@app.websocket("/ingest")
-async def websocket_ingest(websocket: WebSocket):
-    """Ingest endpoint receiving normalized events from Node.js TikTok connector.
-
-    Authenticated by ``Authorization: Bearer <TIKBOX_INGEST_TOKEN>`` on the
-    handshake. This endpoint lets an attacker forge gifts/points/scene switches,
-    so the check happens BEFORE the connection is accepted. The query string is
-    not read for auth: a token in the URL is written to every access log, which
-    is the leak this header removes.
+    The flag is read from ``config`` here, never bound at import: ``app =
+    create_app()`` below runs at import, so a module-level copy would be frozen
+    before a test could patch it. Reading ``config.DOCS_ENABLED`` at call time
+    keeps one source of truth and lets a test build both modes from the same
+    factory.
     """
-    token = bearer_token(websocket.headers.get("authorization"))
-    if not verify_ingest_token(token):
-        # Reject before accept: closes the handshake, never registers the socket.
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
-    await websocket.accept()
-    ingest_monitor.on_connect(websocket.query_params.get("streamer"))
-    logger.info("Ingest connector connected via WebSocket.")
-    try:
-        while True:
-            text = await websocket.receive_text()
-            try:
-                data = json.loads(text)
-                event = TikTokEvent(**data)
-                simulator.record_event_in_db(event)
-                ingest_monitor.on_event()
-                await event_bus.publish(event)
-            except Exception as e:
-                logger.error(f"Error parsing ingested event: {e}")
-    except WebSocketDisconnect:
-        ingest_monitor.on_disconnect()
-        logger.info("Ingest connector disconnected.")
-    except Exception as e:
-        ingest_monitor.on_disconnect()
-        logger.error(f"Ingest WebSocket error: {e}")
+    if not config.DOCS_ENABLED:
+        return {"docs_url": None, "redoc_url": None, "openapi_url": None}
+    return {}
+
+def create_app() -> FastAPI:
+    """Build the application: routers, overlay files and the socket handlers."""
+    application = FastAPI(
+        title="TikBox Backend API",
+        version="1.0.0",
+        lifespan=lifespan,
+        **_docs_urls(),
+    )
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=CORS_ORIGINS,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    # Register routers
+    application.include_router(index.router)  # front door at "/" - operator index
+    application.include_router(health.router)
+    application.include_router(events.router)
+    application.include_router(simulator.router)
+    application.include_router(auth.router)
+    application.include_router(points.router)
+    application.include_router(actions.router)
+    application.include_router(overlay.router)
+    application.include_router(tts.router)
+    application.include_router(tts.legacy_router)
+    application.include_router(jockeybox.router)
+    application.include_router(homeassistant.router)
+    application.include_router(alerts.router)
+    application.include_router(ingest.router)
+
+    # Mount static overlays files
+    if (FRONTEND_DIR / "overlays").exists():
+        application.mount("/overlays", StaticFiles(directory=str(FRONTEND_DIR / "overlays"), html=True), name="overlays")
+
+
+    # WebSocket endpoint for real-time live events and ingestion
+    @application.websocket("/ws")
+    @application.websocket("/events/ws")
+    @application.websocket("/overlay/ws")
+    async def websocket_endpoint(websocket: WebSocket):
+        await websocket.accept()
+        await event_bus.register_ws(websocket)
+        try:
+            while True:
+                data = await websocket.receive_text()
+                try:
+                    # Handle client messages or heartbeat
+                    payload = json.loads(data)
+                    frame_type = payload.get("type")
+                    if frame_type == "ping":
+                        await websocket.send_text(json.dumps({"type": "pong"}))
+                    else:
+                        # Control keys go through REST now; log so a future dead key
+                        # is visible instead of being silently swallowed.
+                        logger.warning(
+                            f"Ignoring unknown frame on /ws: type={frame_type!r} payload={payload}"
+                        )
+                except json.JSONDecodeError:
+                    logger.warning(f"Ignoring non-JSON frame on /ws: {data[:120]!r}")
+        except WebSocketDisconnect:
+            await event_bus.unregister_ws(websocket)
+        except Exception as e:
+            logger.error(f"WebSocket error: {e}")
+            await event_bus.unregister_ws(websocket)
+
+    @application.websocket("/ingest")
+    async def websocket_ingest(websocket: WebSocket):
+        """Ingest endpoint receiving normalized events from Node.js TikTok connector.
+
+        Authenticated by ``Authorization: Bearer <TIKBOX_INGEST_TOKEN>`` on the
+        handshake. This endpoint lets an attacker forge gifts/points/scene switches,
+        so the check happens BEFORE the connection is accepted. The query string is
+        not read for auth: a token in the URL is written to every access log, which
+        is the leak this header removes.
+        """
+        token = bearer_token(websocket.headers.get("authorization"))
+        if not verify_ingest_token(token):
+            # Reject before accept: closes the handshake, never registers the socket.
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+            return
+        await websocket.accept()
+        ingest_monitor.on_connect(websocket.query_params.get("streamer"))
+        logger.info("Ingest connector connected via WebSocket.")
+        try:
+            while True:
+                text = await websocket.receive_text()
+                try:
+                    data = json.loads(text)
+                    event = TikTokEvent(**data)
+                    simulator.record_event_in_db(event)
+                    ingest_monitor.on_event()
+                    await event_bus.publish(event)
+                except Exception as e:
+                    logger.error(f"Error parsing ingested event: {e}")
+        except WebSocketDisconnect:
+            ingest_monitor.on_disconnect()
+            logger.info("Ingest connector disconnected.")
+        except Exception as e:
+            ingest_monitor.on_disconnect()
+            logger.error(f"Ingest WebSocket error: {e}")
+
+    return application
+
+
+app = create_app()
