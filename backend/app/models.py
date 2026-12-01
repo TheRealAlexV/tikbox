@@ -135,3 +135,15 @@ class LiveBoxHealthResponse(BaseModel):
     protocol: int = 1
     state: str = "running"
     uptime_s: float
+    # Gift events this daemon session that carried no usable diamond count and
+    # therefore credited no points. Named "events", not "gifts", because the
+    # engine counts dispatched gift frames; a streak contributes one, not three.
+    # Same process scope as uptime_s. 0 means none, or the counter was
+    # unavailable -- health never fails because a counter is missing.
+    unpriced_gift_events: int = Field(
+        default=0,
+        description=(
+            "Gift events this session that could not be priced; they credited "
+            "no points. 0 when none, or when the counter is unavailable."
+        ),
+    )
