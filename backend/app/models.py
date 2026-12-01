@@ -97,12 +97,21 @@ class OverlaySettings(BaseModel):
 class SimulateGiftRequest(BaseModel):
     username: str = "SimulatedUser"
     user_id: Optional[str] = "sim_user_123"
-    display_name: Optional[str] = "Simulated Legend"
+    # None means "use the username", like every other simulated event. The old
+    # hardcoded "Simulated Legend" made side-by-side comparison confusing.
+    display_name: Optional[str] = None
     gift_name: str = "Rose"  # Rose, Galaxy, Lion, Universe, etc.
     diamond_count: Optional[int] = None
     combo_count: int = 1
     is_streak: bool = False
+    # Optional overrides so a test can pin a gift id, or replay a live streak
+    # shape: repeat_count is the streak's running total on every frame and
+    # repeat_end is False until the last one. Omitted means the old derivation.
+    gift_id: Optional[int] = None
+    repeat_count: Optional[int] = None
+    repeat_end: Optional[bool] = None
     follow_role: int = 0
+    follow_status: int = 0
     stream_id: str = "default"
 
 class SimulateChatRequest(BaseModel):
@@ -110,12 +119,14 @@ class SimulateChatRequest(BaseModel):
     user_id: Optional[str] = "sim_chat_123"
     comment: str = "!help"
     follow_role: int = 0
+    follow_status: int = 0
     stream_id: str = "default"
 
 class SimulateLikeRequest(BaseModel):
     username: str = "LikeSimUser"
     like_count: int = 15
     follow_role: int = 0
+    follow_status: int = 0
     stream_id: str = "default"
 
 class SimulateFollowRequest(BaseModel):

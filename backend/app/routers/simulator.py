@@ -1,5 +1,6 @@
 from fastapi import APIRouter, HTTPException, Depends, Query
 import asyncio
+import hashlib
 import time
 import uuid
 from pydantic import BaseModel, Field
@@ -134,23 +135,42 @@ def record_event_in_db(event: TikTokEvent):
     finally:
         conn.close()
 
+def _stable_gift_id(gift_name: str) -> int:
+    """A gift id derived from the name, deterministic across processes.
+
+    The builtin ``hash()`` on a string is salted per process (PYTHONHASHSEED),
+    so the same gift name produced a different id after every restart and a
+    consumer keying off ``gift_id`` could never be tested against a stable id.
+    sha256 is stable across processes and Python builds.
+    """
+    return int(hashlib.sha256(gift_name.encode("utf-8")).hexdigest(), 16) % 100000
+
+
 @router.post("/gift", response_model=TikTokEvent)
 async def simulate_gift(req: SimulateGiftRequest):
     diamond_count = req.diamond_count or GIFT_DIAMONDS.get(req.gift_name, 1)
     event_id = str(uuid.uuid4())
-    
+
+    # Omitted fields keep the old derivation exactly; set explicitly, they let
+    # a test pin the id or replay a live streak frame by frame.
+    repeat_count = req.repeat_count if req.repeat_count is not None else req.combo_count
+    repeat_end = req.repeat_end if req.repeat_end is not None else not req.is_streak
+
     gift_data = {
-        "gift_id": hash(req.gift_name) % 100000,
+        "gift_id": req.gift_id if req.gift_id is not None else _stable_gift_id(req.gift_name),
         "gift_name": req.gift_name,
         "diamond_count": diamond_count,
-        "repeat_count": req.combo_count,
+        "repeat_count": repeat_count,
         "combo_count": req.combo_count,
-        "repeat_end": not req.is_streak,
+        "repeat_end": repeat_end,
         "gift_type": 2 if req.is_streak else 1,
         "icon_url": f"https://tikbox.therealalexv.com/icons/gifts/{req.gift_name.lower().replace(' ', '_')}.png",
         # 0 = none, 1 = follower, 2 = mutual friend. 0 and missing both mean
         # unknown; this is a display badge and nothing may gate on it.
-        "follow_role": req.follow_role
+        "follow_role": req.follow_role,
+        # follow_status: the upstream followInfo.followStatus, passed through
+        # on a live event. 0 means unknown, exactly like follow_role.
+        "follow_status": req.follow_status
     }
 
     event = TikTokEvent(
@@ -188,7 +208,8 @@ async def simulate_chat(req: SimulateChatRequest):
         "is_command": is_cmd,
         "command": cmd_name,
         "command_args": cmd_args,
-        "follow_role": req.follow_role
+        "follow_role": req.follow_role,
+        "follow_status": req.follow_status
     }
 
     event = TikTokEvent(
@@ -212,7 +233,8 @@ async def simulate_like(req: SimulateLikeRequest):
     like_data = {
         "like_count": req.like_count,
         "total_likes": req.like_count,
-        "follow_role": req.follow_role
+        "follow_role": req.follow_role,
+        "follow_status": req.follow_status
     }
 
     event = TikTokEvent(
