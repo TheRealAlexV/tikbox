@@ -863,18 +863,17 @@ KNOWN_PRIVILEGE_ROLES = ("vip", "moderator", "admin", "streamer")
 
 def resolve_viewer_privileges(
     unique_id: Optional[str],
-    db_path: Optional[str] = None
+    db_path: Optional[str] = None,
+    stream_id: Optional[str] = None,
 ) -> Tuple[List[str], int]:
     """
     Returns (roles, diamonds_gifted) for a viewer, from the database only.
 
-    Privileges are a property of the viewer's history, not of one stream. Points
-    and gamification rows are keyed ``(stream_id, user_id)`` since schema 5, so
-    a viewer can hold one row per stream; both values are therefore aggregated
-    over every row the viewer owns -- diamonds summed, badges unioned -- instead
-    of read from whichever row the database happens to return first. A patron's
-    gift-threshold exemption and a moderator's role then hold whichever stream a
-    TTS request arrives on, and the answer is deterministic.
+    Privileges and gift totals are resolved for the specific stream plus 'default'
+    legacy rows. When stream_id is omitted or None, it defaults to 'default'.
+
+    Matches on exact user_id first; only falls back to username when no row
+    matches by user_id, and never sums across distinct user_ids sharing a username.
 
     Unknown viewers get zero privilege and zero diamonds (fail closed).
     """
@@ -883,23 +882,43 @@ def resolve_viewer_privileges(
     try:
         with get_connection(db_path) if db_path else get_connection() as conn:
             cursor = conn.cursor()
-            # Exact user_id match wins over a username match, then the lowest
-            # user_id, so the canonical identity never depends on row order.
+            target_stream = stream_id or "default"
+
+            # 1. Match on exact user_id first
             cursor.execute(
-                "SELECT user_id, SUM(total_diamonds_gifted) AS total_diamonds_gifted "
-                "FROM user_points WHERE user_id = ? OR username = ? "
-                "GROUP BY user_id "
-                "ORDER BY CASE WHEN user_id = ? THEN 0 ELSE 1 END, user_id "
-                "LIMIT 1",
-                (unique_id, unique_id, unique_id),
+                "SELECT user_id, stream_id, total_diamonds_gifted FROM user_points "
+                "WHERE user_id = ? AND stream_id IN (?, 'default')",
+                (unique_id, target_stream),
             )
-            row = cursor.fetchone()
-            diamonds = int(row["total_diamonds_gifted"] or 0) if row else 0
-            user_id = row["user_id"] if row else unique_id
+            rows = cursor.fetchall()
+
+            # 2. If no rows matched by user_id, fall back to matching by username
+            if not rows:
+                cursor.execute(
+                    "SELECT user_id, stream_id, total_diamonds_gifted FROM user_points "
+                    "WHERE username = ? AND stream_id IN (?, 'default') "
+                    "ORDER BY CASE WHEN stream_id = ? THEN 0 ELSE 1 END, user_id",
+                    (unique_id, target_stream, target_stream),
+                )
+                all_un_rows = cursor.fetchall()
+                if all_un_rows:
+                    # Pick the canonical user_id (first matching user_id)
+                    chosen_user_id = all_un_rows[0]["user_id"]
+                    # Filter rows to only this chosen user_id so we never sum across different users
+                    rows = [r for r in all_un_rows if r["user_id"] == chosen_user_id]
+
+            if rows:
+                canonical_user_id = rows[0]["user_id"]
+                diamonds = sum(int(r["total_diamonds_gifted"] or 0) for r in rows)
+            else:
+                canonical_user_id = unique_id
+                diamonds = 0
 
             cursor.execute(
-                "SELECT badges FROM gamification WHERE user_id = ? ORDER BY stream_id",
-                (user_id,),
+                "SELECT badges FROM gamification "
+                "WHERE user_id = ? AND stream_id IN (?, 'default') "
+                "ORDER BY CASE WHEN stream_id = ? THEN 0 ELSE 1 END",
+                (canonical_user_id, target_stream, target_stream),
             )
             roles: List[str] = []
             for badge_row in cursor.fetchall():
@@ -1014,7 +1033,8 @@ class TTSEngine:
         speed: float = 1.0,
         pitch: float = 1.0,
         unique_id: Optional[str] = None,
-        engine_preference: str = "auto"
+        engine_preference: str = "auto",
+        stream_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Synthesizes text after running through the Blacklist moderation engine.
@@ -1031,7 +1051,9 @@ class TTSEngine:
         text, truncated = truncate_for_synthesis(text or "", MAX_SYNTHESIS_CHARS)
 
         # 2. Server-side authority: roles/diamonds come from the viewer record.
-        user_roles, diamonds_gifted = resolve_viewer_privileges(unique_id, self.db_path)
+        user_roles, diamonds_gifted = resolve_viewer_privileges(
+            unique_id, self.db_path, stream_id=stream_id
+        )
 
         bucket_key = unique_id or "anonymous"
         if not self.rate_limiter.allow(bucket_key):

@@ -99,14 +99,17 @@ async def redeem_reward(user_id: str, req: RedeemRewardRequest, stream: str = Qu
 class SeasonResetRequest(BaseModel):
     # Destructive and irreversible: requires an explicit true, never a default.
     confirm: bool = False
+    stream: Optional[str] = None
+    all_streams: bool = False
 
 
 @router.post("/season/reset", dependencies=[Depends(require_admin)])
-async def reset_season(req: SeasonResetRequest):
-    """Zero every viewer's balance for a new season.
+async def reset_season(req: SeasonResetRequest, stream: Optional[str] = Query(None)):
+    """Zero viewer balances for a new season.
 
-    This destroys earned points, so it refuses unless the caller passes
-    ``{"confirm": true}``. There is no undo.
+    Default scope is the 'default' stream. An explicit stream can be specified
+    via ?stream=<id> or {"stream": "<id>"}. An all-stream reset requires explicit
+    opt-in via {"all_streams": true}.
     """
     if req.confirm is not True:
         raise HTTPException(
@@ -114,16 +117,44 @@ async def reset_season(req: SeasonResetRequest):
             detail={"error": "season reset destroys balances; send {\"confirm\": true} to proceed"},
         )
 
+    target_all = req.all_streams
+    target_stream = req.stream or stream
+
+    if target_all:
+        scope = "all"
+    elif target_stream:
+        scope = target_stream
+    else:
+        scope = "default"
+
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT COUNT(*) AS n FROM user_points")
-        affected = cursor.fetchone()["n"]
-        cursor.execute("UPDATE user_points SET points = 0, total_diamonds_gifted = 0")
+        # Check if table has stream_id column for compatibility with unmigrated DBs
+        cursor.execute("PRAGMA table_info(user_points)")
+        cols = {row["name"] if isinstance(row, dict) or hasattr(row, "keys") else row[1] for row in cursor.fetchall()}
+        has_stream_id = "stream_id" in cols
+
+        if scope == "all" or not has_stream_id:
+            cursor.execute("SELECT COUNT(*) AS n FROM user_points")
+            affected = cursor.fetchone()["n"]
+            cursor.execute("UPDATE user_points SET points = 0, total_diamonds_gifted = 0")
+        else:
+            cursor.execute("SELECT COUNT(*) AS n FROM user_points WHERE stream_id = ?", (scope,))
+            affected = cursor.fetchone()["n"]
+            cursor.execute(
+                "UPDATE user_points SET points = 0, total_diamonds_gifted = 0 WHERE stream_id = ?",
+                (scope,)
+            )
         conn.commit()
     finally:
         conn.close()
 
-    payload = {"type": "points_season_reset", "event_type": "points_season_reset", "affected": affected}
+    payload = {
+        "type": "points_season_reset",
+        "event_type": "points_season_reset",
+        "scope": scope,
+        "affected": affected,
+    }
     await event_bus.broadcast(payload)
-    return {"status": "success", "reset": True, "affected": affected, "broadcast": "points_season_reset"}
+    return {"status": "success", "reset": True, "scope": scope, "affected": affected, "broadcast": "points_season_reset"}

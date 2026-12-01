@@ -272,12 +272,12 @@ def test_throne_crown_crowns_current_holder(client, frames):
 def _seed_points_db(path):
     conn = sqlite3.connect(path)
     conn.execute(
-        "CREATE TABLE user_points (user_id TEXT PRIMARY KEY, username TEXT NOT NULL,"
+        "CREATE TABLE user_points (stream_id TEXT DEFAULT 'default', user_id TEXT, username TEXT NOT NULL,"
         " display_name TEXT, points INTEGER DEFAULT 0, total_diamonds_gifted INTEGER DEFAULT 0,"
-        " last_seen REAL NOT NULL)"
+        " last_seen REAL NOT NULL, PRIMARY KEY(stream_id, user_id))"
     )
-    conn.execute("INSERT INTO user_points VALUES ('u1','alice','Alice',500,10,0)")
-    conn.execute("INSERT INTO user_points VALUES ('u2','bob','Bob',250,5,0)")
+    conn.execute("INSERT INTO user_points VALUES ('default','u1','alice','Alice',500,10,0)")
+    conn.execute("INSERT INTO user_points VALUES ('default','u2','bob','Bob',250,5,0)")
     conn.commit()
     conn.close()
 
@@ -299,12 +299,70 @@ def test_season_reset_destroys_balances(client, frames, monkeypatch, tmp_path):
     res = client.post("/api/points/season/reset", json={"confirm": True})
     assert res.status_code == 200
     assert res.json()["affected"] == 2
+    assert res.json()["scope"] == "default"
     assert "points_season_reset" in _types(frames)
 
     conn = sqlite3.connect(str(db_file))
     rows = conn.execute("SELECT points, total_diamonds_gifted FROM user_points").fetchall()
     conn.close()
     assert rows == [(0, 0), (0, 0)]
+
+
+def test_season_reset_scoped_to_stream_and_all_streams(client, frames, monkeypatch, tmp_path):
+    db_file = tmp_path / "season_multi.db"
+    conn = sqlite3.connect(db_file)
+    conn.execute(
+        "CREATE TABLE user_points (stream_id TEXT DEFAULT 'default', user_id TEXT, username TEXT NOT NULL,"
+        " display_name TEXT, points INTEGER DEFAULT 0, total_diamonds_gifted INTEGER DEFAULT 0,"
+        " last_seen REAL NOT NULL, PRIMARY KEY(stream_id, user_id))"
+    )
+    # Seed points for the same user across default, alpha, and beta
+    conn.execute("INSERT INTO user_points VALUES ('default','u1','alice','Alice',100,5,0)")
+    conn.execute("INSERT INTO user_points VALUES ('alpha','u1','alice','Alice',200,10,0)")
+    conn.execute("INSERT INTO user_points VALUES ('beta','u1','alice','Alice',300,15,0)")
+    conn.commit()
+    conn.close()
+
+    import backend.app.routers.points as points_router
+    monkeypatch.setattr(points_router, "get_connection", lambda: _connect(db_file))
+
+    # 1. Default reset (no params): only 'default' stream is reset
+    res = client.post("/api/points/season/reset", json={"confirm": True})
+    assert res.status_code == 200
+    assert res.json()["scope"] == "default"
+    assert res.json()["affected"] == 1
+
+    conn = sqlite3.connect(str(db_file))
+    rows = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT stream_id, points, total_diamonds_gifted FROM user_points").fetchall()}
+    conn.close()
+    assert rows["default"] == (0, 0)
+    assert rows["alpha"] == (200, 10), "alpha must keep its balance"
+    assert rows["beta"] == (300, 15), "beta must keep its balance"
+
+    # 2. Reset specific stream via ?stream=alpha
+    res = client.post("/api/points/season/reset?stream=alpha", json={"confirm": True})
+    assert res.status_code == 200
+    assert res.json()["scope"] == "alpha"
+    assert res.json()["affected"] == 1
+
+    conn = sqlite3.connect(str(db_file))
+    rows = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT stream_id, points, total_diamonds_gifted FROM user_points").fetchall()}
+    conn.close()
+    assert rows["alpha"] == (0, 0), "alpha is now reset"
+    assert rows["beta"] == (300, 15), "beta must still keep its balance"
+
+    # 3. Explicit all_streams reset
+    res = client.post("/api/points/season/reset", json={"confirm": True, "all_streams": True})
+    assert res.status_code == 200
+    assert res.json()["scope"] == "all"
+    assert res.json()["affected"] == 3
+
+    conn = sqlite3.connect(str(db_file))
+    rows = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT stream_id, points, total_diamonds_gifted FROM user_points").fetchall()}
+    conn.close()
+    assert rows["default"] == (0, 0)
+    assert rows["alpha"] == (0, 0)
+    assert rows["beta"] == (0, 0)
 
 
 # ---------------------------------------------------------------- TTS
