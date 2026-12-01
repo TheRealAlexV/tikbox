@@ -16,40 +16,84 @@ class EventBus:
         self.ws_clients: Set[Any] = set()
         self.callbacks: List[Callable[[TikTokEvent], Any]] = []
         
-        # Debounce tracking for gift combos: key = f"{stream_id}:{user_id}:{gift_id}"
-        self._pending_combos: Dict[str, Dict[str, Any]] = {}
+        # Debounce tracking for gift streaks: key = stream + viewer + gift, and
+        # the streak's group id when the daemon sends one.
+        self._pending_combos: Dict[str, TikTokEvent] = {}
         self._combo_timers: Dict[str, asyncio.TimerHandle] = {}
-        # repeat_count already credited for the streak under a combo key. A
-        # streak that pauses longer than the debounce flushes part of it, and
-        # repeat_count is the streak's running total, so any later frame for the
-        # same streak may only dispatch what that record has not already paid.
-        self._credited_repeats: Dict[str, int] = {}
+        # Credit accounting per streak key:
+        #   {"count": gifts already credited, "seen": last frame, "closed": bool}
+        # ``repeat_count`` is the streak's running total, so a streak that pauses
+        # longer than the debounce is flushed part way and every later frame for
+        # it may only dispatch what this record has not paid yet.
+        self._credited: Dict[str, Dict[str, Any]] = {}
         self._lock = asyncio.Lock()
+
+    # Duplicate detection only needs recent streaks, so the record map is
+    # bounded: closed streaks are forgotten after CREDITED_TTL_S and, whatever
+    # their age, the oldest entries are dropped above CREDITED_MAX. A
+    # long-lived daemon sees hundreds of thousands of gifts; an unbounded map
+    # here is a memory leak.
+    CREDITED_MAX = 512
+    CREDITED_TTL_S = 300.0
+
+    @staticmethod
+    def _repeat_count(event: TikTokEvent) -> int:
+        return int(event.data.get("repeat_count", 1) or 1)
+
+    @staticmethod
+    def _group_id(event: TikTokEvent) -> Optional[str]:
+        # v3 ``WebcastGiftMessage.groupId`` is unique per streak. The ingest
+        # lane forwards it as ``data.group_id``; until it does, this is None and
+        # the fallback below applies.
+        group = event.data.get("group_id")
+        return str(group) if group else None
 
     def _combo_key(self, event: TikTokEvent) -> str:
         # The stream belongs in the key: the same viewer sending the same gift
-        # into two rooms inside one window is two combos, and merging them
+        # into two rooms inside one window is two streaks, and merging them
         # credits the wrong stream and drops the other's buffer.
         user = event.user_id or event.username
-        return f"{event.stream_id or 'default'}:{user}:{event.data.get('gift_id', 0)}"
+        gift = event.data.get("gift_id", 0)
+        stream = event.stream_id or "default"
+        group = self._group_id(event)
+        if group is not None:
+            # Exact streak identity: two streaks of the same gift by the same
+            # viewer never share a record, so no count heuristic is needed.
+            return f"g:{stream}:{user}:{gift}:{group}"
+        # No group id (the simulator, older daemons): key on viewer + gift and
+        # tell consecutive streaks apart by their counts.
+        return f"s:{stream}:{user}:{gift}"
 
     @staticmethod
-    def _credited_remainder(event: TikTokEvent, credited: int) -> TikTokEvent:
-        """The part of ``event`` that is not already paid for.
-
-        ``repeat_count`` is the streak's own running total, so a frame that
-        continues a streak already credited up to ``credited`` gifts carries
-        only ``repeat_count - credited`` new gifts. A count at or below
-        ``credited`` cannot continue that streak -- its own later frames are
-        always higher -- so it is a new streak that reused the key, and it is
-        credited in full rather than dropped.
-        """
-        total = int(event.data.get("repeat_count", 1) or 1)
-        if not credited or total <= credited:
-            return event
+    def _with_repeat(event: TikTokEvent, repeat_count: int) -> TikTokEvent:
         adjusted = event.model_copy(deep=True)
-        adjusted.data["repeat_count"] = total - credited
+        adjusted.data["repeat_count"] = repeat_count
         return adjusted
+
+    def _pay_streak(
+        self, event: TikTokEvent, credited: int, authoritative: bool
+    ) -> tuple[Optional[TikTokEvent], int]:
+        """What ``event`` still owes for its streak, and the streak's new total.
+
+        Returns ``(event to dispatch or None, gifts credited so far)``.
+
+        With a ``group_id`` the key names one streak exactly, so a count that is
+        not above ``credited`` is a duplicate frame of a gift already paid and
+        owes nothing.
+
+        Without one the count is the only signal: above ``credited`` means the
+        same streak advanced and the difference is new credit; at or below it
+        cannot continue that streak (its own later frames are higher), so it is
+        a new streak that reused the key and is credited in full rather than
+        dropped. That trade is deliberate: an over-credit is visible in the
+        economy, a dropped gift is invisible to the streamer.
+        """
+        total = self._repeat_count(event)
+        if total > credited:
+            return self._with_repeat(event, total - credited), total
+        if authoritative:
+            return None, credited
+        return event, total
 
     def register_callback(self, cb: Callable[[TikTokEvent], Any]) -> None:
         self.callbacks.append(cb)
@@ -71,42 +115,80 @@ class EventBus:
         self.subscribers.discard(q)
 
     async def publish(self, event: TikTokEvent) -> None:
-        # Check if event is a streak gift combo that should be debounced
-        if event.event_type == "gift" and event.data.get("gift_type") == 2:
-            combo_key = self._combo_key(event)
-            if not event.data.get("repeat_end", True):
-                await self._buffer_gift_combo(event, combo_key)
-                return
-            # Final frame of a combo: drop whatever was buffered for this streak
-            # so the combo credits once (on this frame), not again when the
-            # debounce timer would have flushed it.
-            async with self._lock:
-                handle = self._combo_timers.pop(combo_key, None)
-                if handle:
-                    handle.cancel()
-                self._pending_combos.pop(combo_key, None)
-                credited = self._credited_repeats.pop(combo_key, 0)
-            event = self._credited_remainder(event, credited)
+        if event.event_type == "gift":
+            await self._publish_gift(event)
+            return
         await self._dispatch_event(event)
+
+    async def _publish_gift(self, event: TikTokEvent) -> None:
+        # Every gift frame carries repeat_count as its streak's running total,
+        # so the whole gift path is debounced -- never gated on gift_type. Live
+        # v3 gifts have no giftDetails and so arrive as gift_type 1, and a gate
+        # on 2 meant no live streak was ever buffered: each frame escaped with
+        # its raw running total and a 3-gift streak credited 6.
+        if not event.data.get("repeat_end", True):
+            await self._buffer_gift_combo(event)
+            return
+        # Terminal frame: it supersedes whatever was buffered for the streak, so
+        # the streak credits once (on this frame), not again on the timer.
+        combo_key = self._combo_key(event)
+        authoritative = self._group_id(event) is not None
+        now = time.time()
+        async with self._lock:
+            self._prune_credited(now)
+            handle = self._combo_timers.pop(combo_key, None)
+            if handle:
+                handle.cancel()
+            self._pending_combos.pop(combo_key, None)
+            entry = self._credited.get(combo_key)
+            payload, credited = self._pay_streak(
+                event, entry["count"] if entry else 0, authoritative
+            )
+            if authoritative:
+                # Keep the record, marked closed: a duplicated terminal frame
+                # must find count == credited and pay nothing, and only the age
+                # and cap pruning below may forget it.
+                self._credited[combo_key] = {
+                    "count": credited,
+                    "seen": now,
+                    "closed": True,
+                }
+            else:
+                # Without a group id a low count may be a new streak, so the
+                # record must not outlive the streak it belongs to.
+                self._credited.pop(combo_key, None)
+        if payload is not None:
+            await self._dispatch_event(payload)
 
     async def _buffer_gift_combo(self, event: TikTokEvent, combo_key: Optional[str] = None) -> None:
         async with self._lock:
             combo_key = combo_key or self._combo_key(event)
-            # repeat_count is the streak's running total, so a count at or below
-            # what the key already credited cannot continue that streak: a new
-            # combo reused the key. Drop the stale record so it cannot swallow
-            # (or shrink) this combo's credit.
-            credited = self._credited_repeats.get(combo_key, 0)
-            if credited and int(event.data.get("repeat_count", 1) or 1) <= credited:
-                self._credited_repeats.pop(combo_key, None)
+            now = time.time()
+            self._prune_credited(now)
+            total = self._repeat_count(event)
 
-            # Cancel existing timer if any
+            buffered = self._pending_combos.get(combo_key)
+            if buffered is not None and total <= self._repeat_count(buffered):
+                # A streak's count only goes up, so this frame belongs to a new
+                # streak that landed inside the same window. Flush the old one
+                # now: merging would overwrite its count downward and the
+                # second streak's gifts would never be counted.
+                await self._flush_locked(combo_key)
+                buffered = None
+
+            # Only a key without a group id needs the count heuristic: there a
+            # count at or below what the key already credited cannot continue
+            # that streak, so it is a new streak reusing the key and the stale
+            # record must not shrink it.
+            if self._group_id(event) is None:
+                entry = self._credited.get(combo_key)
+                if entry and total <= entry["count"]:
+                    self._credited.pop(combo_key, None)
+
             if combo_key in self._combo_timers:
                 self._combo_timers[combo_key].cancel()
 
-            # Merge combo info
-            if combo_key in self._pending_combos:
-                buffered = self._pending_combos[combo_key]
+            if buffered is not None:
                 buffered.data["combo_count"] = event.data.get("combo_count", buffered.data.get("combo_count", 1) + 1)
                 buffered.data["repeat_count"] = event.data.get("repeat_count", buffered.data.get("repeat_count", 1) + 1)
                 buffered.timestamp = time.time()
@@ -121,18 +203,45 @@ class EventBus:
             )
             self._combo_timers[combo_key] = handle
 
+    def _prune_credited(self, now: float) -> None:
+        """Keep the duplicate-detection records bounded. Caller holds the lock."""
+        stale = [
+            key
+            for key, entry in self._credited.items()
+            if entry["closed"] and now - entry["seen"] > self.CREDITED_TTL_S
+        ]
+        for key in stale:
+            self._credited.pop(key, None)
+        overflow = len(self._credited) - self.CREDITED_MAX
+        if overflow > 0:
+            # A stream that never closes its streaks still cannot grow this
+            # without limit; the oldest entries are the least useful for
+            # duplicate detection.
+            for key, _ in sorted(self._credited.items(), key=lambda kv: kv[1]["seen"])[:overflow]:
+                self._credited.pop(key, None)
+
     async def _flush_combo(self, combo_key: str) -> None:
         async with self._lock:
-            event = self._pending_combos.pop(combo_key, None)
-            self._combo_timers.pop(combo_key, None)
-            if event:
-                event.data["repeat_end"] = True
-                total = int(event.data.get("repeat_count", 1) or 1)
-                # A flush is a dispatch like any other: it pays only what this
-                # streak has not paid yet, and records the running total.
-                event = self._credited_remainder(event, self._credited_repeats.get(combo_key, 0))
-                self._credited_repeats[combo_key] = total
-                await self._dispatch_event(event)
+            await self._flush_locked(combo_key)
+
+    async def _flush_locked(self, combo_key: str) -> None:
+        """Dispatch a pending buffer. Caller holds the lock."""
+        event = self._pending_combos.pop(combo_key, None)
+        self._combo_timers.pop(combo_key, None)
+        if event is None:
+            return
+        event.data["repeat_end"] = True
+        authoritative = self._group_id(event) is not None
+        entry = self._credited.get(combo_key)
+        # A flush is a dispatch like any other: it pays only what this streak has
+        # not paid yet, and records the running total for the frames to come.
+        payload, credited = self._pay_streak(
+            event, entry["count"] if entry else 0, authoritative
+        )
+        if payload is None:
+            return  # a duplicated frame of a gift this streak already paid
+        self._credited[combo_key] = {"count": credited, "seen": time.time(), "closed": False}
+        await self._dispatch_event(payload)
 
     async def _dispatch_event(self, event: TikTokEvent) -> None:
         # Push to internal queue subscribers

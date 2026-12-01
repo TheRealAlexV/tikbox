@@ -37,7 +37,10 @@ def _gift(stream_id: str, repeat: int) -> TikTokEvent:
             "repeat_count": repeat,
             "combo_count": repeat,
             "repeat_end": False,
-            "gift_type": 2,
+            # What the connector actually sends for a live v3 gift: the proto
+            # has no giftDetails, so gift_type is 1 and the debounce must not
+            # depend on it.
+            "gift_type": 1,
         },
     )
 
