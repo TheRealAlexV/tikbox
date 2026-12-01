@@ -139,6 +139,57 @@ free built-in signer.
   rate-limited and may be throttled; the README routes "production, guaranteed-uptime"
   workloads to Euler's managed WebSocket API.
 
+## Living within the free daily budget (implemented)
+
+The free Community tier allows **1,500 sign requests/day**. That number, not the
+WebSocket, is the thing that kills a daemon left running overnight.
+
+Flat retry arithmetic, which is what the daemon used to do:
+
+```
+24h / 5s flat retry = 86,400 / 5 = 17,280 attempts per stream per day
+1,500 / 17,280        = 0.087 day ≈ 2 hours
+```
+
+So two hours of retrying a room that is not live spent the whole day's allowance, and the
+daemon then could not sign **anything**, including the room that later went live. The budget
+is per day and does not refill because the process restarted.
+
+What the daemon does now (`ingest/src/connector.js`):
+
+| State | How it is recognised | Delay before the next attempt |
+|---|---|---|
+| first failures, unknown cause | anything else | 15s, 30s, 60s, 120s |
+| not live / room unavailable | `not live`, `offline`, `user_not_found`, … | same ladder, then 10 min forever |
+| rate limited / 429 | status 429 or `rate limit` / `too many requests` | never faster than 15 min |
+| bad credentials / signature | status 401/403 or `unauthorized` / `invalid api key` / `signature` | 1 h |
+| budget exhausted | local counter, not the vendor | 10 min recheck, **no outbound request** |
+
+A successful connect resets the ladder to 15s. Worst case for an offline room is
+4 attempts + 144 ten-minute rechecks = **148 attempts/day**, about 10% of the free tier, which
+leaves the budget for a stream that actually starts.
+
+### The local attempt budget
+
+- One rolling **24h** window of outbound connect-attempt timestamps, counted **before** the
+  connect is attempted, so a refused attempt costs no vendor request.
+- Default cap **1,200/day** (`TIKBOX_ATTEMPT_CAP`), i.e. 300 short of the vendor's 1,500, so
+  retries and other Euler tooling keep headroom. Set it lower, never higher than your plan.
+- Persisted to `data/ingest-attempts-<handle>.json` (`TIKBOX_ATTEMPT_BUDGET_PATH` overrides).
+  Written atomically (temp file + rename); a restart reloads the spent count instead of
+  starting fresh. `data/` is git-ignored.
+- On write failure the counter continues in memory, and `status()` exposes `saveError`. A
+  corrupt file is treated as empty and `loadError` is reported — the file is small enough to
+  delete and let it start again.
+- Read it from code with `connector.getAttemptBudgetStatus()` → `{ used, remaining, cap }`;
+  the startup log line reports `attempt N/cap, M left today`.
+
+### Guard
+
+`ingest/test/gift_flag_guard.test.js` fails if `enableExtendedGiftInfo` is ever passed `true`,
+both at runtime (the options object actually handed to the library) and in the source text.
+That flag is the single thing that turns a free install into a paid one.
+
 ## Evidence / sources
 
 - Installed package source (authoritative for v2.5.0 behavior):
@@ -150,9 +201,11 @@ free built-in signer.
   - `/home/alex/TikBox/node_modules/tiktok-live-api-sdk/dist/index.js` (endpoints
     `/tiktok/sign_url` at 1858, `/webcast/rooms/{room_id}/connect` at 5297, rate-limit note
     466-467).
-- Daemon config (what actually breaks):
-  - `/home/alex/TikBox/ingest/src/connector.js` (`enableExtendedGiftInfo: true`,
-    `clientParams: { apiKey }`, `enableWebsocketUpgrade`, `requestPollingIntervalMs`).
+- Daemon config (the original break, now fixed):
+  - `/home/alex/TikBox/ingest/src/connector.js` (used to pass `enableExtendedGiftInfo: true`,
+    `clientParams: { apiKey }`, `enableWebsocketUpgrade`, `requestPollingIntervalMs`; now
+    `processInitialData: false` plus `signApiKey` only, guarded by
+    `ingest/test/gift_flag_guard.test.js`).
   - `/home/alex/TikBox/ingest/src/index.js` (`eulerApiKey: process.env.EULER_API_KEY`).
 - Releases: https://github.com/zerodytrash/TikTok-Live-Connector/releases
   (v2.5.0 notes; v2.3.0-beta1 "Decoupled Euler Stream fully").
