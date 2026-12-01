@@ -101,17 +101,20 @@ class SimulateGiftRequest(BaseModel):
     combo_count: int = 1
     is_streak: bool = False
     follow_role: int = 0
+    stream_id: str = "default"
 
 class SimulateChatRequest(BaseModel):
     username: str = "ChatSimUser"
     user_id: Optional[str] = "sim_chat_123"
     comment: str = "!help"
     follow_role: int = 0
+    stream_id: str = "default"
 
 class SimulateLikeRequest(BaseModel):
     username: str = "LikeSimUser"
     like_count: int = 15
     follow_role: int = 0
+    stream_id: str = "default"
 
 class SimulateFollowRequest(BaseModel):
     username: str = "FollowSimUser"

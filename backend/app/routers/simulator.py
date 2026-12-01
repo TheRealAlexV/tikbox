@@ -155,7 +155,8 @@ async def simulate_gift(req: SimulateGiftRequest):
         username=req.username,
         display_name=req.display_name or req.username,
         data=gift_data,
-        is_simulated=True
+        is_simulated=True,
+        stream_id=req.stream_id,
     )
 
     record_event_in_db(event)
@@ -192,7 +193,8 @@ async def simulate_chat(req: SimulateChatRequest):
         username=req.username,
         display_name=req.username,
         data=chat_data,
-        is_simulated=True
+        is_simulated=True,
+        stream_id=req.stream_id,
     )
 
     record_event_in_db(event)
@@ -215,7 +217,8 @@ async def simulate_like(req: SimulateLikeRequest):
         username=req.username,
         display_name=req.username,
         data=like_data,
-        is_simulated=True
+        is_simulated=True,
+        stream_id=req.stream_id,
     )
 
     record_event_in_db(event)

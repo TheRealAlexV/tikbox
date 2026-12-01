@@ -152,3 +152,42 @@ def test_simulated_events_carry_follow_role(client, endpoint, payload):
     mutual_resp = client.post(endpoint, json=mutual)
     assert mutual_resp.status_code == 200
     assert mutual_resp.json()["data"]["follow_role"] == 2
+
+
+@pytest.mark.parametrize("endpoint,payload,credits_points", [
+    ("/api/simulator/gift", {"username": "AlphaGifter", "user_id": "sim_alpha_gift", "gift_name": "Rose"}, True),
+    ("/api/simulator/chat", {"username": "AlphaChatter", "user_id": "sim_alpha_chat", "comment": "hi"}, True),
+    # Like only moves the stream's like goal; the engine never writes a
+    # user_points row for it, so only the event row is scoped.
+    ("/api/simulator/like", {"username": "AlphaLiker", "user_id": "sim_alpha_like"}, False),
+])
+def test_simulated_events_target_the_named_stream(client, endpoint, payload, credits_points):
+    """A test key pressed while one stream's overlay is open must land there.
+
+    Scoped events are the whole point: an overlay opened with ``?stream=alpha``
+    filters out anything still written to ``default``.
+    """
+    resp = client.post(endpoint, json=dict(payload, stream_id="alpha"))
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["stream_id"] == "alpha"
+
+    from backend.app.db import get_connection
+
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT stream_id FROM events WHERE id = ?", (body["id"],)
+        ).fetchone()
+        points = conn.execute(
+            "SELECT stream_id, points FROM user_points WHERE user_id = ?",
+            (body["user_id"],),
+        ).fetchall()
+    finally:
+        conn.close()
+
+    assert row["stream_id"] == "alpha"
+    assert "default" not in [p["stream_id"] for p in points]
+    if credits_points:
+        assert [p["stream_id"] for p in points] == ["alpha"]
+        assert points[0]["points"] > 0, "the event did not credit the alpha stream"
