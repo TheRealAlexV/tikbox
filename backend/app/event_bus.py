@@ -42,10 +42,20 @@ class EventBus:
 
     async def publish(self, event: TikTokEvent) -> None:
         # Check if event is a streak gift combo that should be debounced
-        if event.event_type == "gift" and event.data.get("gift_type") == 2 and not event.data.get("repeat_end", True):
-            await self._buffer_gift_combo(event)
-        else:
-            await self._dispatch_event(event)
+        if event.event_type == "gift" and event.data.get("gift_type") == 2:
+            if not event.data.get("repeat_end", True):
+                await self._buffer_gift_combo(event)
+                return
+            # Final frame of a combo: drop whatever was buffered for this streak
+            # so the combo credits once (on this frame), not again when the
+            # debounce timer would have flushed it.
+            combo_key = f"{event.user_id or event.username}:{event.data.get('gift_id', 0)}"
+            async with self._lock:
+                handle = self._combo_timers.pop(combo_key, None)
+                if handle:
+                    handle.cancel()
+                self._pending_combos.pop(combo_key, None)
+        await self._dispatch_event(event)
 
     async def _buffer_gift_combo(self, event: TikTokEvent) -> None:
         async with self._lock:

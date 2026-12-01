@@ -155,24 +155,10 @@ async def simulate_gift(req: SimulateGiftRequest):
     )
 
     record_event_in_db(event)
-    
-    # Update points for gifts
-    conn = get_connection()
-    try:
-        cursor = conn.cursor()
-        total_diamonds = diamond_count * req.combo_count
-        cursor.execute(
-            """
-            UPDATE user_points
-            SET points = points + ?, total_diamonds_gifted = total_diamonds_gifted + ?
-            WHERE user_id = ?
-            """,
-            (total_diamonds * 10, total_diamonds, req.user_id)
-        )
-        conn.commit()
-    finally:
-        conn.close()
 
+    # Points are credited by the event-bus handler in exactly one place
+    # (ActionsEngine.process_tiktok_event). The old UPDATE here was a second,
+    # divergent path that hid the fact the live ingest path credited nothing.
     await event_bus.publish(event)
     return event
 

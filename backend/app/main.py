@@ -19,6 +19,7 @@ from .event_bus import event_bus
 from .ingest_monitor import ingest_monitor
 from .livebox.song_ticker import SongTickerPoller
 from .models import TikTokEvent
+from .actions_engine import actions_engine
 from .routers import (
     health,
     events,
@@ -39,6 +40,26 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger("tikbox.main")
 
 song_ticker = SongTickerPoller()
+
+
+async def _dispatch_to_actions_engine(event: TikTokEvent) -> None:
+    """Hand every published event to the gamification/trigger engine.
+
+    The payload matches the shape ``ActionsEngine.process_tiktok_event`` is
+    called with in ``tests/test_gamification.py``: event fields at the top
+    level, with the event's ``data`` body spread over them. Registered once, on
+    the bus the ``/ingest`` socket publishes to.
+    """
+    payload = {
+        "user_id": event.user_id or event.username,
+        "username": event.username,
+        "display_name": event.display_name or event.username,
+        **event.data,
+    }
+    await actions_engine.process_tiktok_event(event.event_type, payload)
+
+
+event_bus.register_callback(_dispatch_to_actions_engine)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
