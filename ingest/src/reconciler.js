@@ -67,7 +67,7 @@ function readPerStreamKey(streamId) {
 /**
  * The whole start/stop decision, as a pure function.
  *
- * ``current`` maps id -> {streamer_handle, has_key}; ``desired`` has the same
+ * ``current`` maps id -> {streamer_handle, has_key, key_fingerprint}; ``desired`` has the same
  * shape. A row that only changed its display_name or sort_order produces no
  * plan, because neither affects a connection.
  */
@@ -85,7 +85,8 @@ function planReconcile(current, desired) {
       start.push(id);
       continue;
     }
-    const keyChanged = Boolean(have.has_key) !== Boolean(want.has_key);
+    const keyChanged = (have.key_fingerprint ?? (have.has_key ? 'has_key' : null)) !==
+                       (want.key_fingerprint ?? (want.has_key ? 'has_key' : null));
     if (have.streamer_handle !== want.streamer_handle || keyChanged) restart.push(id);
   }
 
@@ -110,12 +111,15 @@ class StreamReconciler {
     this.createConnector = options.createConnector || ((config) => new TikTokConnector(config));
     this.log = options.logger || log;
 
-    this.connectors = new Map(); // id -> {connector, streamerHandle, has_key}
+    this.connectors = new Map(); // id -> {connector, streamerHandle, has_key, key_fingerprint}
     this.configVersion = null;
     this._pollTimer = null;
     this._polling = false;
     this._stopped = false;
     this._fallbackStarted = false;
+    // Ids taken down since the last status frame: the backend would otherwise
+    // keep reporting them as connected forever.
+    this._justStopped = new Set();
   }
 
   start() {
@@ -174,6 +178,7 @@ class StreamReconciler {
       desired.set(row.id, {
         streamer_handle: this.resolveHandle(row),
         has_key: Boolean(row.has_key),
+        key_fingerprint: row.key_fingerprint ?? null,
       });
     }
 
@@ -186,7 +191,11 @@ class StreamReconciler {
 
     const current = new Map();
     for (const [id, entry] of this.connectors) {
-      current.set(id, { streamer_handle: entry.streamerHandle, has_key: entry.has_key });
+      current.set(id, {
+        streamer_handle: entry.streamerHandle,
+        has_key: entry.has_key,
+        key_fingerprint: entry.key_fingerprint ?? null,
+      });
     }
     const plan = planReconcile(current, desired);
 
@@ -244,6 +253,7 @@ class StreamReconciler {
       connector,
       streamerHandle: want.streamer_handle,
       has_key: want.has_key,
+      key_fingerprint: want.key_fingerprint ?? null,
     });
     // Never log the key, only which source supplied one.
     const keySource = perStreamKey ? 'per-stream' : this.globalEulerKey ? 'global' : 'none';
@@ -255,6 +265,7 @@ class StreamReconciler {
     if (!entry) return;
     this.connectors.delete(streamId);
     entry.connector.stop();
+    this._justStopped.add(streamId);
     this.log.info(`[Ingest] Stream ${streamId} stopped (${reason}).`);
   }
 
@@ -270,19 +281,38 @@ class StreamReconciler {
       `[Ingest] No stream config yet; starting the legacy single connector for @${handle} ` +
         'until the first successful poll.'
     );
-    this._startConnector(DEFAULT_STREAM_ID, { streamer_handle: handle, has_key: false });
+    this._startConnector(DEFAULT_STREAM_ID, {
+      streamer_handle: handle,
+      has_key: false,
+      key_fingerprint: null,
+    });
   }
 
   statusFrames() {
-    return [...this.connectors.entries()].map(([id, entry]) => ({
+    const live = [...this.connectors.entries()].map(([id, entry]) => ({
       ...entry.connector.getStatus(),
       id,
     }));
+    const liveIds = new Set(this.connectors.keys());
+    // A restart stops and immediately restarts the same id; that id is live
+    // again in this frame, so it must not also be reported as stopped.
+    const stopped = [...this._justStopped]
+      .filter((id) => !liveIds.has(id))
+      .map((id) => ({
+        id,
+        state: 'stopped',
+        stopped: true,
+        last_error: null,
+        attempts_used_today: null,
+      }));
+    return [...stopped, ...live];
   }
 
   reportStatus() {
-    if (!this.connectors.size) return;
-    this.sharedSocket.send({ type: 'stream_status', streams: this.statusFrames() });
+    const frames = this.statusFrames();
+    this._justStopped.clear();
+    if (!frames.length) return;
+    this.sharedSocket.send({ type: 'stream_status', streams: frames });
   }
 
   stop() {

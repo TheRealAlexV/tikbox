@@ -110,6 +110,42 @@ def test_create_refuses_bad_id_duplicates_and_empty_handle(client):
     assert _create(client, id="third", streamer_handle="second_handle").status_code == 409
 
 
+def test_handle_normalisation_rejects_case_and_at_variants(client):
+    """One TikTok room must not become two streams: alice, Alice, @alice collide."""
+    assert _create(client, id="alice", streamer_handle="alice").status_code == 201
+
+    upper = _create(client, id="alice_upper", streamer_handle="Alice")
+    assert upper.status_code == 409
+    assert "already used" in upper.json()["detail"]
+
+    at = _create(client, id="alice_at", streamer_handle="@alice")
+    assert at.status_code == 409
+    assert "already used" in at.json()["detail"]
+
+    # The stored handle is normalised on the way in.
+    listed = client.get("/api/streams", headers=AUTH).json()["streams"]
+    alice = [row for row in listed if row["id"] == "alice"][0]
+    assert alice["streamer_handle"] == "alice"
+
+
+def test_patch_handle_normalisation_rejects_case_variant(client):
+    assert _create(client, id="alice", streamer_handle="alice").status_code == 201
+    assert _create(client, id="bob", streamer_handle="bob").status_code == 201
+
+    response = client.patch(
+        "/api/streams/bob", json={"streamer_handle": "@ALICE"}, headers=AUTH
+    )
+    assert response.status_code == 409
+    assert "already used" in response.json()["detail"]
+
+    # Normalising to the stream's own existing value is not a conflict.
+    same = client.patch(
+        "/api/streams/bob", json={"streamer_handle": "@BOB"}, headers=AUTH
+    )
+    assert same.status_code == 200
+    assert same.json()["streamer_handle"] == "bob"
+
+
 def test_create_refuses_past_the_limit(client, monkeypatch):
     monkeypatch.setattr(config, "TIKBOX_MAX_STREAMS", 1, raising=False)
     response = _create(client)
@@ -178,7 +214,12 @@ def test_ingest_config_is_secret_free_and_versioned(client):
     assert first.status_code == 200
     payload = first.json()
     assert payload["streams"] == [
-        {"id": "default", "streamer_handle": "therealalexv", "has_key": False}
+        {
+            "id": "default",
+            "streamer_handle": "therealalexv",
+            "has_key": False,
+            "key_fingerprint": None,
+        }
     ]
     version = payload["config_version"]
     assert isinstance(version, int)
@@ -191,12 +232,22 @@ def test_ingest_config_is_secret_free_and_versioned(client):
     assert _create(client, euler_api_key=secret).status_code == 201
     added = client.get("/api/ingest/streams", headers=INGEST_AUTH)
     assert secret not in added.text
+    assert secret[-4:] not in added.text
     assert added.json()["config_version"] != version
-    assert added.json()["streams"][-1] == {
-        "id": "second",
-        "streamer_handle": "second_handle",
-        "has_key": True,
-    }
+    assert added.json()["streams"][-1]["id"] == "second"
+    assert added.json()["streams"][-1]["streamer_handle"] == "second_handle"
+    assert added.json()["streams"][-1]["has_key"] is True
+    assert isinstance(added.json()["streams"][-1]["key_fingerprint"], str)
+    assert len(added.json()["streams"][-1]["key_fingerprint"]) == 12
+
+    # Rotating the key on an existing stream changes config_version and key_fingerprint
+    rotated_secret = "euler-secret-abc1234"
+    client.patch("/api/streams/second", json={"euler_api_key": rotated_secret}, headers=AUTH)
+    rotated = client.get("/api/ingest/streams", headers=INGEST_AUTH)
+    assert rotated_secret not in rotated.text
+    assert rotated_secret[-4:] not in rotated.text
+    assert rotated.json()["config_version"] != added.json()["config_version"]
+    assert rotated.json()["streams"][-1]["key_fingerprint"] != added.json()["streams"][-1]["key_fingerprint"]
 
     # Disabling removes the row from the daemon's list and moves the version.
     client.patch("/api/streams/second", json={"enabled": False}, headers=AUTH)
@@ -237,3 +288,36 @@ def test_registry_forgets_a_deleted_stream():
     stream_status.apply_report([{"id": "gone", "state": "connected"}])
     stream_status.forget("gone")
     assert stream_status.snapshot_one("gone")["state"] == "unknown"
+
+
+def test_a_stopped_row_clears_the_state_and_the_stale_timestamp():
+    """A stream the daemon stopped must not keep reporting connected."""
+    stream_status.apply_report(
+        [{"id": "default", "state": "connected", "attempts_used_today": 2}]
+    )
+    stream_status.on_event("default")
+    assert stream_status.snapshot_one("default")["state"] == "connected"
+    assert stream_status.snapshot_one("default")["last_event_at"] is not None
+
+    stream_status.apply_report([{"id": "default", "state": "stopped", "stopped": True}])
+    row = stream_status.snapshot_one("default")
+    assert row["state"] == "unknown"
+    assert row["last_event_at"] is None
+    assert row["attempts_used_today"] is None
+
+
+def test_a_row_without_the_stopped_flag_still_merges():
+    """Backward compatibility: an older daemon sends no ``stopped`` key."""
+    stream_status.apply_report([{"id": "default", "state": "connected"}])
+    assert stream_status.snapshot_one("default")["state"] == "connected"
+    stream_status.apply_report([{"id": "default", "state": "backoff", "stopped": False}])
+    assert stream_status.snapshot_one("default")["state"] == "backoff"
+
+
+def test_status_route_does_not_shrink_when_a_stopped_row_arrives(client):
+    """The response shape is unchanged; only the values reset."""
+    stream_status.apply_report([{"id": "default", "state": "connected"}])
+    stream_status.apply_report([{"id": "default", "state": "stopped", "stopped": True}])
+    body = client.get("/api/ingest/status", headers=AUTH).json()
+    assert [row["id"] for row in body["streams"]] == ["default"]
+    assert body["streams"][0]["state"] == "unknown"

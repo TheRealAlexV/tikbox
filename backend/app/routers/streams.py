@@ -94,7 +94,7 @@ def _validate_slug(stream_id: str) -> None:
 
 
 def _clean_handle(value: str) -> str:
-    handle = (value or "").strip()
+    handle = (value or "").strip().lstrip("@").lower()
     if not handle:
         raise HTTPException(status_code=400, detail="streamer_handle must not be empty")
     if len(handle) > 100:
@@ -165,11 +165,11 @@ def _fetch(conn, stream_id: str):
 def _handle_taken(conn, handle: str, exclude_id: Optional[str] = None) -> bool:
     if exclude_id is None:
         row = conn.execute(
-            "SELECT 1 FROM streams WHERE streamer_handle = ?", (handle,)
+            "SELECT 1 FROM streams WHERE LOWER(streamer_handle) = LOWER(?)", (handle,)
         ).fetchone()
     else:
         row = conn.execute(
-            "SELECT 1 FROM streams WHERE streamer_handle = ? AND id <> ?",
+            "SELECT 1 FROM streams WHERE LOWER(streamer_handle) = LOWER(?) AND id <> ?",
             (handle, exclude_id),
         ).fetchone()
     return row is not None

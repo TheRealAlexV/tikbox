@@ -81,8 +81,9 @@ class FakeConnector {
   }
 }
 
-function row(id, handle, hasKey = false) {
-  return { id, streamer_handle: handle, has_key: hasKey };
+function row(id, handle, hasKey = false, keyFingerprint = null) {
+  const fp = keyFingerprint !== null ? keyFingerprint : (hasKey ? 'fp_' + id : null);
+  return { id, streamer_handle: handle, has_key: hasKey, key_fingerprint: fp };
 }
 
 function harness(initialRows) {
@@ -288,6 +289,71 @@ async function main() {
       else process.env.TIKBOX_STREAM_KEYS_DIR = previous;
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  await check('rotating an existing Euler key restarts only that connector', async () => {
+    const h = harness([
+      row('default', 'therealalexv', true, 'fp_old_default'),
+      row('second', 'other', true, 'fp_second'),
+    ]);
+    await h.reconciler.pollOnce();
+    const [first, second] = h.created;
+    // Rotate key on default stream
+    h.setRows([
+      row('default', 'therealalexv', true, 'fp_new_default'),
+      row('second', 'other', true, 'fp_second'),
+    ]);
+    await h.reconciler.pollOnce();
+    assert.strictEqual(first.stopped, true, 'default stream should restart');
+    assert.strictEqual(second.stopped, false, 'second stream should remain untouched');
+    assert.strictEqual(h.created.length, 3);
+    assert.strictEqual(h.created[2].config.streamId, 'default');
+    h.reconciler.stop();
+  });
+
+  await check('a stopped stream is reported once as stopped, then forgotten', async () => {
+    const h = harness([row('default', 'therealalexv'), row('second', 'other')]);
+    await h.reconciler.pollOnce();
+    h.socket.sent.length = 0;
+
+    h.setRows([row('default', 'therealalexv')]); // second disabled or removed
+    await h.reconciler.pollOnce();
+
+    const frames = h.socket.sent.filter((f) => f.type === 'stream_status');
+    assert.strictEqual(frames.length, 1);
+    const stoppedRow = frames[0].streams.find((s) => s.id === 'second');
+    assert.ok(stoppedRow, 'the frame must carry a row for the stopped id');
+    assert.strictEqual(stoppedRow.stopped, true);
+    assert.strictEqual(stoppedRow.state, 'stopped');
+    assert.ok(
+      frames[0].streams.find((s) => s.id === 'default' && !s.stopped),
+      'the running stream keeps its normal row'
+    );
+
+    // The next poll must not repeat the tombstone.
+    h.socket.sent.length = 0;
+    await h.reconciler.pollOnce();
+    const next = h.socket.sent.filter((f) => f.type === 'stream_status');
+    assert.strictEqual(next.length, 1);
+    assert.ok(!next[0].streams.some((s) => s.stopped));
+    h.reconciler.stop();
+  });
+
+  await check('a restarted stream is not also reported as stopped', async () => {
+    const h = harness([row('default', 'old_handle')]);
+    await h.reconciler.pollOnce();
+    h.socket.sent.length = 0;
+    h.setRows([row('default', 'new_handle')]);
+    await h.reconciler.pollOnce();
+    const frame = h.socket.sent.find((f) => f.type === 'stream_status');
+    assert.ok(frame);
+    assert.deepStrictEqual(
+      frame.streams.map((s) => s.id),
+      ['default'],
+      'one row per stream: no tombstone for an id that is live again'
+    );
+    assert.ok(!frame.streams[0].stopped);
+    h.reconciler.stop();
   });
 
   await check('with empty keys everywhere the connector still builds', async () => {

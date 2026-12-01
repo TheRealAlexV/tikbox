@@ -32,6 +32,7 @@ async def ingest_status():
 #
 # Imports are deliberately here rather than at the top of the file for the same
 # reason: adding a line above the pinned decorator moves it and breaks the pin.
+import hashlib
 import json
 import time
 import zlib
@@ -67,6 +68,14 @@ class StreamStatusRegistry:
             used = row.get("attempts_used_today")
             entry["attempts_used_today"] = int(used) if isinstance(used, (int, float)) else None
             entry["reported_at"] = time.time()
+            # A row the daemon marked ``stopped=True`` is one it has just taken
+            # down: disabled, deleted, or backed out of. Keeping its old state
+            # and last_event_at would leave the operator looking at a
+            # "connected" stream that is not running, so drop it outright. The
+            # frame stays backward compatible: a daemon that never sends the
+            # flag (or sends ``stopped: false``) merges exactly as before.
+            if row.get("stopped"):
+                self._reports.pop(str(row["id"]), None)
 
     def snapshot_one(self, stream_id: str) -> dict:
         row = self._reports.get(stream_id, {})
@@ -94,6 +103,12 @@ class StreamStatusRegistry:
 stream_status = StreamStatusRegistry()
 
 
+def _key_fingerprint(key: str | None) -> str | None:
+    if not key:
+        return None
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+
+
 def _config_version(rows) -> int:
     """A stable integer that changes when the daemon's config changes.
 
@@ -102,7 +117,7 @@ def _config_version(rows) -> int:
     (including its order) must produce the same number on every poll.
     """
     canonical = [
-        [r["id"], r["streamer_handle"], 1 if r["euler_api_key"] else 0]
+        [r["id"], r["streamer_handle"], _key_fingerprint(r["euler_api_key"])]
         for r in rows
     ]
     return zlib.crc32(json.dumps(canonical, separators=(",", ":")).encode("utf-8"))
@@ -132,6 +147,7 @@ async def ingest_stream_config(authorization: str = Header("")):
                 "id": r["id"],
                 "streamer_handle": r["streamer_handle"],
                 "has_key": bool(r["euler_api_key"]),
+                "key_fingerprint": _key_fingerprint(r["euler_api_key"]),
             }
             for r in rows
         ],
