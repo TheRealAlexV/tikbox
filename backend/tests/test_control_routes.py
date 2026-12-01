@@ -407,12 +407,13 @@ def test_simulator_clear_all_removes_events(client, frames, monkeypatch, tmp_pat
     conn.execute(
         "CREATE TABLE events (id TEXT PRIMARY KEY, event_type TEXT NOT NULL, timestamp REAL NOT NULL,"
         " user_id TEXT, username TEXT, display_name TEXT, raw_payload TEXT, processed INTEGER DEFAULT 0,"
-        " is_simulated INTEGER DEFAULT 0)"
+        " is_simulated INTEGER DEFAULT 0, stream_id TEXT NOT NULL DEFAULT 'default')"
     )
     conn.execute(
-        "CREATE TABLE user_points (user_id TEXT PRIMARY KEY, username TEXT NOT NULL,"
+        "CREATE TABLE user_points (stream_id TEXT NOT NULL DEFAULT 'default',"
+        " user_id TEXT NOT NULL, username TEXT NOT NULL,"
         " display_name TEXT, points INTEGER DEFAULT 0, total_diamonds_gifted INTEGER DEFAULT 0,"
-        " last_seen REAL NOT NULL)"
+        " last_seen REAL NOT NULL, PRIMARY KEY (stream_id, user_id))"
     )
     sim = json.dumps({"is_simulated": True})
     # Compact JSON: the old LIKE '%"is_simulated": true%' filter never matched it.
@@ -431,7 +432,10 @@ def test_simulator_clear_all_removes_events(client, frames, monkeypatch, tmp_pat
         "INSERT INTO events (id,event_type,timestamp,user_id,username,display_name,raw_payload,processed,is_simulated)"
         " VALUES ('e3','chat',0,'real_c','C','C',?,0,0)", (real,)
     )
-    conn.execute("INSERT INTO user_points VALUES ('sim_a','A','A',500,0,0)")
+    conn.execute(
+        "INSERT INTO user_points (stream_id, user_id, username, display_name, points,"
+        " total_diamonds_gifted, last_seen) VALUES ('default','sim_a','A','A',500,0,0)"
+    )
     conn.commit()
     conn.close()
 
@@ -443,6 +447,9 @@ def test_simulator_clear_all_removes_events(client, frames, monkeypatch, tmp_pat
     assert res.status_code == 200
     body = res.json()
     assert body["events_deleted"] == 2
+    # An unqualified clear is scoped to 'default', not to every stream.
+    assert body["scope"] == "stream"
+    assert body["stream"] == "default"
     assert body["simulated_viewers"] == 2
     assert "clear_overlays" in _types(frames)
 

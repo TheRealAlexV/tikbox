@@ -1,0 +1,245 @@
+"""Regression: clearing simulated data must not cross a stream boundary.
+
+``POST /api/simulator/events/clear`` used to delete every simulated event
+globally and then delete ``user_points`` rows with ``WHERE user_id = ?`` -- no
+stream. After ``user_points`` became keyed ``(stream_id, user_id)`` that is a
+cross-stream delete: a user id can be a simulated demo viewer on one stream and
+a paying real viewer on another, so clearing the demo on ``alpha`` could erase
+their ``beta`` balance.
+
+The route is now scoped. The narrow scope is the default because deleting points
+is destructive and a user id is only unique inside a stream:
+
+  * no argument       -> the 'default' stream,
+  * ``?stream=alpha`` -> that stream only,
+  * ``?all=true``     -> every stream, still one (stream, user) pair at a time.
+
+The event delete and the "does this viewer still have activity" check always
+share one scope, so a row cannot be orphaned by a mismatch between them. The
+response names the scope and the per-stream numbers.
+
+Every test pins the unscoped default explicitly rather than relying on it.
+
+Each test owns a throwaway database, so ``?all=true`` never sweeps rows another
+suite is still using and the counts are exact instead of deltas.
+"""
+
+import json
+import sqlite3
+from contextlib import closing
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.app.db import init_db
+from backend.app.main import app
+import backend.app.routers.simulator as simulator_router
+
+
+USER = "clear_scope_user"
+OTHER = "clear_scope_other"
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    """A private database for one test, wired into the clear route."""
+    path = str(tmp_path / "clear.db")
+    init_db(path)
+
+    def _connect():
+        conn = sqlite3.connect(path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    monkeypatch.setattr(simulator_router, "get_connection", _connect)
+    return path
+
+
+@pytest.fixture
+def client(db, monkeypatch):
+    """The clear route with its broadcast captured, never sent."""
+
+    class _Bus:
+        def __init__(self):
+            self.sent = []
+
+        async def broadcast(self, frame):
+            self.sent.append(frame)
+
+        async def publish(self, frame):  # unused here, kept for shape
+            self.sent.append(frame)
+
+    monkeypatch.setattr(simulator_router, "event_bus", _Bus())
+    with TestClient(app) as c:
+        yield c
+
+
+def _event(db, event_id, user_id, stream_id, simulated):
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "INSERT INTO events "
+            "(id, event_type, timestamp, user_id, username, display_name, "
+            " raw_payload, processed, is_simulated, stream_id) "
+            "VALUES (?, 'chat', 1.0, ?, ?, ?, ?, 1, ?, ?)",
+            (
+                event_id,
+                user_id,
+                user_id,
+                user_id,
+                json.dumps({"is_simulated": simulated}),
+                1 if simulated else 0,
+                stream_id,
+            ),
+        )
+        conn.commit()
+
+
+def _points(db, user_id, stream_id, points=500):
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "INSERT INTO user_points "
+            "(stream_id, user_id, username, display_name, points, "
+            " total_diamonds_gifted, last_seen) "
+            "VALUES (?, ?, ?, ?, ?, 0, 1.0)",
+            (stream_id, user_id, user_id, user_id, points),
+        )
+        conn.commit()
+
+
+def _has_points(db, user_id, stream_id):
+    with closing(sqlite3.connect(db)) as conn:
+        row = conn.execute(
+            "SELECT points FROM user_points WHERE stream_id = ? AND user_id = ?",
+            (stream_id, user_id),
+        ).fetchone()
+    return row is not None
+
+
+def _events(db, stream_id):
+    with closing(sqlite3.connect(db)) as conn:
+        return [
+            r[0]
+            for r in conn.execute(
+                "SELECT id FROM events WHERE stream_id = ? ORDER BY id", (stream_id,)
+            ).fetchall()
+        ]
+
+
+def test_clearing_one_stream_keeps_a_real_balance_on_another(db, client):
+    """The brief's case: a real balance on beta, only simulated events on alpha.
+
+    The beta balance has no event rows of its own (they aged out), which is
+    exactly what the old code saw as "this user has no activity" before deleting
+    ``user_points`` for that user id on every stream.
+    """
+    _event(db, "a1", USER, "alpha", True)  # their only events, and simulated
+    _points(db, USER, "alpha")             # debris from the demo
+    _points(db, USER, "beta", 900)         # a real balance, no event rows left
+
+    body = client.post("/api/simulator/events/clear", params={"stream": "alpha"}).json()
+
+    # Data first: this is the defect, not the response shape.
+    assert _has_points(db, USER, "beta"), "a real balance on beta was erased"
+    assert not _has_points(db, USER, "alpha"), "the simulated viewer's row is debris"
+    assert _events(db, "alpha") == []
+    assert body["scope"] == "stream"
+    assert body["stream"] == "alpha"
+    assert body["events_deleted"] == 1
+
+
+def test_clearing_one_stream_leaves_the_other_streams_simulations_alone(db, client):
+    """Simulated on both streams: clearing one leaves the other's rows intact."""
+    _event(db, "a1", USER, "alpha", True)
+    _event(db, "b1", USER, "beta", True)
+    _points(db, USER, "alpha")
+    _points(db, USER, "beta")
+
+    body = client.post("/api/simulator/events/clear", params={"stream": "alpha"}).json()
+
+    assert _events(db, "alpha") == []
+    assert _events(db, "beta") == ["b1"]
+    assert _has_points(db, USER, "beta"), "beta's simulation was cleared with alpha's"
+    assert body["events_deleted"] == 1
+    assert body["user_points_deleted"] == 1
+    assert body["streams"] == [
+        {"stream": "alpha", "events_deleted": 1, "user_points_deleted": 1}
+    ]
+
+
+def test_a_simulated_only_viewer_leaves_no_points_row_behind(db, client):
+    """Debris must not accumulate: no activity left in scope, no row left."""
+    _event(db, "a1", OTHER, "alpha", True)
+    _points(db, OTHER, "alpha")
+
+    body = client.post("/api/simulator/events/clear", params={"stream": "alpha"}).json()
+
+    assert body["simulated_viewers"] == 1
+    assert body["user_points_deleted"] == 1
+    assert not _has_points(db, OTHER, "alpha")
+    assert _events(db, "alpha") == []
+
+
+def test_a_viewer_with_real_activity_in_scope_keeps_their_row(db, client):
+    """The check and the delete agree: a real event in scope saves the row."""
+    _event(db, "a1", USER, "alpha", True)
+    _event(db, "a2", USER, "alpha", False)
+    _points(db, USER, "alpha")
+
+    body = client.post("/api/simulator/events/clear", params={"stream": "alpha"}).json()
+
+    assert _events(db, "alpha") == ["a2"]
+    assert _has_points(db, USER, "alpha"), "a real viewer still active here was wiped"
+    assert body["events_deleted"] == 1
+    assert body["user_points_deleted"] == 0
+
+
+def test_unscoped_call_clears_only_the_default_stream(db, client):
+    """Pinned: no argument means 'default', never every stream."""
+    _event(db, "d1", USER, "default", True)
+    _points(db, USER, "default")
+    _event(db, "a1", USER, "alpha", True)
+    _points(db, USER, "alpha")
+
+    body = client.post("/api/simulator/events/clear").json()
+
+    # alpha is untouched: the unscoped call must not be an implicit global clear.
+    assert _events(db, "alpha") == ["a1"], "the unscoped call swept another stream"
+    assert _has_points(db, USER, "alpha")
+    assert body["scope"] == "stream"
+    assert body["stream"] == "default"
+    assert body["events_deleted"] == 1
+    assert body["streams"] == [
+        {"stream": "default", "events_deleted": 1, "user_points_deleted": 1}
+    ]
+    assert _events(db, "default") == []
+
+
+def test_an_explicit_global_clear_sweeps_every_stream_but_stays_per_user_pair(db, client):
+    """?all=true is the old reach, opt-in, and still never crosses a boundary."""
+    _event(db, "d1", USER, "default", True)
+    _points(db, USER, "default")
+    _event(db, "a1", USER, "alpha", True)
+    _event(db, "b1", USER, "beta", False)  # real activity on beta
+    _points(db, USER, "beta", 900)
+
+    body = client.post("/api/simulator/events/clear", params={"all": "true"}).json()
+
+    assert body["scope"] == "all"
+    assert body["stream"] is None
+    assert body["events_deleted"] == 2
+    by_stream = {row["stream"]: row for row in body["streams"]}
+    assert by_stream["default"]["events_deleted"] == 1
+    assert by_stream["alpha"]["events_deleted"] == 1
+    # The beta pair still has a real event, so its balance survives even here.
+    assert _has_points(db, USER, "beta")
+    assert _events(db, "beta") == ["b1"]
+    assert _events(db, "alpha") == []
+    assert _events(db, "default") == []
+
+
+def test_stream_and_all_together_are_refused(db, client):
+    response = client.post(
+        "/api/simulator/events/clear", params={"stream": "alpha", "all": "true"}
+    )
+    assert response.status_code == 400
+    assert "not both" in response.json()["detail"]

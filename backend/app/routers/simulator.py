@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 import asyncio
 import time
 import uuid
@@ -231,45 +231,127 @@ async def simulate_like(req: SimulateLikeRequest):
     await event_bus.publish(event)
     return event
 
+def _resolve_clear_scope(stream: str | None, all_streams: bool) -> tuple:
+    """Which streams a clear touches. The narrow scope is the default.
+
+    Deleting points is destructive and the user id is only unique inside a
+    stream, so an unqualified call must never reach across a stream boundary:
+    it clears the same stream every other simulator route defaults to. A
+    genuinely global sweep is possible, but only when the operator says so.
+    """
+    if all_streams and stream:
+        raise HTTPException(
+            status_code=400, detail="pass either 'stream' or 'all=true', not both"
+        )
+    if all_streams:
+        return "all", None
+    return "stream", stream or "default"
+
+
 @router.post("/events/clear")
-async def clear_simulated_events():
+async def clear_simulated_events(stream: str | None = None, all_streams: bool = Query(False, alias="all")):
     """Remove only data the simulator created, leaving real ingest data intact.
 
     Simulator events set ``is_simulated=1`` on the events row at insert time. The
     old filter string-matched ``raw_payload``, which deleted a real comment that
     happened to contain the marker and missed compact JSON; the column is exact.
-    A viewer's points row is deleted only when no real event references them, so
-    a real viewer who was also simulated is never wiped.
+
+    Scope. ``user_points`` is keyed ``(stream_id, user_id)``, so "this viewer has
+    no real activity left" is only meaningful per stream: the same user id can be
+    a simulated demo viewer on one stream and a real viewer on another. The event
+    delete and that check therefore always share one scope:
+
+    * no argument        -> the 'default' stream (``scope: "stream"``),
+    * ``?stream=alpha``  -> that stream only,
+    * ``?all=true``      -> every stream, one (stream, user) pair at a time, so a
+      real balance elsewhere is still never touched.
+
+    A viewer's points row is deleted only when no event of theirs remains *on
+    that stream*; the response reports the scope and what was deleted per stream.
     """
-    events_deleted = 0
-    points_deleted = 0
-    simulated_viewers = 0
+    scope, target = _resolve_clear_scope(stream, all_streams)
+
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute(
-            "SELECT DISTINCT user_id FROM events WHERE user_id IS NOT NULL AND is_simulated = 1"
-        )
-        sim_user_ids = [row["user_id"] for row in cursor.fetchall()]
-        simulated_viewers = len(sim_user_ids)
-        cursor.execute("DELETE FROM events WHERE is_simulated = 1")
+        if target is None:
+            cursor.execute(
+                "SELECT stream_id, user_id FROM events "
+                "WHERE user_id IS NOT NULL AND is_simulated = 1"
+            )
+        else:
+            cursor.execute(
+                "SELECT stream_id, user_id FROM events "
+                "WHERE user_id IS NOT NULL AND is_simulated = 1 AND stream_id = ?",
+                (target,),
+            )
+        # Every (stream, user) pair whose points row can become debris. Keyed
+        # per stream: deleting the pair's row on one stream says nothing about
+        # the same user id on another.
+        candidates = {(row["stream_id"] or "default", row["user_id"]) for row in cursor.fetchall()}
+        simulated_viewers = len({user_id for _sid, user_id in candidates})
+
+        if target is None:
+            cursor.execute(
+                "SELECT stream_id, COUNT(*) AS n FROM events "
+                "WHERE is_simulated = 1 GROUP BY stream_id"
+            )
+        else:
+            cursor.execute(
+                "SELECT stream_id, COUNT(*) AS n FROM events "
+                "WHERE is_simulated = 1 AND stream_id = ? GROUP BY stream_id",
+                (target,),
+            )
+        events_by_stream = {row["stream_id"] or "default": row["n"] for row in cursor.fetchall()}
+
+        if target is None:
+            cursor.execute("DELETE FROM events WHERE is_simulated = 1")
+        else:
+            cursor.execute(
+                "DELETE FROM events WHERE is_simulated = 1 AND stream_id = ?", (target,)
+            )
         events_deleted = cursor.rowcount
-        for uid in sim_user_ids:
-            cursor.execute("SELECT COUNT(*) AS n FROM events WHERE user_id = ?", (uid,))
+
+        points_by_stream: Dict[str, int] = {}
+        for sid, user_id in sorted(candidates):
+            cursor.execute(
+                "SELECT COUNT(*) AS n FROM events WHERE user_id = ? AND stream_id = ?",
+                (user_id, sid),
+            )
             if cursor.fetchone()["n"] == 0:
-                cursor.execute("DELETE FROM user_points WHERE user_id = ?", (uid,))
-                points_deleted += cursor.rowcount
+                cursor.execute(
+                    "DELETE FROM user_points WHERE user_id = ? AND stream_id = ?",
+                    (user_id, sid),
+                )
+                if cursor.rowcount:
+                    points_by_stream[sid] = points_by_stream.get(sid, 0) + cursor.rowcount
         conn.commit()
     finally:
         conn.close()
 
+    points_deleted = sum(points_by_stream.values())
+    touched = sorted(set(events_by_stream) | set(points_by_stream) | ({target} if target else set()))
+
     # clear_overlays is a frame the widgets already handle; no invented type.
+    # Display state is global even when the data clear is scoped: every widget
+    # must drop whatever it was showing.
     await event_bus.broadcast({"type": "clear_overlays", "event_type": "clear_overlays"})
     return {
         "status": "success",
+        # What was actually touched, so the operator never has to guess.
+        "scope": scope,
+        "stream": target,
         "events_deleted": events_deleted,
         "user_points_deleted": points_deleted,
         "simulated_viewers": simulated_viewers,
+        "streams": [
+            {
+                "stream": sid,
+                "events_deleted": events_by_stream.get(sid, 0),
+                "user_points_deleted": points_by_stream.get(sid, 0),
+            }
+            for sid in touched
+        ],
     }
 
 
