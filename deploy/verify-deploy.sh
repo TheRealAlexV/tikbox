@@ -1,29 +1,59 @@
 #!/usr/bin/env bash
-# verify-deploy.sh — end-to-end smoke check of a deployed TikBox: DNS and the
-# certificate first, then /healthz, the overlays routes, authenticated and
+# verify-deploy.sh — end-to-end smoke check of a deployed TikBox: the public
+# entry point first, then /healthz, the overlays routes, authenticated and
 # unauthenticated /api/alerts/test, WebSocket upgrades, and the listening ports.
-# Run ON the TikBox CT (CT 146) after any deploy or config change. Talks to the
-# local nginx over real TLS by resolving the canonical host below to 127.0.0.1,
-# and reads TIKBOX_ADMIN_TOKEN from .env without printing it. Read-only: it does
-# not restart anything. Every check asserts; any failure exits non-zero. TLS is
-# never downgraded.
+# Read-only: it restarts nothing and writes nothing. Every check asserts; any
+# failure exits non-zero. TLS is never downgraded.
+#
+# TWO NAMES, TWO CERTIFICATES — READ BEFORE CHANGING A HOST BELOW
+# --------------------------------------------------------------
+# TLS is terminated at the edge (web01, 10.200.4.12), not in the CT. The edge
+# holds the certificate for the name a browser uses; the CT holds one for its
+# own server_name only, with no SAN for the public name, because it is not the
+# terminator for it and cannot be. So:
+#
+#   * public checks talk to PUBLIC_HOST over the internet and validate the
+#     EDGE's certificate for PUBLIC_HOST;
+#   * origin checks talk to ORIGIN_ADDR:443 with SNI and Host = ORIGIN_HOST and
+#     validate the CT's own certificate for ORIGIN_HOST.
+#
+# Requiring PUBLIC_HOST on the CT's certificate was the old bug: right name,
+# wrong box. Nothing on the CT can satisfy a public-name TLS check, and it
+# should not have to.
+#
+#   TIKBOX_PUBLIC_HOST  name served to browsers today      (default tikbox.vaninollc.com)
+#   TIKBOX_LEGACY_HOST  old public name, 301s to PUBLIC_HOST (default tikbox.therealalexv.com)
+#   TIKBOX_ORIGIN_HOST  server_name + SAN on the CT        (default tikbox.therealalexv.com)
+#   TIKBOX_ORIGIN_ADDR  CT address for origin checks       (default 127.0.0.1 = run on the CT;
+#                       from a workstation: TIKBOX_ORIGIN_ADDR=10.100.0.46)
+#   TIKBOX_ENV_FILE     file holding TIKBOX_ADMIN_TOKEN    (default /home/alex/TikBox/.env)
+#
+# Checks 5, 7 and 8 read state that exists only on the CT itself: the .env file,
+# the loopback-bound backend port, and the checkout's ownership. They run when
+# ORIGIN_ADDR is loopback and are reported as not asserted otherwise. A check
+# that cannot see its subject must say so, never pass silently.
 set -uo pipefail
 
-# The one canonical name, defined once and used for SNI, --resolve, the
-# certificate check and the browser-facing URLs. It is the only spelling that
-# both resolves and matches the certificate (Let's Encrypt, SAN for this name,
-# valid to 2027-02-22). Change it here and nowhere else.
-HOST=tikbox.therealalexv.com
-
-RES=(--resolve "$HOST:443:127.0.0.1")
-BASE="https://$HOST"
-ENVF=/home/alex/TikBox/.env
+PUBLIC_HOST=${TIKBOX_PUBLIC_HOST:-tikbox.vaninollc.com}
+LEGACY_HOST=${TIKBOX_LEGACY_HOST:-tikbox.therealalexv.com}
+ORIGIN_HOST=${TIKBOX_ORIGIN_HOST:-tikbox.therealalexv.com}
+ORIGIN_ADDR=${TIKBOX_ORIGIN_ADDR:-127.0.0.1}
+ENVF=${TIKBOX_ENV_FILE:-/home/alex/TikBox/.env}
 CACERT=/etc/ssl/certs
 CURL_ERR=$(mktemp)
 trap 'rm -f "$CURL_ERR"' EXIT
 
+PUBLIC_URL="https://$PUBLIC_HOST"
+RES=(--resolve "$ORIGIN_HOST:443:$ORIGIN_ADDR")
+BASE="https://$ORIGIN_HOST"
+case "$ORIGIN_ADDR" in
+  127.0.0.1|localhost|::1) ON_ORIGIN=1 ;;
+  *) ON_ORIGIN=0 ;;
+esac
+
 FAILS=0
 fail() { echo "   FAIL: $*" >&2; FAILS=$((FAILS + 1)); }
+skip() { echo "   skip $*"; }
 
 # openssl's verdict for the certificate on a given address and SNI.
 tls_report() { # connect_addr sni
@@ -36,9 +66,10 @@ tls_report() { # connect_addr sni
 # must never be reported as a status code.
 tls_fail() { # curl_exit url
   cat "$CURL_ERR" >&2
-  echo "   openssl s_client 127.0.0.1:443 ->" >&2
-  tls_report 127.0.0.1 "$HOST"
-  echo "FAIL: request to $2 did not complete (curl exit $1); verification failures are never downgraded" >&2
+  echo "   openssl s_client $ORIGIN_ADDR:443 ->" >&2
+  tls_report "$ORIGIN_ADDR" "$ORIGIN_HOST"
+  echo "FAIL: request to $2 did not complete (curl exit $1);
+      a DNS, connection or certificate problem stops the run here" >&2
   exit 1
 }
 
@@ -60,47 +91,131 @@ expect() { # want label curl args...
   fi
 }
 
-echo "0. precondition: $HOST resolves and serves a certificate for that name"
-if [ -z "$(getent ahosts "$HOST" 2>/dev/null)" ]; then
-  echo "FAIL: $HOST does not resolve; a DNS regression stops the run here" >&2
-  exit 1
-fi
+# A route that redirects has two halves worth asserting: where the redirect
+# points (the contract) and that the target still answers 200 (the page). The
+# 301 is not a failure, it is nginx normalising the path.
+expect_redirect() { # want_location label url
+  local want_loc=$1 label=$2 url=$3 out got loc
+  out=$(curl -sS "${RES[@]}" -o /dev/null -w '%{http_code} %{redirect_url}' "$url" \
+        2>"$CURL_ERR") || tls_fail $? "$url"
+  got=${out%% *}; loc=${out#* }
+  case "$got" in
+    301|308)
+      if [ "$loc" = "$want_loc" ]; then
+        echo "   ok   $label ($got -> $loc)"
+      else
+        fail "$label: redirected to ${loc:-<none>}, want $want_loc"
+      fi ;;
+    *)
+      fail "$label: expected 301 to $want_loc, got ${got:-<none>}" ;;
+  esac
+}
 
+echo "0a. public entry point: $PUBLIC_HOST serves the app over a certificate valid for that name"
+# One request to an SSO-exempt route proves DNS, the edge's TLS, the edge's
+# proxy_pass to the CT, and the app in one shot. /healthz sits behind the
+# forward-auth gate, so it cannot prove app liveness without a browser session;
+# its gate is asserted separately in 0b.
 PUB_RC=0
-PUB=$(curl -sS --connect-timeout 5 --max-time 20 -o /dev/null \
-      -w '%{http_code} %{ssl_verify_result}' "$BASE/healthz" 2>"$CURL_ERR") || PUB_RC=$?
+PUB_OUT=$(curl -sS --connect-timeout 5 --max-time 20 \
+          -w $'\n%{http_code} %{ssl_verify_result}' \
+          "$PUBLIC_URL/overlays/" 2>"$CURL_ERR") || PUB_RC=$?
 if [ "$PUB_RC" -ne 0 ]; then
   cat "$CURL_ERR" >&2
-  echo "   openssl s_client $HOST:443 ->" >&2
-  tls_report "$HOST" "$HOST"
-  echo "FAIL: https://$HOST/healthz did not complete (curl exit $PUB_RC); a DNS or certificate problem stops the run here" >&2
-  exit 1
-fi
-read -r PUB_CODE PUB_VERIFY <<<"$PUB"
-if [ "$PUB_VERIFY" != 0 ]; then
-  echo "FAIL: certificate for $HOST did not verify (ssl_verify_result=$PUB_VERIFY, want 0)" >&2
-  tls_report "$HOST" "$HOST"
-  exit 1
-fi
-if [ "$PUB_CODE" != 200 ]; then
-  echo "FAIL: https://$HOST/healthz returned $PUB_CODE through the public terminator, want 200" >&2
-  exit 1
+  echo "   openssl s_client $PUBLIC_HOST:443 ->" >&2
+  tls_report "$PUBLIC_HOST" "$PUBLIC_HOST"
+  fail "$PUBLIC_URL/overlays/ did not complete (curl exit $PUB_RC); DNS or the edge certificate is broken"
+  PUB_CODE="" PUB_VERIFY=""
+else
+  PUB_BODY=${PUB_OUT%$'\n'*}
+  read -r PUB_CODE PUB_VERIFY <<<"${PUB_OUT##*$'\n'}"
+  if [ "$PUB_VERIFY" != 0 ]; then
+    fail "certificate for $PUBLIC_HOST at the edge did not verify (ssl_verify_result=$PUB_VERIFY, want 0)"
+    tls_report "$PUBLIC_HOST" "$PUBLIC_HOST"
+  fi
+  if [ "$PUB_CODE" = 200 ]; then
+    echo "   ok   $PUBLIC_HOST/overlays/ over the edge's certificate (200, verify 0)"
+    # A 200 from something in the middle is not a deploy: require the app's page.
+    case "$PUB_BODY" in
+      *"<title>TikBox"*) echo "   ok   the body is the app's, not an edge error page" ;;
+      *) fail "the 200 body is not a TikBox page: a middlebox 200 is not a deploy" ;;
+    esac
+  else
+    fail "$PUBLIC_URL/overlays/ returned ${PUB_CODE:-<none>} through the edge, want 200"
+  fi
 fi
 
-# Every other check sends --resolve to 127.0.0.1, so the origin's own
-# certificate is the one they verify against: prove it names this host and
-# chains to a trusted CA before trusting a single status code below.
-LOCAL_HOST=$(echo | openssl s_client -connect 127.0.0.1:443 -servername "$HOST" \
-    -verify_return_error -CApath "$CACERT" 2>/dev/null \
-  | openssl x509 -noout -checkhost "$HOST" 2>&1)
-case "$LOCAL_HOST" in
-  *"does match"*) ;;
-  *) echo "FAIL: certificate on 127.0.0.1:443 does not match $HOST ($LOCAL_HOST)" >&2
-     exit 1 ;;
+echo "0b. the public gate and the rename: $LEGACY_HOST moves to $PUBLIC_HOST, and /healthz is behind SSO"
+# A 301 is the correct answer to a permanent move, not an outage: follow the
+# chain and assert where it lands instead of failing on the redirect.
+LEG_RC=0
+LEG=$(curl -sS -L --max-redirs 5 --connect-timeout 5 --max-time 20 -o /dev/null \
+      -w '%{http_code} %{num_redirects} %{url_effective}' \
+      "https://$LEGACY_HOST/overlays/" 2>"$CURL_ERR") || LEG_RC=$?
+if [ "$LEG_RC" -ne 0 ]; then
+  cat "$CURL_ERR" >&2
+  fail "$LEGACY_HOST/overlays/ did not complete (curl exit $LEG_RC)"
+else
+  read -r LEG_CODE LEG_HOPS LEG_URL <<<"$LEG"
+  case "$LEG_URL" in
+    "$PUBLIC_URL/"*)
+      if [ "$LEG_CODE" = 200 ]; then
+        echo "   ok   $LEGACY_HOST -> $PUBLIC_HOST in $LEG_HOPS hop(s), 200"
+      else
+        fail "$LEGACY_HOST moved to $LEG_URL but answered $LEG_CODE, want 200"
+      fi ;;
+    *)
+      fail "$LEGACY_HOST/overlays/ ended at $LEG_URL ($LEG_CODE), want it served by $PUBLIC_HOST" ;;
+  esac
+fi
+
+# Unauthenticated /healthz must be refused by the gate in front, not answered by
+# the app: a 200 here would mean the edge vhost lost its forward-auth. This is
+# what a public liveness check can honestly assert while SSO is in place.
+GATE_RC=0
+GATE=$(curl -sS --connect-timeout 5 --max-time 20 -o /dev/null \
+       -w '%{http_code} %{redirect_url}' "$PUBLIC_URL/healthz" 2>"$CURL_ERR") || GATE_RC=$?
+if [ "$GATE_RC" -ne 0 ]; then
+  cat "$CURL_ERR" >&2
+  fail "$PUBLIC_URL/healthz did not complete (curl exit $GATE_RC)"
+else
+  read -r GATE_CODE GATE_LOC <<<"$GATE"
+  case "$GATE_CODE:$GATE_LOC" in
+    302:*"/oauth2/start?rd="*)
+      echo "   ok   /healthz is gated ($GATE_CODE -> ${GATE_LOC%%\?*})" ;;
+    *)
+      fail "/healthz answered $GATE_CODE (${GATE_LOC:-no redirect}), want 302 to the oauth2 gate" ;;
+  esac
+fi
+
+# Origin checks send --resolve to ORIGIN_ADDR, so the CT's own certificate is
+# the one they verify against: prove it chains to a trusted CA and names the
+# CT's server_name before trusting a single status code below.
+echo "0c. origin $ORIGIN_ADDR:443: certificate chains and names $ORIGIN_HOST (the CT's own name)"
+ORIG_VERIFY=$(echo | openssl s_client -connect "$ORIGIN_ADDR:443" -servername "$ORIGIN_HOST" \
+    -verify_return_error -CApath "$CACERT" 2>&1 \
+  | grep -E 'Verify return code' | sed 's/^ *//')
+case "$ORIG_VERIFY" in
+  "Verify return code: 0 (ok)")
+    echo "   ok   chain verifies ($ORIG_VERIFY)" ;;
+  *)
+    fail "origin certificate did not verify: ${ORIG_VERIFY:-<no handshake>}" ;;
 esac
-LOCAL_END=$(echo | openssl s_client -connect 127.0.0.1:443 -servername "$HOST" \
-    -CApath "$CACERT" 2>/dev/null | openssl x509 -noout -enddate 2>/dev/null)
-echo "   ok   resolves, verifies, certificate matches ($LOCAL_END)"
+ORIG_SANS=$(echo | openssl s_client -connect "$ORIGIN_ADDR:443" -servername "$ORIGIN_HOST" \
+    2>/dev/null | openssl x509 -noout -ext subjectAltName 2>/dev/null \
+  | tail -n +2 | tr -d ' ')
+case "$ORIG_SANS" in
+  *"DNS:$ORIGIN_HOST"*)
+    echo "   ok   names $ORIGIN_HOST (SANs: $ORIG_SANS)" ;;
+  *)
+    fail "origin certificate has no SAN for $ORIGIN_HOST (SANs: ${ORIG_SANS:-<none>})" ;;
+esac
+# The CT is not the terminator for the public name, so it must not be required
+# to carry a SAN for it. That SAN lives on the edge's certificate, checked in 0a.
+case "$ORIG_SANS" in
+  *"DNS:$PUBLIC_HOST"*) echo "   note certificate also names $PUBLIC_HOST" ;;
+  *) echo "   note $PUBLIC_HOST is absent from this cert by design: the edge terminates it" ;;
+esac
 
 echo "1. healthz"
 HZ=$(curl -sS "${RES[@]}" -w $'\n%{http_code}' "$BASE/healthz" 2>"$CURL_ERR") \
@@ -114,7 +229,10 @@ fi
 
 echo "2. overlays index"
 expect 200 "overlays index" "$BASE/overlays/"
-expect 301 "overlays no-slash" "$BASE/overlays"
+# /overlays without the slash is nginx's 301 to /overlays/. Assert both halves:
+# the redirect is a contract (where it points) and the page behind it is 200.
+expect_redirect "$BASE/overlays/" "overlays no-slash" "$BASE/overlays"
+expect 200 "overlays index after redirect" -L "$BASE/overlays"
 
 echo "3. overlay page"
 expect 200 "overlay page" "$BASE/overlays/alerts"
@@ -124,9 +242,14 @@ expect 401 "unauthenticated alerts/test" -X POST \
   -H 'Content-Type: application/json' -d '{}' "$BASE/api/alerts/test"
 
 echo "5. POST /api/alerts/test authenticated (token read from .env, never printed)"
-TOKEN=$(grep -m1 '^TIKBOX_ADMIN_TOKEN=' "$ENVF" 2>/dev/null | cut -d= -f2-)
+TOKEN=${TIKBOX_ADMIN_TOKEN:-}
+[ -n "$TOKEN" ] || TOKEN=$(grep -m1 '^TIKBOX_ADMIN_TOKEN=' "$ENVF" 2>/dev/null | cut -d= -f2-)
 if [ -z "$TOKEN" ]; then
-  fail "TIKBOX_ADMIN_TOKEN is empty or missing in $ENVF"
+  if [ "$ON_ORIGIN" = 1 ]; then
+    fail "TIKBOX_ADMIN_TOKEN is empty or missing in $ENVF"
+  else
+    skip "authenticated alerts/test: no token in ${ENVF} here; set TIKBOX_ADMIN_TOKEN or run on the CT"
+  fi
 else
   expect 200 "authenticated alerts/test" -X POST \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -161,13 +284,17 @@ ws /events/ws 101
 ws /ingest 403
 
 echo "7. listeners"
-for port in 443 8980; do
-  if ss -tln 2>/dev/null | grep -q ":$port "; then
-    echo "   ok   listening on :$port"
-  else
-    fail "nothing listening on :$port"
-  fi
-done
+if [ "$ON_ORIGIN" = 1 ]; then
+  for port in 443 8980; do
+    if ss -tln 2>/dev/null | grep -q ":$port "; then
+      echo "   ok   listening on :$port"
+    else
+      fail "nothing listening on :$port"
+    fi
+  done
+else
+  skip "listeners :443/:8980: needs ss on the CT; the API binds 127.0.0.1, so 8980 is unreachable from here by design"
+fi
 
 echo "8. deploy tree ownership"
 # A root-owned path inside the checkout breaks the next deploy: `git reset --hard`
@@ -178,17 +305,21 @@ echo "8. deploy tree ownership"
 # node_modules/ and .venv/ are ignored by git, so their ownership cannot break a
 # reset; they are skipped to keep this check fast.
 TREE=${VERIFY_ROOT:-/home/alex/TikBox}
-OWNERS=$(find "$TREE" \
-  \( -path "$TREE/node_modules" -o -path "$TREE/.venv" \) -prune -o \
-  ! -user alex -print 2>/dev/null)
-if [ -n "$OWNERS" ]; then
-  echo "   FAIL: deploy tree is not owned by alex" >&2
-  printf '%s\n' "$OWNERS" | sed 's/^/     /' >&2
-  echo "   every tracked path must be alex:alex or the next git reset fails;" >&2
-  echo "   fix: chown -R alex:alex $TREE   (as root, then re-run this check)" >&2
-  FAILS=$((FAILS + 1))
+if [ "$ON_ORIGIN" = 1 ]; then
+  OWNERS=$(find "$TREE" \
+    \( -path "$TREE/node_modules" -o -path "$TREE/.venv" \) -prune -o \
+    ! -user alex -print 2>/dev/null)
+  if [ -n "$OWNERS" ]; then
+    echo "   FAIL: deploy tree is not owned by alex" >&2
+    printf '%s\n' "$OWNERS" | sed 's/^/     /' >&2
+    echo "   every tracked path must be alex:alex or the next git reset fails;" >&2
+    echo "   fix: chown -R alex:alex $TREE   (as root, then re-run this check)" >&2
+    FAILS=$((FAILS + 1))
+  else
+    echo "   ok: every path outside node_modules/ and .venv/ is owned by alex"
+  fi
 else
-  echo "   ok: every path outside node_modules/ and .venv/ is owned by alex"
+  skip "deploy tree ownership: needs the CT's checkout at $TREE, not this machine's"
 fi
 
 if [ "$FAILS" -ne 0 ]; then
