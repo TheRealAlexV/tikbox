@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/index.js",
     "build": "tsc",
-    "test": "node test/connector_smoke.test.js && node test/redaction.test.js"
+    "test": "node test/connector_smoke.test.js && node test/redaction.test.js && node test/backoff.test.js && node test/attempt_budget.test.js && node test/gift_flag_guard.test.js"
   },
   "dependencies": {
     "tiktok-live-connector": "^2.5.0",

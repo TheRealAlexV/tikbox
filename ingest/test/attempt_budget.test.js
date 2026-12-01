@@ -1,0 +1,115 @@
+// Daily connect-attempt budget tests.
+//
+// The budget is the hard stop that keeps a dead night from spending the whole
+// Euler Community allowance (1,500 sign requests/day) before the stream that
+// actually matters goes live. It is a rolling 24h count, persisted to disk so a
+// restart does not hand back a fresh budget.
+//
+// Deterministic: the clock is injected, no real time passes.
+//
+//   node ingest/test/attempt_budget.test.js
+
+'use strict';
+
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const {
+  AttemptBudget,
+  DEFAULT_CAP,
+  WINDOW_MS,
+} = require(path.join(__dirname, '..', 'src', 'attempt_budget.js'));
+const { defaultAttemptBudgetPath } = require(path.join(__dirname, '..', 'src', 'connector.js'));
+
+const results = [];
+function check(name, fn) {
+  try {
+    fn();
+    results.push({ name, ok: true });
+    console.log(`ok   ${name}`);
+  } catch (err) {
+    results.push({ name, ok: false, err });
+    console.log(`FAIL ${name}\n     ${err.message}`);
+  }
+}
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikbox-budget-'));
+const file = path.join(tmpDir, 'nested', 'budget.json');
+
+let clock = 1_760_000_000_000;
+const now = () => clock;
+
+check('the default cap is 1200, leaving headroom under the vendor 1500', () => {
+  assert.strictEqual(DEFAULT_CAP, 1200);
+  assert.ok(DEFAULT_CAP < 1500);
+  assert.strictEqual(new AttemptBudget({}).cap, 1200);
+});
+
+check('the persisted file lives under data/, never inside node_modules', () => {
+  const p = defaultAttemptBudgetPath('therealalexv');
+  assert.ok(!p.includes('node_modules'), p);
+  assert.ok(p.endsWith(path.join('data', 'ingest-attempts-therealalexv.json')), p);
+});
+
+check('attempt cap+1 is refused, with a clear reason and a retry estimate', () => {
+  const budget = new AttemptBudget({ filePath: file, cap: 3, now });
+  const allowed = [];
+  for (let i = 0; i < 3; i += 1) allowed.push(budget.tryConsume());
+  assert.deepStrictEqual(
+    allowed.map((r) => [r.allowed, r.used, r.remaining]),
+    [
+      [true, 1, 2],
+      [true, 2, 1],
+      [true, 3, 0],
+    ]
+  );
+
+  const refused = budget.tryConsume();
+  assert.strictEqual(refused.allowed, false);
+  assert.strictEqual(refused.used, 3);
+  assert.strictEqual(refused.remaining, 0);
+  assert.strictEqual(refused.reason, 'daily-attempt-budget-exhausted');
+  assert.strictEqual(refused.retryAfterMs, WINDOW_MS);
+});
+
+check('a restart reloads the spent budget instead of resetting it', () => {
+  const reopened = new AttemptBudget({ filePath: file, cap: 3, now });
+  assert.strictEqual(reopened.status().used, 3);
+  const again = reopened.tryConsume();
+  assert.strictEqual(again.allowed, false, 'restart handed back a fresh budget');
+  assert.strictEqual(again.reason, 'daily-attempt-budget-exhausted');
+});
+
+check('the window rolls: an attempt older than 24h frees a slot', () => {
+  clock += WINDOW_MS + 1;
+  const later = new AttemptBudget({ filePath: file, cap: 3, now });
+  assert.strictEqual(later.status().used, 0, 'stale attempts were not pruned');
+  assert.strictEqual(later.tryConsume().allowed, true);
+});
+
+check('the rolling window only counts the last 24h, not the total ever', () => {
+  clock = 2_000_000_000_000;
+  const b = new AttemptBudget({ cap: 2, now });
+  assert.strictEqual(b.tryConsume().allowed, true);
+  clock += WINDOW_MS / 2;
+  assert.strictEqual(b.tryConsume().allowed, true);
+  assert.strictEqual(b.tryConsume().allowed, false, 'cap of 2 was not enforced');
+  clock += WINDOW_MS / 2 + 1; // first attempt is now outside the window
+  const after = b.tryConsume();
+  assert.strictEqual(after.allowed, true);
+  assert.strictEqual(after.used, 2);
+});
+
+check('a cap of 0 or garbage falls back to the default, never to unlimited', () => {
+  assert.strictEqual(new AttemptBudget({ cap: 0 }).cap, DEFAULT_CAP);
+  assert.strictEqual(new AttemptBudget({ cap: -5 }).cap, DEFAULT_CAP);
+  assert.strictEqual(new AttemptBudget({ cap: 'lots' }).cap, DEFAULT_CAP);
+});
+
+fs.rmSync(tmpDir, { recursive: true, force: true });
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length} passed, ${failed.length} failed`);
+process.exit(failed.length === 0 ? 0 : 1);

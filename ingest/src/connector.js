@@ -1,5 +1,52 @@
+const path = require('node:path');
 const WebSocket = require('ws');
 const log = require('./redact');
+const { AttemptBudget } = require('./attempt_budget');
+
+// Retry ladder for the TikTok connection. A flat 5s retry is 17,280 attempts a
+// day per stream, which burns Euler's free 1,500/day Community budget in about
+// two hours and then stops *everything*, including a room that later goes live.
+// So: escalate, then settle into a cheap recheck.
+const BACKOFF_STEPS_MS = [15_000, 30_000, 60_000, 120_000];
+const NOT_LIVE_RECHECK_MS = 600_000; // 10 min: the room is simply offline
+const RATE_LIMITED_MIN_MS = 900_000; // 15 min: never poke a throttled API faster
+const AUTH_FAILURE_MS = 3_600_000; // 1 h: a bad key or signature will not fix itself
+
+// Classifies a connect failure into the three states the retry policy treats
+// differently. The library throws plain Errors with the provider's text, so the
+// match is on message/status text and anything unrecognised is 'unknown'.
+function classifyConnectError(err) {
+  const status = Number(err && (err.status || err.statusCode || err.code));
+  const text = String((err && err.message) || err || '');
+  if (status === 401 || status === 403 || /unauthori[sz]ed|forbidden|invalid api key|signature/i.test(text)) {
+    return 'auth';
+  }
+  if (status === 429 || /rate.?limit|too many requests|429/i.test(text)) {
+    return 'rate_limited';
+  }
+  if (/not live|offline|room (is )?(not|no longer)|user_not_found|does not exist/i.test(text)) {
+    return 'not_live';
+  }
+  return 'unknown';
+}
+
+// Delay before the next connect attempt, given how many have failed in a row.
+// Pure so the ladder can be tested without waiting real minutes.
+function computeBackoffDelayMs(consecutiveFailures, classification = 'unknown') {
+  if (classification === 'auth') return AUTH_FAILURE_MS;
+  const failures = Math.max(1, consecutiveFailures);
+  const step =
+    failures <= BACKOFF_STEPS_MS.length
+      ? BACKOFF_STEPS_MS[failures - 1]
+      : NOT_LIVE_RECHECK_MS;
+  return classification === 'rate_limited' ? Math.max(step, RATE_LIMITED_MIN_MS) : step;
+}
+
+function defaultAttemptBudgetPath(streamerHandle) {
+  const safe = String(streamerHandle || 'stream').replace(/[^a-zA-Z0-9._-]/g, '_');
+  // ingest/src -> ingest -> repo root; data/ is the runtime dir and is ignored.
+  return path.join(__dirname, '..', '..', 'data', `ingest-attempts-${safe}.json`);
+}
 
 // tiktok-live-connector >= 2.x is published as an ES module: its main entry
 // (`./dist/index.js`) exports protobuf message types only, so
@@ -17,7 +64,24 @@ class TikTokConnector {
     // The backend authenticates the handshake with this header. It is never
     // appended to backendWsUrl: a URL token lands in the access log.
     this.ingestToken = options.ingestToken || process.env.TIKBOX_INGEST_TOKEN || '';
+    // Fallback only: the TikTok side uses the backoff ladder below. A caller
+    // that pins reconnectIntervalMs explicitly (tests, a manual run) gets that
+    // fixed interval instead of the ladder.
     this.reconnectIntervalMs = options.reconnectIntervalMs || 5000;
+    this._reconnectOverrideMs = options.reconnectIntervalMs || null;
+    // Counts outbound TikTok connect attempts so a dead night cannot spend the
+    // whole signer budget. Default cap leaves headroom under the vendor's 1500.
+    this.attemptBudget =
+      options.attemptBudget ||
+      new AttemptBudget({
+        filePath:
+          options.attemptBudgetPath ||
+          process.env.TIKBOX_ATTEMPT_BUDGET_PATH ||
+          defaultAttemptBudgetPath(this.streamerHandle),
+        cap: process.env.TIKBOX_ATTEMPT_CAP || options.attemptCap,
+      });
+    this._consecutiveFailures = 0;
+    this._lastFailureClass = null;
     // Injectable so tests can drive connect failures and reconnects without a
     // live TikTok session.
     this.WebcastPushConnection = options.WebcastPushConnection || WebcastPushConnection;
@@ -68,7 +132,24 @@ class TikTokConnector {
   }
 
   initTikTokConnection() {
-    log.info(`[Ingest] Initializing TikTok Live connector for @${this.streamerHandle}...`);
+    // Budget gate first: an attempt we cannot afford is not made at all, so a
+    // dead night cannot spend tomorrow's signing capacity. A refused attempt
+    // costs no vendor request.
+    const budget = this.attemptBudget.tryConsume();
+    if (!budget.allowed) {
+      const minutes = Math.ceil(budget.retryAfterMs / 60000);
+      log.warn(
+        `[Ingest] Daily connect-attempt budget exhausted (${budget.used}/${budget.cap} in ` +
+          `the last 24h). Not connecting to @${this.streamerHandle}. Next attempt possible ` +
+          `in ~${minutes} min. Raise TIKBOX_ATTEMPT_CAP only if the Euler plan allows more.`
+      );
+      this._scheduleReconnect(NOT_LIVE_RECHECK_MS);
+      return;
+    }
+    log.info(
+      `[Ingest] Initializing TikTok Live connector for @${this.streamerHandle} ` +
+        `(connect attempt ${budget.used}/${budget.cap}, ${budget.remaining} left today)...`
+    );
 
     // v2.5.0 reads the Euler key from `signApiKey` (or the SIGN_API_KEY env
     // var). The v1.x `clientParams.apiKey` option is silently ignored by
@@ -200,18 +281,29 @@ class TikTokConnector {
     this.tiktokLive.connect()
       .then((state) => {
         this.isConnectedToTiktok = true;
+        this._consecutiveFailures = 0;
+        this._lastFailureClass = null;
         log.info(`[Ingest] Successfully connected to TikTok live stream for room: ${state.roomId}`);
       })
       .catch((err) => {
         this.isConnectedToTiktok = false;
-        log.warn(`[Ingest] Failed to connect to TikTok Live for @${this.streamerHandle}: ${err.message}. Retrying in ${this.reconnectIntervalMs / 1000}s...`);
-        this._scheduleReconnect();
+        this._consecutiveFailures += 1;
+        const classification = classifyConnectError(err);
+        this._lastFailureClass = classification;
+        const delayMs = computeBackoffDelayMs(this._consecutiveFailures, classification);
+        log.warn(
+          `[Ingest] Failed to connect to TikTok Live for @${this.streamerHandle} ` +
+            `(${classification}, failure ${this._consecutiveFailures}): ${err.message}. ` +
+            `Retrying in ${Math.round(delayMs / 1000)}s.`
+        );
+        this._scheduleReconnect(delayMs);
       });
 
     this.tiktokLive.on('disconnected', () => {
       this.isConnectedToTiktok = false;
+      this._consecutiveFailures += 1;
       log.warn('[Ingest] TikTok Live disconnected. Scheduling reconnect...');
-      this._scheduleReconnect();
+      this._scheduleReconnect(computeBackoffDelayMs(this._consecutiveFailures, 'not_live'));
     });
 
     this.tiktokLive.on('error', (err) => {
@@ -219,12 +311,27 @@ class TikTokConnector {
     });
   }
 
-  _scheduleReconnect() {
+  _scheduleReconnect(delayMs = this.reconnectIntervalMs) {
     if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
+    const waitMs = this._reconnectOverrideMs || delayMs;
     this._reconnectTimer = setTimeout(() => {
       this.initTikTokConnection();
-    }, this.reconnectIntervalMs);
+    }, waitMs);
+  }
+
+  // Count and remaining budget, for health output and tests.
+  getAttemptBudgetStatus() {
+    return this.attemptBudget.status();
   }
 }
 
-module.exports = { TikTokConnector };
+module.exports = {
+  TikTokConnector,
+  computeBackoffDelayMs,
+  classifyConnectError,
+  defaultAttemptBudgetPath,
+  BACKOFF_STEPS_MS,
+  NOT_LIVE_RECHECK_MS,
+  RATE_LIMITED_MIN_MS,
+  AUTH_FAILURE_MS,
+};
