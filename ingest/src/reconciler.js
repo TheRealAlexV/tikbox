@@ -16,6 +16,7 @@
 // Every connector shares one backend WebSocket and one AttemptBudget each, so a
 // single room in a connect loop spends only its own signing budget.
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -42,13 +43,13 @@ function configUrlFromWsUrl(wsUrl) {
   }
 }
 
-function attemptBudgetPathForStream(streamId, streamerHandle, dataDir = DATA_DIR) {
-  // 'default' keeps the exact file the single-stream daemon already used, so an
-  // upgrade does not silently hand a spent budget back to the one stream that
-  // existed before streams were a list.
-  if (streamId === DEFAULT_STREAM_ID) return defaultAttemptBudgetPath(streamerHandle);
-  const safe = String(streamId || 'stream').replace(/[^a-zA-Z0-9._-]/g, '_');
-  return path.join(dataDir, `ingest-attempts-${safe}.json`);
+function attemptBudgetPathForCredential(eulerApiKey, dataDir = DATA_DIR) {
+  const key = typeof eulerApiKey === 'string' ? eulerApiKey.trim() : '';
+  if (!key) {
+    return path.join(dataDir, 'ingest-attempts-keyless.json');
+  }
+  const digest = crypto.createHash('sha256').update(key).digest('hex').slice(0, 12);
+  return path.join(dataDir, `ingest-attempts-key-${digest}.json`);
 }
 
 function streamKeysDir() {
@@ -192,7 +193,11 @@ class StreamReconciler {
     for (const id of plan.stop) this._stopConnector(id, 'removed or disabled');
     for (const id of plan.restart) this._stopConnector(id, 'handle or key changed');
     for (const id of [...plan.start, ...plan.restart]) {
-      this._startConnector(id, desired.get(id));
+      try {
+        this._startConnector(id, desired.get(id));
+      } catch (err) {
+        this.log.error(`[Ingest] Failed to start connector for stream ${id}:`, (err && err.message) || err);
+      }
     }
 
     this.log.info(
@@ -230,16 +235,16 @@ class StreamReconciler {
       eulerApiKey,
       sharedSocket: this.sharedSocket,
       attemptBudget: new AttemptBudget({
-        filePath: attemptBudgetPathForStream(streamId, want.streamer_handle),
+        filePath: attemptBudgetPathForCredential(eulerApiKey),
         cap: process.env.TIKBOX_ATTEMPT_CAP,
       }),
     });
+    connector.start();
     this.connectors.set(streamId, {
       connector,
       streamerHandle: want.streamer_handle,
       has_key: want.has_key,
     });
-    connector.start();
     // Never log the key, only which source supplied one.
     const keySource = perStreamKey ? 'per-stream' : this.globalEulerKey ? 'global' : 'none';
     this.log.info(`[Ingest] Stream ${streamId} started for @${want.streamer_handle} (key: ${keySource})`);
@@ -292,7 +297,7 @@ class StreamReconciler {
 module.exports = {
   StreamReconciler,
   planReconcile,
-  attemptBudgetPathForStream,
+  attemptBudgetPathForCredential,
   configUrlFromWsUrl,
   readPerStreamKey,
   DEFAULT_POLL_MS,

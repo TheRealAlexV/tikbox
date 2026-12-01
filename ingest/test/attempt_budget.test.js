@@ -48,9 +48,13 @@ check('the default cap is 1200, leaving headroom under the vendor 1500', () => {
 });
 
 check('the persisted file lives under data/, never inside node_modules', () => {
-  const p = defaultAttemptBudgetPath('therealalexv');
-  assert.ok(!p.includes('node_modules'), p);
-  assert.ok(p.endsWith(path.join('data', 'ingest-attempts-therealalexv.json')), p);
+  const pKeyless = defaultAttemptBudgetPath('');
+  assert.ok(!pKeyless.includes('node_modules'), pKeyless);
+  assert.ok(pKeyless.endsWith(path.join('data', 'ingest-attempts-keyless.json')), pKeyless);
+
+  const pWithKey = defaultAttemptBudgetPath('my-secret-euler-key');
+  assert.ok(!pWithKey.includes('node_modules'), pWithKey);
+  assert.ok(pWithKey.endsWith(path.join('data', 'ingest-attempts-key-147866cb121d.json')), pWithKey);
 });
 
 check('attempt cap+1 is refused, with a clear reason and a retry estimate', () => {

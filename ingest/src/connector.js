@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const path = require('node:path');
 const WebSocket = require('ws');
 const log = require('./redact');
@@ -42,10 +43,14 @@ function computeBackoffDelayMs(consecutiveFailures, classification = 'unknown') 
   return classification === 'rate_limited' ? Math.max(step, RATE_LIMITED_MIN_MS) : step;
 }
 
-function defaultAttemptBudgetPath(streamerHandle) {
-  const safe = String(streamerHandle || 'stream').replace(/[^a-zA-Z0-9._-]/g, '_');
+function defaultAttemptBudgetPath(eulerApiKey) {
+  const key = typeof eulerApiKey === 'string' ? eulerApiKey.trim() : '';
+  if (!key) {
+    return path.join(__dirname, '..', '..', 'data', 'ingest-attempts-keyless.json');
+  }
+  const digest = crypto.createHash('sha256').update(key).digest('hex').slice(0, 12);
   // ingest/src -> ingest -> repo root; data/ is the runtime dir and is ignored.
-  return path.join(__dirname, '..', '..', 'data', `ingest-attempts-${safe}.json`);
+  return path.join(__dirname, '..', '..', 'data', `ingest-attempts-key-${digest}.json`);
 }
 
 // tiktok-live-connector >= 2.x is published as an ES module: its main entry
@@ -85,7 +90,7 @@ class TikTokConnector {
         filePath:
           options.attemptBudgetPath ||
           process.env.TIKBOX_ATTEMPT_BUDGET_PATH ||
-          defaultAttemptBudgetPath(this.streamerHandle),
+          defaultAttemptBudgetPath(this.eulerApiKey),
         cap: process.env.TIKBOX_ATTEMPT_CAP || options.attemptCap,
       });
     this._consecutiveFailures = 0;
@@ -134,6 +139,7 @@ class TikTokConnector {
   }
 
   sendToBackend(eventPayload) {
+    if (this._stopped) return;
     // Attribution is stamped here, once, rather than in each of the five event
     // builders: a payload that reaches the backend without a stream_id would be
     // silently attributed to 'default', which is only correct for one stream.
@@ -309,6 +315,7 @@ class TikTokConnector {
     // Connect
     this.tiktokLive.connect()
       .then((state) => {
+        if (this._stopped) return;
         this.isConnectedToTiktok = true;
         this._consecutiveFailures = 0;
         this._lastFailureClass = null;
@@ -317,6 +324,7 @@ class TikTokConnector {
         log.info(`[Ingest] Successfully connected to TikTok live stream for room: ${state.roomId}`);
       })
       .catch((err) => {
+        if (this._stopped) return;
         this.isConnectedToTiktok = false;
         this._lastError = err && err.message ? err.message : String(err);
         this._consecutiveFailures += 1;

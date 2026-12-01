@@ -22,9 +22,11 @@ const path = require('node:path');
 const {
   StreamReconciler,
   planReconcile,
-  attemptBudgetPathForStream,
+  attemptBudgetPathForCredential,
   configUrlFromWsUrl,
 } = require(path.join(__dirname, '..', 'src', 'reconciler.js'));
+const { TikTokConnector } = require(path.join(__dirname, '..', 'src', 'connector.js'));
+const { AttemptBudget } = require(path.join(__dirname, '..', 'src', 'attempt_budget.js'));
 
 const results = [];
 async function check(name, fn) {
@@ -161,16 +163,23 @@ async function main() {
     });
   });
 
-  await check('the default stream keeps the legacy budget file', () => {
-    const legacy = attemptBudgetPathForStream('default', 'therealalexv', '/tmp/whatever');
-    assert.ok(legacy.endsWith(path.join('data', 'ingest-attempts-therealalexv.json')), legacy);
+  await check('empty key gives keyless budget file path', () => {
+    const keyless = attemptBudgetPathForCredential('', '/tmp/whatever');
+    assert.strictEqual(keyless, path.join('/tmp/whatever', 'ingest-attempts-keyless.json'));
+    const nullKey = attemptBudgetPathForCredential(null, '/tmp/whatever');
+    assert.strictEqual(nullKey, path.join('/tmp/whatever', 'ingest-attempts-keyless.json'));
   });
 
-  await check('every other stream gets its own budget file', () => {
-    const first = attemptBudgetPathForStream('second', 'handle', '/tmp/data');
-    const second = attemptBudgetPathForStream('third', 'handle', '/tmp/data');
-    assert.strictEqual(first, path.join('/tmp/data', 'ingest-attempts-second.json'));
+  await check('distinct keys get distinct hashed budget files and same key gets same file', () => {
+    const first = attemptBudgetPathForCredential('key-alpha', '/tmp/data');
+    const second = attemptBudgetPathForCredential('key-beta', '/tmp/data');
+    const firstAgain = attemptBudgetPathForCredential('key-alpha', '/tmp/data');
     assert.notStrictEqual(first, second);
+    assert.strictEqual(first, firstAgain);
+    assert.ok(first.startsWith(path.join('/tmp/data', 'ingest-attempts-key-')));
+    assert.ok(first.endsWith('.json'));
+    // Ensure no plaintext key in the path
+    assert.ok(!first.includes('key-alpha'));
   });
 
   await check('the config URL is derived from the socket URL', () => {
@@ -336,6 +345,151 @@ async function main() {
     );
     assert.ok(!JSON.stringify(frame).includes('key'));
     h.reconciler.stop();
+  });
+
+  await check('three streams sharing one key share one budget file and exhausting it stops all three', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikbox-shared-budget-'));
+    const sharedKey = 'shared-euler-key-1234';
+    const budgetPath = attemptBudgetPathForCredential(sharedKey, tmpDir);
+    const budget = new AttemptBudget({ filePath: budgetPath, cap: 2 });
+    
+    // 3 streams with the same key
+    const socket = new FakeSocket();
+    const connectors = ['s1', 's2', 's3'].map((id) => {
+      return new TikTokConnector({
+        streamId: id,
+        streamerHandle: `handle_${id}`,
+        eulerApiKey: sharedKey,
+        sharedSocket: socket,
+        attemptBudget: new AttemptBudget({ filePath: budgetPath, cap: 2 }),
+      });
+    });
+
+    // Connector 1 consumes 1 attempt
+    assert.strictEqual(connectors[0].attemptBudget.tryConsume().allowed, true);
+    // Connector 2 consumes 2nd attempt -> cap of 2 reached
+    assert.strictEqual(connectors[1].attemptBudget.tryConsume().allowed, true);
+    // Connector 3 tryConsume should now fail
+    const c3Attempt = connectors[2].attemptBudget.tryConsume();
+    assert.strictEqual(c3Attempt.allowed, false);
+    assert.strictEqual(c3Attempt.reason, 'daily-attempt-budget-exhausted');
+    
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await check('two streams with different keys get independent budget files and budgets', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikbox-diff-budget-'));
+    const key1 = 'euler-key-one';
+    const key2 = 'euler-key-two';
+    const path1 = attemptBudgetPathForCredential(key1, tmpDir);
+    const path2 = attemptBudgetPathForCredential(key2, tmpDir);
+    assert.notStrictEqual(path1, path2);
+
+    const c1 = new TikTokConnector({
+      streamId: 's1',
+      streamerHandle: 'h1',
+      eulerApiKey: key1,
+      attemptBudget: new AttemptBudget({ filePath: path1, cap: 1 }),
+    });
+    const c2 = new TikTokConnector({
+      streamId: 's2',
+      streamerHandle: 'h2',
+      eulerApiKey: key2,
+      attemptBudget: new AttemptBudget({ filePath: path2, cap: 1 }),
+    });
+
+    // Exhaust c1 budget
+    assert.strictEqual(c1.attemptBudget.tryConsume().allowed, true);
+    assert.strictEqual(c1.attemptBudget.tryConsume().allowed, false);
+
+    // c2 budget is independent and unaffected
+    assert.strictEqual(c2.attemptBudget.tryConsume().allowed, true);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await check('one connector throwing start() does not prevent other connectors from starting and is retried next poll', async () => {
+    const socket = new FakeSocket();
+    let rows = [row('first', 'h1'), row('second', 'h2'), row('third', 'h3')];
+    let version = 1;
+    let failSecondStart = true;
+    const created = [];
+
+    const reconciler = new StreamReconciler({
+      backendWsUrl: 'ws://127.0.0.1:18999/ingest',
+      ingestToken: 'tok',
+      pollIntervalMs: 15000,
+      sharedSocket: socket,
+      createConnector: (config) => {
+        const connector = new FakeConnector(config);
+        if (config.streamId === 'second' && failSecondStart) {
+          connector.start = () => {
+            throw new Error('Explosion on start');
+          };
+        }
+        created.push(connector);
+        return connector;
+      },
+      fetch: async () => ({
+        ok: true,
+        json: async () => ({ config_version: version, streams: rows }),
+      }),
+    });
+
+    await reconciler.pollOnce();
+
+    // first and third should be running and in reconciler.connectors
+    assert.strictEqual(reconciler.connectors.has('first'), true);
+    assert.strictEqual(reconciler.connectors.has('second'), false, 'failing start must not be stored in connectors');
+    assert.strictEqual(reconciler.connectors.has('third'), true);
+
+    // Now next poll: second is retried
+    failSecondStart = false; // next time second will succeed
+    version += 1;
+    await reconciler.pollOnce();
+
+    assert.strictEqual(reconciler.connectors.has('second'), true, 'second must be retried and started');
+    assert.strictEqual(reconciler.connectors.get('second').connector.started, true);
+
+    reconciler.stop();
+  });
+
+  await check('stopping a connector mid-flight prevents connect success and prevents frames from reaching backend', async () => {
+    const socket = new FakeSocket();
+    let resolveConnect;
+    class ControlledConnection {
+      constructor() { this.listeners = {}; }
+      connect() {
+        return new Promise((resolve) => {
+          resolveConnect = resolve;
+        });
+      }
+      on(evt, fn) { this.listeners[evt] = fn; }
+      disconnect() {}
+    }
+
+    const connector = new TikTokConnector({
+      streamId: 'test-stream',
+      streamerHandle: 'someone',
+      sharedSocket: socket,
+      WebcastPushConnection: ControlledConnection,
+      attemptBudget: new AttemptBudget({ cap: 10 }),
+    });
+
+    connector.start();
+    // Stop connector while connect is pending in-flight
+    connector.stop();
+
+    // Now the in-flight connect finishes
+    resolveConnect({ roomId: '12345' });
+    // Let microtasks run
+    await new Promise((r) => setImmediate(r));
+
+    assert.strictEqual(connector.isConnectedToTiktok, false, 'stopped connector must not mark itself connected');
+
+    // And sendToBackend when stopped must drop frames
+    connector.sendToBackend({ event_type: 'chat', username: 'alex' });
+    assert.strictEqual(socket.sent.length, 0, 'no frames reach backend after stop');
   });
 
   await check('no streams stops everything, including the fallback', async () => {

@@ -69,6 +69,7 @@ class AttemptBudget {
   // Records one outbound attempt if the budget allows it.
   // Returns { allowed, used, remaining, cap, retryAfterMs, reason }.
   tryConsume() {
+    this._load();
     const at = this.now();
     this._prune(at);
     if (this.attempts.length >= this.cap) {
@@ -96,6 +97,7 @@ class AttemptBudget {
   }
 
   status() {
+    this._load();
     this._prune(this.now());
     return {
       used: this.attempts.length,
