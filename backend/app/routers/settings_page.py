@@ -263,11 +263,31 @@ def _key_cell(stream: dict) -> str:
     )
 
 
-def _error_cell(stream: dict) -> str:
-    error = stream["status"].get("last_error")
+def _sanitize_error(error: Any) -> str:
+    """Extract a safe, non-empty, single-line error message for operator diagnosis.
+
+    Strips control characters / newlines and bounds length so an unhandled
+    exception traceback does not flood the UI or leak sensitive internals,
+    while still giving the operator actionable diagnosis text.
+    """
     if not error:
+        return ""
+    text = str(error).strip()
+    # If it looks like a multiline traceback, keep the summary / final line
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return ""
+    summary = lines[-1] if len(lines) > 1 and lines[0].startswith("Traceback") else lines[0]
+    return summary[:200]
+
+
+def _error_cell(stream: dict) -> str:
+    raw_error = stream["status"].get("last_error")
+    if not raw_error:
         return '<span class="muted">none</span>'
-    text = str(error)
+    text = _sanitize_error(raw_error)
+    if not text:
+        return '<span class="muted">none</span>'
     short = text if len(text) <= 60 else text[:57] + "..."
     return f'<span class="errtext" title="{_esc(text)}">{_esc(short)}</span>'
 
