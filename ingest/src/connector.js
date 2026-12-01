@@ -223,10 +223,12 @@ class TikTokConnector {
           is_command: isCmd,
           command: command,
           command_args: commandArgs,
-          // 0 = none, 1 = follower, 2 = mutual friend. Absent or 0 means
-          // unknown, not "not following": this is a display badge, and no
-          // behaviour may gate on it.
-          follow_role: data.followRole ?? 0
+          // follow_role: 0 = none, 1 = follower, 2 = mutual friend.
+          // follow_status: the upstream followInfo.followStatus, passed through.
+          // For both, absent or 0 means unknown, not "not following": these are
+          // display badges and no behaviour may gate on them.
+          follow_role: data.followRole ?? 0,
+          follow_status: (data.followInfo && data.followInfo.followStatus) ?? 0
         },
         is_simulated: false
       };
@@ -256,7 +258,8 @@ class TikTokConnector {
           repeat_end: data.repeatEnd !== undefined ? data.repeatEnd : true,
           gift_type: data.giftType || 1,
           icon_url: data.giftPictureUrl || null,
-          follow_role: data.followRole ?? 0
+          follow_role: data.followRole ?? 0,
+          follow_status: (data.followInfo && data.followInfo.followStatus) ?? 0
         },
         is_simulated: false
       };
@@ -275,7 +278,8 @@ class TikTokConnector {
         data: {
           like_count: data.likeCount || 1,
           total_likes: data.totalLikeCount || 0,
-          follow_role: data.followRole ?? 0
+          follow_role: data.followRole ?? 0,
+          follow_status: (data.followInfo && data.followInfo.followStatus) ?? 0
         },
         is_simulated: false
       };

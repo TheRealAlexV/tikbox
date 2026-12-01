@@ -4,7 +4,9 @@
 // The library reports it as `followRole` (0 = none, 1 = follower, 2 = mutual
 // friend) and omits it for messages that came through a path without it. The
 // connector must normalise that to 0 rather than let the key vanish, and 0
-// means unknown, so nothing may read it as "not following".
+// means unknown, so nothing may read it as "not following". The paired
+// `followInfo.followStatus` is forwarded as `follow_status` and follows the
+// same absent-means-unknown rule.
 //
 //   node ingest/test/follow_role.test.js
 
@@ -73,6 +75,25 @@ for (const kind of ['chat', 'gift', 'like']) {
     const payload = buildPayload(kind);
     assert.ok('follow_role' in payload.data, 'follow_role key is missing from data');
     assert.strictEqual(payload.data.follow_role, 0);
+  });
+}
+
+for (const kind of ['chat', 'gift', 'like']) {
+  check(`${kind} carries follow_status from followInfo`, () => {
+    const payload = buildPayload(kind, { followInfo: { followStatus: 2 } });
+    assert.strictEqual(payload.data.follow_status, 2);
+  });
+
+  check(`${kind} emits follow_status 0 when followInfo is absent entirely`, () => {
+    const payload = buildPayload(kind);
+    assert.ok('follow_status' in payload.data, 'follow_status key is missing from data');
+    assert.strictEqual(payload.data.follow_status, 0);
+  });
+
+  check(`${kind} emits follow_status 0 when followInfo lacks the key`, () => {
+    const payload = buildPayload(kind, { followInfo: {} });
+    assert.ok('follow_status' in payload.data, 'follow_status key is missing from data');
+    assert.strictEqual(payload.data.follow_status, 0);
   });
 }
 
