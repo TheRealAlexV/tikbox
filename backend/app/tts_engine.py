@@ -6,10 +6,18 @@ import re
 import time
 import uuid
 import json
+import os
+import hashlib
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import urllib.request
 import logging
 import asyncio
 import unicodedata
 from collections import OrderedDict
+from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple, Union, Callable
 from pydantic import BaseModel, Field
 
@@ -560,6 +568,232 @@ MIN_SPEECH_RATE = 0.5
 MAX_SPEECH_RATE = 2.0
 
 
+# -------------------------------------------------------------
+# Tier 1: local Piper (offline, CPU-only)
+#
+# Integration choice: the standalone ``piper`` binary (MIT, C++, one ~26 MB
+# tarball) rather than the ``piper-tts`` Python package. ``piper-tts`` >= 1.3
+# is GPL-3.0-or-later; 1.2.0 is MIT but depends on ``piper-phonemize``, which
+# publishes no cp312 wheel, so it will not install on this interpreter. The
+# binary needs no onnxruntime pip package, keeps the project MIT-clean, and
+# runs comfortably faster than realtime on one core (2.5 s of speech in
+# ~0.3 s wall, measured on the target box).
+#
+# Network use is confined to the first use of a voice: the tarball, the ONNX
+# model and its config are fetched once, each verified against a pinned
+# sha256, and cached under data/piper/. Every synthesis after that is local.
+# TIKBOX_TTS_OFFLINE=1 forbids all fetches (used by the offline proof and by
+# tests). Any failure raises PiperUnavailable and the caller drops to the
+# synthetic tone, which the route surfaces as tier="synthetic_tone".
+# -------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+PIPER_CACHE_DIR = Path(
+    os.environ.get("TIKBOX_TTS_CACHE_DIR") or (_REPO_ROOT / "data" / "piper")
+)
+
+PIPER_RELEASE = "2023.11.14-2"
+PIPER_ARCHIVE_URL = (
+    "https://github.com/rhasspy/piper/releases/download/"
+    f"{PIPER_RELEASE}/piper_linux_x86_64.tar.gz"
+)
+PIPER_ARCHIVE_SHA256 = "a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992"
+
+# model id -> pinned artefacts. Only ids listed here can be provisioned: a
+# public voice key that maps to anything else falls back to the tone instead
+# of pulling an unverified file off the network.
+PIPER_MODELS: Dict[str, Dict[str, str]] = {
+    "en_US-lessac-medium": {
+        "model_url": (
+            "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
+            "en/en_US/lessac/medium/en_US-lessac-medium.onnx"
+        ),
+        "model_sha256": "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f",
+        "config_url": (
+            "https://huggingface.co/rhasspy/piper-voices/resolve/main/"
+            "en/en_US/lessac/medium/en_US-lessac-medium.onnx.json"
+        ),
+        "config_sha256": "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0",
+    },
+}
+
+# Public voice key (unchanged API) -> real Piper model id. An explicit table:
+# no name munging, and every key in VOICES has an entry here.
+PIPER_VOICE_MAP: Dict[str, str] = {
+    "piper_en": "en_US-lessac-medium",
+    "en_us_male": "en_US-lessac-medium",
+    "en_us_female": "en_US-amy-medium",
+    "en_uk_male": "en_GB-alan-medium",
+    "en_uk_female": "en_GB-alba-medium",
+    "es_es_female": "es_ES-sharvard-medium",
+    "fr_fr_female": "fr_FR-siwis-medium",
+    "de_de_male": "de_DE-thorsten-medium",
+    "pt_br_female": "pt_BR-faber-medium",
+    "ja_jp_female": "ja_JP-test-medium",
+}
+
+PIPER_DOWNLOAD_TIMEOUT = float(os.environ.get("TIKBOX_TTS_DOWNLOAD_TIMEOUT", "120"))
+PIPER_SYNTHESIS_TIMEOUT = float(os.environ.get("TIKBOX_TTS_SYNTHESIS_TIMEOUT", "30"))
+
+
+class PiperUnavailable(RuntimeError):
+    """Tier 1 could not produce audio; the caller falls through to the tone."""
+
+
+def _offline_mode() -> bool:
+    return os.environ.get("TIKBOX_TTS_OFFLINE") == "1"
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def download_verified(url: str, dest: Path, expected_sha256: str) -> None:
+    """Fetch `url` to `dest` once, refusing anything whose sha256 does not match.
+
+    A ``.sha256`` sidecar records that this exact file was verified, so the
+    63 MB model is hashed once at provisioning time, not on every synthesis.
+    """
+    marker = dest.with_name(dest.name + ".sha256")
+    if dest.is_file() and marker.is_file() and \
+            marker.read_text().strip() == expected_sha256:
+        return
+    if dest.is_file() and sha256_file(dest) == expected_sha256:
+        marker.write_text(expected_sha256 + "\n")
+        return
+    if _offline_mode():
+        raise PiperUnavailable(f"offline mode: {dest.name} is not cached")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    try:
+        with urllib.request.urlopen(url, timeout=PIPER_DOWNLOAD_TIMEOUT) as resp, \
+                open(part, "wb") as fh:
+            shutil.copyfileobj(resp, fh)
+        actual = sha256_file(part)
+        if actual != expected_sha256:
+            raise PiperUnavailable(
+                f"sha256 mismatch for {dest.name}: expected {expected_sha256}, got {actual}"
+            )
+        os.replace(part, dest)
+        marker.write_text(expected_sha256 + "\n")
+    except PiperUnavailable:
+        raise
+    except Exception as exc:
+        raise PiperUnavailable(f"could not fetch {dest.name}: {exc}") from exc
+    finally:
+        if part.exists():
+            part.unlink()
+
+
+def piper_binary_path() -> Path:
+    """Path to the cached piper executable, provisioning the tarball if needed."""
+    binary = PIPER_CACHE_DIR / "piper" / "piper"
+    marker = PIPER_CACHE_DIR / "piper_archive.sha256"
+    if binary.is_file() and marker.is_file() and \
+            marker.read_text().strip() == PIPER_ARCHIVE_SHA256:
+        return binary
+    if _offline_mode():
+        raise PiperUnavailable("offline mode: the piper binary is not cached")
+    archive = PIPER_CACHE_DIR / "piper_linux_x86_64.tar.gz"
+    download_verified(PIPER_ARCHIVE_URL, archive, PIPER_ARCHIVE_SHA256)
+    staging = PIPER_CACHE_DIR / ".extract"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+    try:
+        with tarfile.open(archive) as tar:
+            tar.extractall(staging, filter="data")
+        shutil.rmtree(PIPER_CACHE_DIR / "piper", ignore_errors=True)
+        shutil.move(str(staging / "piper"), str(PIPER_CACHE_DIR / "piper"))
+    except Exception as exc:
+        raise PiperUnavailable(f"could not unpack the piper archive: {exc}") from exc
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    if not binary.is_file():
+        raise PiperUnavailable("piper archive did not contain the piper binary")
+    binary.chmod(0o755)
+    marker.write_text(PIPER_ARCHIVE_SHA256 + "\n")
+    archive.unlink(missing_ok=True)  # the unpacked tree is what we use
+    return binary
+
+
+def piper_voice_model_id(voice_key: Optional[str]) -> str:
+    """Resolve a public voice key to a Piper model id (default voice on unknown)."""
+    return PIPER_VOICE_MAP.get(
+        voice_key or DEFAULT_VOICE, PIPER_VOICE_MAP[DEFAULT_VOICE]
+    )
+
+
+def piper_voice_files(model_id: str) -> Tuple[Path, Path]:
+    """Cached (model.onnx, model.onnx.json) for `model_id`, provisioning once."""
+    try:
+        spec = PIPER_MODELS[model_id]
+    except KeyError:
+        raise PiperUnavailable(f"no pinned Piper model for {model_id!r}") from None
+    voices = PIPER_CACHE_DIR / "voices"
+    model = voices / f"{model_id}.onnx"
+    config = voices / f"{model_id}.onnx.json"
+    download_verified(spec["model_url"], model, spec["model_sha256"])
+    download_verified(spec["config_url"], config, spec["config_sha256"])
+    return model, config
+
+
+def synthesize_with_piper(
+    text: str,
+    voice_key: Optional[str] = None,
+    speed: float = 1.0,
+) -> bytes:
+    """Blocking local synthesis via the piper binary. Raises PiperUnavailable.
+
+    Returns a 16-bit mono PCM WAV at the model's own rate (22050 Hz for the
+    medium voices); no resampling, so the header stays truthful.
+    """
+    text = (text or "").strip()
+    if not text:
+        raise PiperUnavailable("no text to synthesise")
+    binary = piper_binary_path()
+    model, config = piper_voice_files(piper_voice_model_id(voice_key))
+    rate = min(MAX_SPEECH_RATE, max(MIN_SPEECH_RATE, float(speed or 1.0)))
+    with tempfile.TemporaryDirectory(prefix="tikbox-piper-") as tmp_dir:
+        out_path = Path(tmp_dir) / "speech.wav"
+        cmd = [
+            str(binary),
+            "--model", str(model),
+            "--config", str(config),
+            "--output_file", str(out_path),
+            "--length_scale", f"{1.0 / rate:.3f}",
+            "--quiet",
+        ]
+        try:
+            subprocess.run(
+                cmd,
+                input=text.encode("utf-8"),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=PIPER_SYNTHESIS_TIMEOUT,
+                check=True,
+            )
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise PiperUnavailable(f"piper run failed: {exc}") from exc
+        audio = out_path.read_bytes() if out_path.is_file() else b""
+    if len(audio) <= 44:  # an empty WAV is a 44-byte header
+        raise PiperUnavailable("piper produced no audio")
+    return audio
+
+
+def wav_frame_rate(wav_bytes: bytes, default: int = 24000) -> int:
+    """Sample rate of a WAV buffer, or `default` when it cannot be parsed."""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            return int(wf.getframerate())
+    except Exception:
+        return default
+
+
+
 class InvalidVoiceError(ValueError):
     """Raised when a caller names a voice outside the catalogue."""
 
@@ -683,6 +917,8 @@ class TTSEngine:
         self.moderator = BlacklistModerator(db_path=db_path)
         self.viewer_settings = ViewerSettingsManager(db_path=db_path)
         self.audio_cache: "OrderedDict[str, bytes]" = OrderedDict()
+        self._audio_tiers: "OrderedDict[str, str]" = OrderedDict()
+        self._last_tier: str = "synthetic_tone"
         self.rate_limiter = TokenBucket()
         self.ducking_listeners: List[Callable[[Dict[str, Any]], None]] = []
 
@@ -692,6 +928,10 @@ class TTSEngine:
         self.audio_cache.move_to_end(audio_id)
         while len(self.audio_cache) > MAX_AUDIO_CACHE_ENTRIES:
             self.audio_cache.popitem(last=False)
+
+    def audio_tier(self, audio_id: str) -> Optional[str]:
+        """Which tier produced the cached buffer, or None once it is evicted."""
+        return self._audio_tiers.get(audio_id)
 
     def register_ducking_listener(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         self.ducking_listeners.append(callback)
@@ -842,15 +1082,19 @@ class TTSEngine:
             if "[BLEEP]" in text_to_speak:
                 parts = text_to_speak.split("[BLEEP]")
                 audio_segments = []
-                beep_wav = generate_sine_wave_wav(duration_s=0.35, freq=1000.0)
+                # The beep must match the speech's sample rate: Piper medium
+                # voices emit 22050 Hz, the tone generator 24000 Hz. A mismatch
+                # makes the whole buffer play at the wrong speed.
+                beep_rate = 24000
 
                 for idx, part in enumerate(parts):
                     part = part.strip()
                     if part:
                         part_wav = await self._generate_raw_speech(part, chosen_voice, speed, pitch, engine_preference)
+                        beep_rate = wav_frame_rate(part_wav, beep_rate)
                         audio_segments.append(part_wav)
                     if idx < len(parts) - 1:
-                        audio_segments.append(beep_wav)
+                        audio_segments.append(generate_sine_wave_wav(duration_s=0.35, freq=1000.0, sample_rate=beep_rate))
 
                 audio_data = self._concatenate_wavs(audio_segments)
             else:
@@ -859,6 +1103,9 @@ class TTSEngine:
         # 6. Store in bounded audio cache
         audio_id = str(uuid.uuid4())
         self._cache_audio(audio_id, audio_data)
+        self._audio_tiers[audio_id] = self._last_tier
+        while len(self._audio_tiers) > MAX_AUDIO_CACHE_ENTRIES:
+            self._audio_tiers.popitem(last=False)
 
         # Calculate duration
         duration = 0.5
@@ -876,6 +1123,7 @@ class TTSEngine:
             "text": text_to_speak,
             "original_text": text,
             "engine": engine_preference,
+            "tier": self._last_tier,
             "voice": chosen_voice,
             "speed": speed,
             "pitch": pitch,
@@ -899,14 +1147,20 @@ class TTSEngine:
           2. Kokoro-82M ONNX (if kokoro installed)
           3. Edge-TTS (if edge_tts installed)
           4. High-fidelity synthetic PCM WAV generator.
+
+        The tier that actually produced the returned bytes is recorded on
+        ``self._last_tier`` so the caller can surface it honestly.
         """
-        # Tier 1: Piper ONNX
+        self._last_tier = "synthetic_tone"
+        # Tier 1: Piper ONNX, local and offline (see synthesize_with_piper).
+        # Blocking work (provisioning, subprocess) runs off the event loop.
         if engine_preference in ("auto", "piper"):
             try:
-                import piper  # type: ignore
-                # Piper model synthesis if available
-            except ImportError:
-                pass
+                audio = await asyncio.to_thread(synthesize_with_piper, text, voice, speed)
+                self._last_tier = "piper"
+                return audio
+            except PiperUnavailable as exc:
+                logger.warning("Piper TTS unavailable, using the fallback tone: %s", exc)
 
         # Tier 2: Kokoro-82M ONNX
         if engine_preference in ("auto", "kokoro"):

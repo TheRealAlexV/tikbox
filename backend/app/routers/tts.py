@@ -86,7 +86,7 @@ async def skip_tts():
 
 @router.post("/synthesize", dependencies=[Depends(require_admin)])
 @legacy_router.post("/synthesize", dependencies=[Depends(require_admin)])
-async def synthesize_text(req: SynthesizeRequest):
+async def synthesize_text(req: SynthesizeRequest, response: Response = None):
     try:
         result = await tts_engine_instance.synthesize(
             text=req.text,
@@ -101,6 +101,11 @@ async def synthesize_text(req: SynthesizeRequest):
             status_code=400,
             detail={"error": str(e), "allowed_voices": sorted(VOICES)}
         )
+    # Which tier produced this audio is stated in the body (result["tier"]) and
+    # in a header, so a caller that only looks at the audio stream still knows
+    # whether it got real speech or the fallback tone.
+    if result.get("tier") and response is not None:
+        response.headers["X-TTS-Tier"] = str(result["tier"])
     return result
 
 
@@ -123,10 +128,14 @@ async def get_audio_buffer(audio_id: str):
         raise HTTPException(status_code=404, detail="Audio buffer not found or expired")
     
     audio_bytes = tts_engine_instance.audio_cache[audio_id]
+    headers = {"Content-Disposition": f'inline; filename="{audio_id}.wav"'}
+    tier = tts_engine_instance.audio_tier(audio_id)
+    if tier:
+        headers["X-TTS-Tier"] = tier
     return Response(
         content=audio_bytes,
         media_type="audio/wav",
-        headers={"Content-Disposition": f'inline; filename="{audio_id}.wav"'}
+        headers=headers
     )
 
 
