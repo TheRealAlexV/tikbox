@@ -14,6 +14,9 @@ class TikTokEvent(BaseModel):
     profile_picture_url: Optional[str] = None
     data: Dict[str, Any] = Field(default_factory=dict)
     is_simulated: bool = False
+    # Defaults to 'default' so an event from an old daemon with no stream
+    # concept still lands on the one stream every existing client expects.
+    stream_id: str = "default"
 
 # Gift Event Data Details
 class GiftEventData(BaseModel):

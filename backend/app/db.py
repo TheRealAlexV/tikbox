@@ -2,6 +2,7 @@ import os
 import sqlite3
 import json
 import logging
+import time
 from typing import Any
 from .config import DB_PATH
 
@@ -41,6 +42,56 @@ def init_db(db_path: str = DB_PATH) -> None:
                 "(raw_payload LIKE ? OR raw_payload LIKE ?)",
                 ('%"is_simulated": true%', '%"is_simulated":true%'),
             )
+
+        # events.stream_id: which stream an event belongs to. Existing rows get
+        # 'default' so every old daemon, overlay and Stream Deck key keeps
+        # resolving to the single stream they were built against.
+        if "stream_id" not in event_cols:
+            cursor.execute(
+                "ALTER TABLE events ADD COLUMN stream_id TEXT NOT NULL DEFAULT 'default'"
+            )
+
+        # Schema version, so the next migration can read where it is instead of
+        # inferring it from column probes. Never downgrade a newer value.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS schema_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT
+            );
+        """)
+        cursor.execute(
+            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value "
+            "WHERE CAST(schema_meta.value AS INTEGER) < 4"
+        )
+
+        # Streams. The id 'default' is load-bearing: an absent stream_id maps to
+        # it, which is what keeps old clients correct without edits. INSERT OR
+        # IGNORE so a restart never duplicates the row or overwrites an edit.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS streams (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                streamer_handle TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                euler_api_key TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
+            );
+        """)
+        cursor.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_streams_streamer_handle "
+            "ON streams(streamer_handle)"
+        )
+        now = time.time()
+        handle = (os.getenv("TIKBOX_STREAMER_HANDLE") or "").strip() or "therealalexv"
+        cursor.execute(
+            "INSERT OR IGNORE INTO streams "
+            "(id, display_name, streamer_handle, enabled, sort_order, created_at, updated_at) "
+            "VALUES ('default', 'Main', ?, 1, 0, ?, ?)",
+            (handle, now, now),
+        )
 
         # User Points / Balances
         cursor.execute("""
