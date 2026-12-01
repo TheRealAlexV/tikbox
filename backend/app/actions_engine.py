@@ -276,6 +276,7 @@ class ActionsEngine:
             spin_res = get_wheel_of_actions(stream_id).spin()
             await event_bus.broadcast({
                 "type": "wheel_spin",
+                "stream_id": stream_id,
                 "result": spin_res
             })
             return {"status": "success", "action": "wheel_spin", "result": spin_res}
@@ -286,6 +287,7 @@ class ActionsEngine:
             time_left = get_goal_manager(stream_id).extend_timer(seconds)
             await event_bus.broadcast({
                 "type": "timer_extended",
+                "stream_id": stream_id,
                 "added_seconds": seconds,
                 "time_remaining_s": time_left
             })
@@ -298,6 +300,7 @@ class ActionsEngine:
             res = get_goal_manager(stream_id).update_goal(goal_key, increment)
             await event_bus.broadcast({
                 "type": "goal_updated",
+                "stream_id": stream_id,
                 "goal": res
             })
             return {"status": "success", "action": "goal_progress", "result": res}
@@ -426,7 +429,13 @@ class ActionsEngine:
                 if diamonds < trigger.min_diamonds:
                     continue
 
-            res = await self.execute_action(trigger.action_type, trigger.parameters)
+            # The action runs on the stream the event came from. The stored
+            # trigger never carries a live stream, and goal/timer/wheel actions
+            # read it out of parameters, so merge it here instead of letting
+            # every one of them fall back to the 'default' stream.
+            res = await self.execute_action(
+                trigger.action_type, {**trigger.parameters, "stream_id": stream_id}
+            )
             results.append(res)
 
         return results

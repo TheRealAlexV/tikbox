@@ -16,10 +16,22 @@ class EventBus:
         self.ws_clients: Set[Any] = set()
         self.callbacks: List[Callable[[TikTokEvent], Any]] = []
         
-        # Debounce tracking for gift combos: key = f"{user_id}:{gift_id}"
+        # Debounce tracking for gift combos: key = f"{stream_id}:{user_id}:{gift_id}"
         self._pending_combos: Dict[str, Dict[str, Any]] = {}
         self._combo_timers: Dict[str, asyncio.TimerHandle] = {}
+        # repeat_count a debounce flush already credited, per combo key. A combo
+        # that pauses longer than the debounce flushes part of the streak and
+        # then gets its terminal frame, whose repeat_count is cumulative, so the
+        # terminal frame may only dispatch the difference.
+        self._flushed_repeats: Dict[str, int] = {}
         self._lock = asyncio.Lock()
+
+    def _combo_key(self, event: TikTokEvent) -> str:
+        # The stream belongs in the key: the same viewer sending the same gift
+        # into two rooms inside one window is two combos, and merging them
+        # credits the wrong stream and drops the other's buffer.
+        user = event.user_id or event.username
+        return f"{event.stream_id or 'default'}:{user}:{event.data.get('gift_id', 0)}"
 
     def register_callback(self, cb: Callable[[TikTokEvent], Any]) -> None:
         self.callbacks.append(cb)
@@ -43,25 +55,39 @@ class EventBus:
     async def publish(self, event: TikTokEvent) -> None:
         # Check if event is a streak gift combo that should be debounced
         if event.event_type == "gift" and event.data.get("gift_type") == 2:
+            combo_key = self._combo_key(event)
             if not event.data.get("repeat_end", True):
-                await self._buffer_gift_combo(event)
+                await self._buffer_gift_combo(event, combo_key)
                 return
             # Final frame of a combo: drop whatever was buffered for this streak
             # so the combo credits once (on this frame), not again when the
             # debounce timer would have flushed it.
-            combo_key = f"{event.user_id or event.username}:{event.data.get('gift_id', 0)}"
             async with self._lock:
                 handle = self._combo_timers.pop(combo_key, None)
                 if handle:
                     handle.cancel()
                 self._pending_combos.pop(combo_key, None)
+                flushed = self._flushed_repeats.pop(combo_key, 0)
+            if flushed:
+                # The flush already credited ``flushed`` repeats and this frame
+                # carries the cumulative count, so dispatch only the remainder.
+                terminal_repeat = int(event.data.get("repeat_count", 1) or 1)
+                remainder = terminal_repeat - flushed
+                if remainder <= 0:
+                    return
+                event = event.model_copy(deep=True)
+                event.data["repeat_count"] = remainder
         await self._dispatch_event(event)
 
-    async def _buffer_gift_combo(self, event: TikTokEvent) -> None:
+    async def _buffer_gift_combo(self, event: TikTokEvent, combo_key: Optional[str] = None) -> None:
         async with self._lock:
-            user_id = event.user_id or event.username
-            gift_id = event.data.get("gift_id", 0)
-            combo_key = f"{user_id}:{gift_id}"
+            combo_key = combo_key or self._combo_key(event)
+            # repeat_count is cumulative inside one combo, so a count that went
+            # backwards can only be a new combo reusing the key. Drop the stale
+            # flush record instead of letting it swallow this combo's credit.
+            flushed = self._flushed_repeats.get(combo_key, 0)
+            if flushed and int(event.data.get("repeat_count", 1) or 1) < flushed:
+                self._flushed_repeats.pop(combo_key, None)
 
             # Cancel existing timer if any
             if combo_key in self._combo_timers:
@@ -90,6 +116,11 @@ class EventBus:
             self._combo_timers.pop(combo_key, None)
             if event:
                 event.data["repeat_end"] = True
+                # Remember what this flush credited so the combo's terminal
+                # frame, if one ever arrives, only dispatches the difference.
+                self._flushed_repeats[combo_key] = int(
+                    event.data.get("repeat_count", 1) or 1
+                )
                 await self._dispatch_event(event)
 
     async def _dispatch_event(self, event: TikTokEvent) -> None:
