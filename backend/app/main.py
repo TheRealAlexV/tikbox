@@ -35,6 +35,7 @@ from .routers import (
     ingest,
     index,
     settings,
+    streams,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -131,6 +132,7 @@ def create_app() -> FastAPI:
     application.include_router(alerts.router)
     application.include_router(ingest.router)
     application.include_router(settings.router)
+    application.include_router(streams.router)
 
     # Overlay pages and their assets have exactly one path: the overlay router.
     # There is deliberately no StaticFiles mount here -- a mount served every
@@ -191,9 +193,16 @@ def create_app() -> FastAPI:
                 text = await websocket.receive_text()
                 try:
                     data = json.loads(text)
+                    # The daemon reports per-stream connection state on this
+                    # same socket; it is not an event and must never reach
+                    # TikTokEvent (a status frame is not a gift).
+                    if isinstance(data, dict) and data.get("type") == "stream_status":
+                        ingest.stream_status.apply_report(data.get("streams"))
+                        continue
                     event = TikTokEvent(**data)
                     simulator.record_event_in_db(event)
                     ingest_monitor.on_event()
+                    ingest.stream_status.on_event(event.stream_id)
                     await event_bus.publish(event)
                 except Exception as e:
                     logger.error(f"Error parsing ingested event: {e}")

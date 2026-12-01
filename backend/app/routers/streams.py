@@ -1,0 +1,315 @@
+"""Operator CRUD for streams — the rows the ingest daemon reconciles against.
+
+One row is one TikTok room. ``default`` is load-bearing: an event or client with
+no ``stream_id`` maps to it (see ``app/models.py``), so it can be edited but
+never deleted.
+
+Secrets: ``euler_api_key`` is write-only here. No response ever carries it --
+only ``has_key`` and the last four characters, which is enough for an operator
+to tell two keys apart without handing one to every caller of the list route.
+The daemon reads a per-stream key from a 0600 file (``config.STREAM_KEYS_DIR``)
+because ``GET /api/ingest/streams`` is deliberately secret-free.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import time
+from contextlib import closing
+from typing import Optional
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from pydantic import BaseModel
+
+from .. import config
+from ..auth import bearer_token, require_operator
+from ..db import get_connection
+from .ingest import stream_status
+
+logger = logging.getLogger("tikbox.streams")
+
+
+async def require_operator_401(request: Request, authorization: str = Header("")) -> None:
+    """``require_operator``, with 401 for a request that presented no credential.
+
+    ``require_operator`` answers 403 when the cookie path is unavailable (no
+    owner configured), which is right for a browser holding a stale session but
+    says nothing useful to an anonymous API caller. The suite-wide guard in
+    ``tests/test_auth.py`` also requires every mutating route to answer 401 to
+    an anonymous request. So: no bearer and no cookie -> 401; anything else
+    keeps ``require_operator``'s own verdict, including its CSRF check.
+    """
+    try:
+        await require_operator(request, authorization)
+    except HTTPException as exc:
+        if exc.status_code == 403 and not bearer_token(authorization) and not request.cookies:
+            logger.warning("Streams auth rejected: no credential presented")
+            raise HTTPException(status_code=401, detail="Authentication required")
+        raise
+
+
+router = APIRouter(
+    prefix="/api/streams",
+    tags=["streams"],
+    dependencies=[Depends(require_operator_401)],
+)
+
+DEFAULT_STREAM_ID = "default"
+# A slug, not a free string: the id is the daemon's key, a file name and part
+# of a URL, so it must never need escaping.
+_SLUG = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+class StreamCreate(BaseModel):
+    id: str
+    display_name: Optional[str] = None
+    streamer_handle: str
+    enabled: bool = True
+    euler_api_key: Optional[str] = None
+    sort_order: int = 0
+
+
+class StreamPatch(BaseModel):
+    # Present only so a caller that tries to rename a stream gets a clear
+    # refusal instead of a silent no-op: the id is immutable.
+    id: Optional[str] = None
+    display_name: Optional[str] = None
+    streamer_handle: Optional[str] = None
+    enabled: Optional[bool] = None
+    euler_api_key: Optional[str] = None
+    sort_order: Optional[int] = None
+
+
+def _validate_slug(stream_id: str) -> None:
+    if not _SLUG.match(stream_id or ""):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "id must be a slug: lowercase letters, digits, '-' or '_', "
+                "starting with a letter or digit, at most 64 characters"
+            ),
+        )
+
+
+def _clean_handle(value: str) -> str:
+    handle = (value or "").strip()
+    if not handle:
+        raise HTTPException(status_code=400, detail="streamer_handle must not be empty")
+    if len(handle) > 100:
+        raise HTTPException(status_code=400, detail="streamer_handle is too long")
+    return handle
+
+
+def _clean_key(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    key = value.strip()
+    if not key:
+        return None
+    if len(key) > 512:
+        raise HTTPException(status_code=400, detail="euler_api_key is too long")
+    return key
+
+
+def _key_path(stream_id: str) -> str:
+    return os.path.join(config.STREAM_KEYS_DIR, f"{stream_id}.key")
+
+
+def _write_key_file(stream_id: str, key: Optional[str]) -> None:
+    """Publish (or remove) the daemon-readable key file for one stream.
+
+    The file is the only channel that carries the secret; the API never does.
+    A failure here is logged without the value and leaves the previous file in
+    place rather than silently pretending the key changed.
+    """
+    path = _key_path(stream_id)
+    try:
+        if not key:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            return
+        os.makedirs(config.STREAM_KEYS_DIR, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(key)
+        os.chmod(path, 0o600)
+    except OSError as exc:
+        logger.error("stream %s: could not write key file (%s)", stream_id, exc.__class__.__name__)
+
+
+def _public(row, status: dict) -> dict:
+    """Row -> API shape. ``euler_api_key`` itself never leaves the backend."""
+    key = row["euler_api_key"] or ""
+    return {
+        "id": row["id"],
+        "display_name": row["display_name"],
+        "streamer_handle": row["streamer_handle"],
+        "enabled": bool(row["enabled"]),
+        "has_key": bool(key),
+        "key_last4": key[-4:] if key else None,
+        "sort_order": row["sort_order"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "status": status,
+    }
+
+
+def _fetch(conn, stream_id: str):
+    return conn.execute("SELECT * FROM streams WHERE id = ?", (stream_id,)).fetchone()
+
+
+def _handle_taken(conn, handle: str, exclude_id: Optional[str] = None) -> bool:
+    if exclude_id is None:
+        row = conn.execute(
+            "SELECT 1 FROM streams WHERE streamer_handle = ?", (handle,)
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT 1 FROM streams WHERE streamer_handle = ? AND id <> ?",
+            (handle, exclude_id),
+        ).fetchone()
+    return row is not None
+
+
+@router.get("")
+def list_streams():
+    with closing(get_connection()) as conn:
+        rows = conn.execute("SELECT * FROM streams ORDER BY sort_order, id").fetchall()
+    return {
+        "streams": [_public(row, stream_status.snapshot_one(row["id"])) for row in rows],
+        "max_streams": config.TIKBOX_MAX_STREAMS,
+    }
+
+
+@router.post("", status_code=201)
+def create_stream(body: StreamCreate):
+    stream_id = (body.id or "").strip()
+    _validate_slug(stream_id)
+    handle = _clean_handle(body.streamer_handle)
+    display_name = (body.display_name or "").strip() or stream_id
+    key = _clean_key(body.euler_api_key)
+    now = time.time()
+
+    with closing(get_connection()) as conn:
+        if _fetch(conn, stream_id) is not None:
+            raise HTTPException(status_code=409, detail=f"stream '{stream_id}' already exists")
+        if _handle_taken(conn, handle):
+            raise HTTPException(
+                status_code=409,
+                detail=f"streamer_handle '{handle}' is already used by another stream",
+            )
+        count = conn.execute("SELECT COUNT(*) FROM streams").fetchone()[0]
+        if count >= config.TIKBOX_MAX_STREAMS:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"stream limit reached ({config.TIKBOX_MAX_STREAMS}); delete a stream "
+                    "or raise TIKBOX_MAX_STREAMS"
+                ),
+            )
+        conn.execute(
+            "INSERT INTO streams "
+            "(id, display_name, streamer_handle, enabled, euler_api_key, sort_order, "
+            " created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                stream_id,
+                display_name,
+                handle,
+                1 if body.enabled else 0,
+                key,
+                int(body.sort_order),
+                now,
+                now,
+            ),
+        )
+        conn.commit()
+        row = _fetch(conn, stream_id)
+
+    _write_key_file(stream_id, key)
+    logger.info("stream created: id=%s enabled=%s has_key=%s", stream_id, body.enabled, bool(key))
+    return _public(row, stream_status.snapshot_one(stream_id))
+
+
+@router.patch("/{stream_id}")
+def update_stream(stream_id: str, body: StreamPatch):
+    updates = body.model_dump(exclude_unset=True)
+    if "id" in updates:
+        raise HTTPException(
+            status_code=400,
+            detail="a stream's id is immutable; delete it and create a new one instead",
+        )
+
+    with closing(get_connection()) as conn:
+        row = _fetch(conn, stream_id)
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"stream '{stream_id}' does not exist")
+
+        fields: dict = {}
+        if "display_name" in updates:
+            display_name = (updates["display_name"] or "").strip()
+            if not display_name:
+                raise HTTPException(status_code=400, detail="display_name must not be empty")
+            fields["display_name"] = display_name
+        if "streamer_handle" in updates:
+            handle = _clean_handle(updates["streamer_handle"])
+            if _handle_taken(conn, handle, exclude_id=stream_id):
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"streamer_handle '{handle}' is already used by another stream",
+                )
+            fields["streamer_handle"] = handle
+        if "enabled" in updates:
+            fields["enabled"] = 1 if updates["enabled"] else 0
+        if "sort_order" in updates:
+            fields["sort_order"] = int(updates["sort_order"])
+        key_changed = "euler_api_key" in updates
+        if key_changed:
+            fields["euler_api_key"] = _clean_key(updates["euler_api_key"])
+
+        if fields:
+            fields["updated_at"] = time.time()
+            assignments = ", ".join(f"{column} = ?" for column in fields)
+            conn.execute(
+                f"UPDATE streams SET {assignments} WHERE id = ?",
+                (*fields.values(), stream_id),
+            )
+            conn.commit()
+            row = _fetch(conn, stream_id)
+
+    if key_changed:
+        _write_key_file(stream_id, fields["euler_api_key"])
+    logger.info(
+        "stream updated: id=%s fields=%s has_key=%s",
+        stream_id,
+        sorted(fields),
+        bool(row["euler_api_key"]),
+    )
+    return _public(row, stream_status.snapshot_one(stream_id))
+
+
+@router.delete("/{stream_id}")
+def delete_stream(stream_id: str):
+    if stream_id == DEFAULT_STREAM_ID:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "the 'default' stream cannot be deleted: it is what every legacy "
+                "caller and every event without a stream_id maps to"
+            ),
+        )
+
+    with closing(get_connection()) as conn:
+        deleted = conn.execute("DELETE FROM streams WHERE id = ?", (stream_id,)).rowcount
+        conn.commit()
+
+    if not deleted:
+        raise HTTPException(status_code=404, detail=f"stream '{stream_id}' does not exist")
+
+    _write_key_file(stream_id, None)
+    stream_status.forget(stream_id)
+    logger.info("stream deleted: id=%s", stream_id)
+    return {"deleted": stream_id}

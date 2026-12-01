@@ -1,0 +1,353 @@
+// Reconciliation tests: one daemon, N streams.
+//
+// The properties that matter and are proven here:
+//   * a config change starts/stops ONLY the affected connector;
+//   * a failed poll keeps every connector running;
+//   * each connector gets its own attempt budget and its own stream_id;
+//   * the single seeded `default` stream behaves like the old single-handle
+//     daemon (same handle override, same budget file).
+//
+//   node ingest/test/reconciler.test.js
+//
+// No real socket, timer or HTTP request is used: the socket, the config fetch
+// and the connector factory are all injected.
+
+'use strict';
+
+const assert = require('node:assert');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const {
+  StreamReconciler,
+  planReconcile,
+  attemptBudgetPathForStream,
+  configUrlFromWsUrl,
+} = require(path.join(__dirname, '..', 'src', 'reconciler.js'));
+
+const results = [];
+async function check(name, fn) {
+  try {
+    await fn();
+    results.push(true);
+    console.log(`ok   ${name}`);
+  } catch (err) {
+    results.push(false);
+    console.log(`FAIL ${name}\n     ${err.message}`);
+  }
+}
+
+class FakeSocket {
+  constructor() {
+    this.sent = [];
+    this.started = false;
+    this.stopped = false;
+  }
+  start() {
+    this.started = true;
+  }
+  send(frame) {
+    this.sent.push(frame);
+    return true;
+  }
+  stop() {
+    this.stopped = true;
+  }
+}
+
+class FakeConnector {
+  constructor(config) {
+    this.config = config;
+    this.started = false;
+    this.stopped = false;
+  }
+  start() {
+    if (this.stopped) throw new Error('started after stop');
+    this.started = true;
+  }
+  stop() {
+    this.stopped = true;
+  }
+  getStatus() {
+    return {
+      id: this.config.streamId,
+      state: this.stopped ? 'stopped' : 'connecting',
+      last_error: null,
+      attempts_used_today: 0,
+    };
+  }
+}
+
+function row(id, handle, hasKey = false) {
+  return { id, streamer_handle: handle, has_key: hasKey };
+}
+
+function harness(initialRows) {
+  const socket = new FakeSocket();
+  let rows = initialRows;
+  let version = 1;
+  let failNext = 0;
+  const created = [];
+  const reconciler = new StreamReconciler({
+    backendWsUrl: 'ws://127.0.0.1:18999/ingest',
+    ingestToken: 'tok',
+    pollIntervalMs: 15000,
+    sharedSocket: socket,
+    createConnector: (config) => {
+      const connector = new FakeConnector(config);
+      created.push(connector);
+      return connector;
+    },
+    fetch: async () => {
+      if (failNext > 0) {
+        failNext -= 1;
+        throw new Error('ECONNREFUSED');
+      }
+      return {
+        ok: true,
+        json: async () => ({ config_version: version, streams: rows }),
+      };
+    },
+  });
+  return {
+    reconciler,
+    socket,
+    created,
+    setRows(next) {
+      rows = next;
+      version += 1;
+    },
+    setRowsUnchanged(next) {
+      rows = next;
+    },
+    fail(times = 1) {
+      failNext = times;
+    },
+  };
+}
+
+async function main() {
+  await check('planReconcile starts new ids', () => {
+    const plan = planReconcile(new Map(), new Map([['a', row('a', 'h')]]));
+    assert.deepStrictEqual(plan, { start: ['a'], stop: [], restart: [] });
+  });
+
+  await check('planReconcile stops ids that left the list', () => {
+    const plan = planReconcile(new Map([['a', row('a', 'h')]]), new Map());
+    assert.deepStrictEqual(plan, { start: [], stop: ['a'], restart: [] });
+  });
+
+  await check('planReconcile restarts only a changed handle or key', () => {
+    const current = new Map([
+      ['a', row('a', 'h')],
+      ['b', row('b', 'h2')],
+    ]);
+    const desired = new Map([
+      ['a', row('a', 'h')],
+      ['b', row('b', 'h2', true)],
+    ]);
+    const plan = planReconcile(current, desired);
+    assert.deepStrictEqual(plan, { start: [], stop: [], restart: ['b'] });
+  });
+
+  await check('planReconcile is a no-op when nothing that matters changed', () => {
+    const current = new Map([['a', row('a', 'h')]]);
+    const desired = new Map([['a', row('a', 'h')]]);
+    assert.deepStrictEqual(planReconcile(current, desired), {
+      start: [],
+      stop: [],
+      restart: [],
+    });
+  });
+
+  await check('the default stream keeps the legacy budget file', () => {
+    const legacy = attemptBudgetPathForStream('default', 'therealalexv', '/tmp/whatever');
+    assert.ok(legacy.endsWith(path.join('data', 'ingest-attempts-therealalexv.json')), legacy);
+  });
+
+  await check('every other stream gets its own budget file', () => {
+    const first = attemptBudgetPathForStream('second', 'handle', '/tmp/data');
+    const second = attemptBudgetPathForStream('third', 'handle', '/tmp/data');
+    assert.strictEqual(first, path.join('/tmp/data', 'ingest-attempts-second.json'));
+    assert.notStrictEqual(first, second);
+  });
+
+  await check('the config URL is derived from the socket URL', () => {
+    assert.strictEqual(
+      configUrlFromWsUrl('ws://127.0.0.1:8980/ingest'),
+      'http://127.0.0.1:8980/api/ingest/streams'
+    );
+    assert.strictEqual(
+      configUrlFromWsUrl('wss://box.example/ingest'),
+      'https://box.example/api/ingest/streams'
+    );
+  });
+
+  await check('the first poll starts one connector per enabled stream', async () => {
+    const h = harness([row('default', 'therealalexv'), row('second', 'other')]);
+    await h.reconciler.pollOnce();
+    assert.strictEqual(h.created.length, 2);
+    assert.ok(h.created.every((c) => c.started && !c.stopped));
+    assert.deepStrictEqual(
+      h.created.map((c) => c.config.streamId),
+      ['default', 'second']
+    );
+    h.reconciler.stop();
+  });
+
+  await check('an unchanged poll does not restart or touch connectors', async () => {
+    const h = harness([row('default', 'therealalexv')]);
+    await h.reconciler.pollOnce();
+    const first = h.created[0];
+    await h.reconciler.pollOnce();
+    assert.strictEqual(h.created.length, 1);
+    assert.strictEqual(first.stopped, false);
+    h.reconciler.stop();
+  });
+
+  await check('adding a stream starts only the new one', async () => {
+    const h = harness([row('default', 'therealalexv')]);
+    await h.reconciler.pollOnce();
+    const first = h.created[0];
+    h.setRows([row('default', 'therealalexv'), row('second', 'other')]);
+    await h.reconciler.pollOnce();
+    assert.strictEqual(h.created.length, 2);
+    assert.strictEqual(first.stopped, false, 'the first stream must keep running');
+    assert.strictEqual(h.created[1].config.streamId, 'second');
+    h.reconciler.stop();
+  });
+
+  await check('removing or disabling a stream stops only that connector', async () => {
+    const h = harness([row('default', 'therealalexv'), row('second', 'other')]);
+    await h.reconciler.pollOnce();
+    const [first, second] = h.created;
+    h.setRows([row('default', 'therealalexv')]); // second removed or disabled
+    await h.reconciler.pollOnce();
+    assert.strictEqual(second.stopped, true);
+    assert.strictEqual(first.stopped, false);
+    h.reconciler.stop();
+  });
+
+  await check('a failed poll keeps every connector', async () => {
+    const h = harness([row('default', 'therealalexv'), row('second', 'other')]);
+    await h.reconciler.pollOnce();
+    h.fail(3);
+    await h.reconciler.pollOnce();
+    await h.reconciler.pollOnce();
+    await h.reconciler.pollOnce();
+    assert.strictEqual(h.created.length, 2);
+    assert.ok(h.created.every((c) => !c.stopped));
+    assert.strictEqual(h.reconciler.connectors.size, 2);
+    h.reconciler.stop();
+  });
+
+  await check('a handle change restarts only that connector', async () => {
+    const h = harness([row('default', 'therealalexv'), row('second', 'old_handle')]);
+    await h.reconciler.pollOnce();
+    const [first, second] = h.created;
+    h.setRows([row('default', 'therealalexv'), row('second', 'new_handle')]);
+    await h.reconciler.pollOnce();
+    assert.strictEqual(second.stopped, true);
+    assert.strictEqual(first.stopped, false);
+    assert.strictEqual(h.created.length, 3);
+    assert.strictEqual(h.created[2].config.streamerHandle, 'new_handle');
+    h.reconciler.stop();
+  });
+
+  await check('a per-stream key overrides the global key and is read from its file', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikbox-keys-'));
+    const previous = process.env.TIKBOX_STREAM_KEYS_DIR;
+    process.env.TIKBOX_STREAM_KEYS_DIR = dir;
+    try {
+      fs.writeFileSync(path.join(dir, 'second.key'), 'stream-key-9999\n', { mode: 0o600 });
+      const h = harness([row('default', 'therealalexv'), row('second', 'other', true)]);
+      h.reconciler.globalEulerKey = 'global-key-0000';
+      await h.reconciler.pollOnce();
+      const byId = Object.fromEntries(h.created.map((c) => [c.config.streamId, c.config]));
+      assert.strictEqual(byId.default.eulerApiKey, 'global-key-0000');
+      assert.strictEqual(byId.second.eulerApiKey, 'stream-key-9999');
+      assert.notStrictEqual(
+        byId.default.attemptBudget.filePath,
+        byId.second.attemptBudget.filePath,
+        'one stream must not spend another stream\'s budget'
+      );
+      assert.strictEqual(byId.second.sharedSocket, h.socket, 'one shared backend socket');
+      h.reconciler.stop();
+    } finally {
+      if (previous === undefined) delete process.env.TIKBOX_STREAM_KEYS_DIR;
+      else process.env.TIKBOX_STREAM_KEYS_DIR = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  await check('with empty keys everywhere the connector still builds', async () => {
+    const h = harness([row('default', 'therealalexv')]);
+    h.reconciler.globalEulerKey = '';
+    await h.reconciler.pollOnce();
+    assert.strictEqual(h.created[0].config.eulerApiKey, '');
+    h.reconciler.stop();
+  });
+
+  await check('every event frame carries a stream_id', async () => {
+    const { TikTokConnector } = require(path.join(__dirname, '..', 'src', 'connector.js'));
+    const { AttemptBudget } = require(path.join(__dirname, '..', 'src', 'attempt_budget.js'));
+    const socket = new FakeSocket();
+    const connector = new TikTokConnector({
+      streamId: 'second',
+      streamerHandle: 'other',
+      sharedSocket: socket,
+      attemptBudget: new AttemptBudget({ cap: 10 }),
+    });
+    connector.sendToBackend({ event_type: 'chat', username: 'u' });
+    assert.strictEqual(socket.sent[0].stream_id, 'second');
+    assert.strictEqual(socket.sent[0].event_type, 'chat');
+  });
+
+  await check('a failed first poll falls back to the legacy single handle', async () => {
+    const h = harness([row('default', 'therealalexv')]);
+    const previous = process.env.TIKBOX_STREAMER_HANDLE;
+    process.env.TIKBOX_STREAMER_HANDLE = 'legacy_handle';
+    try {
+      h.fail(1);
+      await h.reconciler.pollOnce();
+      assert.strictEqual(h.created.length, 1);
+      assert.strictEqual(h.created[0].config.streamerHandle, 'legacy_handle');
+      assert.strictEqual(h.created[0].config.streamId, 'default');
+      // The first real config adopts that same handle without a restart.
+      await h.reconciler.pollOnce();
+      assert.strictEqual(h.created.length, 1);
+      assert.strictEqual(h.created[0].stopped, false);
+      h.reconciler.stop();
+    } finally {
+      if (previous === undefined) delete process.env.TIKBOX_STREAMER_HANDLE;
+      else process.env.TIKBOX_STREAMER_HANDLE = previous;
+    }
+  });
+
+  await check('status frames report one row per stream and no secrets', async () => {
+    const h = harness([row('default', 'therealalexv'), row('second', 'other', true)]);
+    await h.reconciler.pollOnce();
+    const frame = h.socket.sent.find((f) => f.type === 'stream_status');
+    assert.ok(frame, 'the daemon reports state on the shared socket');
+    assert.deepStrictEqual(
+      frame.streams.map((s) => s.id),
+      ['default', 'second']
+    );
+    assert.ok(!JSON.stringify(frame).includes('key'));
+    h.reconciler.stop();
+  });
+
+  await check('no streams stops everything, including the fallback', async () => {
+    const h = harness([]);
+    await h.reconciler.pollOnce();
+    assert.strictEqual(h.reconciler.connectors.size, 0);
+    h.reconciler.stop();
+  });
+
+  const failed = results.filter((ok) => !ok).length;
+  console.log(`\n${results.length - failed} passed, ${failed} failed`);
+  process.exit(failed ? 1 : 0);
+}
+
+main();

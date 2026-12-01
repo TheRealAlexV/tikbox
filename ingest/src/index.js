@@ -1,9 +1,13 @@
 require('dotenv').config();
 const log = require('./redact');
-const { TikTokConnector } = require('./connector');
+const { StreamReconciler } = require('./reconciler');
 
-const streamerHandle = process.env.TIKBOX_STREAMER_HANDLE || 'therealalexv';
-log.info(`[TikBox Ingest Daemon] Starting for streamer: ${streamerHandle}`);
+// The daemon no longer owns a handle. The backend's stream table does, and the
+// reconciler polls `/api/ingest/streams` for it: one process, one WebSocket,
+// one TikTok connector per enabled stream. With the seeded single `default`
+// row, this behaves exactly like the previous single-handle daemon --
+// TIKBOX_STREAMER_HANDLE still overrides that row's handle.
+log.info('[TikBox Ingest Daemon] Starting; stream list comes from the backend.');
 
 // The /ingest handshake is authenticated by a shared token sent as
 // `Authorization: Bearer <token>`. This daemon lets an attacker forge gifts,
@@ -26,11 +30,20 @@ if (!ingestToken) {
 const backendWsUrl =
   process.env.TIKBOX_BACKEND_INGEST_WS || 'ws://127.0.0.1:8980/ingest';
 
-const connector = new TikTokConnector({
-  streamerHandle: streamerHandle,
-  backendWsUrl: backendWsUrl,
-  ingestToken: ingestToken,
-  eulerApiKey: process.env.EULER_API_KEY || ''
+const reconciler = new StreamReconciler({
+  backendWsUrl,
+  // TIKBOX_CONFIG_URL wins when set (the backend may not be on the same origin
+  // as the socket); otherwise it is derived from the socket URL.
+  configUrl: process.env.TIKBOX_CONFIG_URL || undefined,
+  ingestToken,
+  eulerApiKey: process.env.EULER_API_KEY || '',
+  pollIntervalMs: Number(process.env.TIKBOX_CONFIG_POLL_MS) || 15000,
 });
 
-connector.start();
+reconciler.start();
+log.info(
+  `[TikBox Ingest Daemon] Reconciling every ${Math.round(reconciler.pollIntervalMs / 1000)}s ` +
+    `from ${log.redactUrl(reconciler.configUrl)}`
+);
+
+module.exports = { reconciler };

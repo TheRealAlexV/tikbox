@@ -11,6 +11,20 @@ OVERLAY_PORT: int = int(os.getenv("TIKBOX_OVERLAY_PORT", "8982"))
 
 DB_PATH: str = os.getenv("TIKBOX_DB_PATH", "/home/alex/TikBox/data/tikbox.db")
 EULER_API_KEY: str = os.getenv("EULER_API_KEY", "")
+
+# --- Streams ------------------------------------------------------------------
+# The operator may run several TikTok rooms from one daemon. Each row in the
+# `streams` table is one connector; `default` is the row every legacy caller
+# maps to and is therefore undeletable.
+TIKBOX_MAX_STREAMS: int = int(os.getenv("TIKBOX_MAX_STREAMS", "5"))
+
+# Per-stream Euler keys are handed to the ingest daemon through one private file
+# per stream, never through the API: /api/ingest/streams is deliberately
+# secret-free. The daemon runs on the same host, so a 0600 file is enough. A
+# missing file means "use EULER_API_KEY" (which may itself be empty).
+STREAM_KEYS_DIR: str = os.getenv(
+    "TIKBOX_STREAM_KEYS_DIR", os.path.join(os.path.dirname(DB_PATH), "stream-keys")
+)
 AUTH_BOT_LIVE_URL: str = os.getenv("AUTH_BOT_LIVE_URL", "https://authbotlive.therealalexv.com")
 
 # --- Auth credentials ---------------------------------------------------------

@@ -64,6 +64,14 @@ class TikTokConnector {
     // The backend authenticates the handshake with this header. It is never
     // appended to backendWsUrl: a URL token lands in the access log.
     this.ingestToken = options.ingestToken || process.env.TIKBOX_INGEST_TOKEN || '';
+    // Which stream this connector feeds. Every frame carries it so the backend
+    // can attribute the event; 'default' is what a legacy single-stream setup
+    // already means.
+    this.streamId = options.streamId || process.env.TIKBOX_STREAM_ID || 'default';
+    // One process, one backend socket: when the reconciler passes a shared
+    // socket the connector never opens its own, so closing one stream's TikTok
+    // connection cannot disturb the others' transport.
+    this.sharedSocket = options.sharedSocket || null;
     // Fallback only: the TikTok side uses the backoff ladder below. A caller
     // that pins reconnectIntervalMs explicitly (tests, a manual run) gets that
     // fixed interval instead of the ladder.
@@ -91,14 +99,18 @@ class TikTokConnector {
     this.isConnectedToTiktok = false;
     this.isWsConnected = false;
     this._reconnectTimer = null;
+    this._stopped = false;
+    this._lastError = null;
+    this._budgetExhausted = false;
   }
 
   start() {
-    this.initWebSocket();
+    if (!this.sharedSocket) this.initWebSocket();
     this.initTikTokConnection();
   }
 
   initWebSocket() {
+    if (this.sharedSocket) return;
     log.info(`[Ingest] Connecting to TikBox backend at ${log.redactUrl(this.backendWsUrl)}...`);
     const wsOptions = this.ingestToken
       ? { headers: { Authorization: `Bearer ${this.ingestToken}` } }
@@ -122,9 +134,17 @@ class TikTokConnector {
   }
 
   sendToBackend(eventPayload) {
+    // Attribution is stamped here, once, rather than in each of the five event
+    // builders: a payload that reaches the backend without a stream_id would be
+    // silently attributed to 'default', which is only correct for one stream.
+    const frame = Object.assign({ stream_id: this.streamId }, eventPayload);
+    if (this.sharedSocket) {
+      this.sharedSocket.send(frame);
+      return;
+    }
     if (this.wsClient && this.isWsConnected && this.wsClient.readyState === WebSocket.OPEN) {
       try {
-        this.wsClient.send(JSON.stringify(eventPayload));
+        this.wsClient.send(JSON.stringify(frame));
       } catch (err) {
         log.error('[Ingest] Error sending event to backend:', err);
       }
@@ -132,6 +152,7 @@ class TikTokConnector {
   }
 
   initTikTokConnection() {
+    if (this._stopped) return;
     // Budget gate first: an attempt we cannot afford is not made at all, so a
     // dead night cannot spend tomorrow's signing capacity. A refused attempt
     // costs no vendor request.
@@ -143,6 +164,8 @@ class TikTokConnector {
           `the last 24h). Not connecting to @${this.streamerHandle}. Next attempt possible ` +
           `in ~${minutes} min. Raise TIKBOX_ATTEMPT_CAP only if the Euler plan allows more.`
       );
+      this._budgetExhausted = true;
+      this._lastError = 'daily-attempt-budget-exhausted';
       this._scheduleReconnect(NOT_LIVE_RECHECK_MS);
       return;
     }
@@ -283,10 +306,13 @@ class TikTokConnector {
         this.isConnectedToTiktok = true;
         this._consecutiveFailures = 0;
         this._lastFailureClass = null;
+        this._budgetExhausted = false;
+        this._lastError = null;
         log.info(`[Ingest] Successfully connected to TikTok live stream for room: ${state.roomId}`);
       })
       .catch((err) => {
         this.isConnectedToTiktok = false;
+        this._lastError = err && err.message ? err.message : String(err);
         this._consecutiveFailures += 1;
         const classification = classifyConnectError(err);
         this._lastFailureClass = classification;
@@ -302,6 +328,7 @@ class TikTokConnector {
     this.tiktokLive.on('disconnected', () => {
       this.isConnectedToTiktok = false;
       this._consecutiveFailures += 1;
+      this._lastError = 'disconnected from TikTok live';
       log.warn('[Ingest] TikTok Live disconnected. Scheduling reconnect...');
       this._scheduleReconnect(computeBackoffDelayMs(this._consecutiveFailures, 'not_live'));
     });
@@ -312,9 +339,11 @@ class TikTokConnector {
   }
 
   _scheduleReconnect(delayMs = this.reconnectIntervalMs) {
+    if (this._stopped) return;
     if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
     const waitMs = this._reconnectOverrideMs || delayMs;
     this._reconnectTimer = setTimeout(() => {
+      this._reconnectTimer = null;
       this.initTikTokConnection();
     }, waitMs);
   }
@@ -322,6 +351,58 @@ class TikTokConnector {
   // Count and remaining budget, for health output and tests.
   getAttemptBudgetStatus() {
     return this.attemptBudget.status();
+  }
+
+  /**
+   * Stop this stream without touching anything else.
+   *
+   * Clears the pending reconnect timer first: a timer that fires after stop
+   * would resurrect the connector, and a reconciler that removed the stream
+   * would never hear about it again.
+   */
+  stop() {
+    this._stopped = true;
+    if (this._reconnectTimer) {
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = null;
+    }
+    this.isConnectedToTiktok = false;
+    if (this.tiktokLive && typeof this.tiktokLive.disconnect === 'function') {
+      try {
+        this.tiktokLive.disconnect();
+      } catch (err) {
+        // Already gone; nothing to release.
+      }
+    }
+    this.tiktokLive = null;
+    // A connector that owns its socket (single-connector mode) closes it; a
+    // shared one must not, or it would cut every other stream off.
+    if (!this.sharedSocket && this.wsClient) {
+      try {
+        this.wsClient.close();
+      } catch (err) {
+        // Already closed.
+      }
+      this.wsClient = null;
+      this.isWsConnected = false;
+    }
+    log.info(`[Ingest] Connector for stream ${this.streamId} (@${this.streamerHandle}) stopped.`);
+  }
+
+  getStatus() {
+    const budget = this.attemptBudget.status();
+    let state = 'connecting';
+    if (this._stopped) state = 'stopped';
+    else if (this.isConnectedToTiktok) state = 'connected';
+    else if (this._budgetExhausted) state = 'budget_exhausted';
+    else if (this._consecutiveFailures > 0) state = 'backoff';
+    return {
+      id: this.streamId,
+      state,
+      last_error: this._lastError,
+      attempts_used_today: budget.used,
+      attempts_cap: budget.cap,
+    };
   }
 }
 
