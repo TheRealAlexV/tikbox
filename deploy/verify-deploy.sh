@@ -26,6 +26,12 @@
 #   TIKBOX_ORIGIN_HOST  server_name + SAN on the CT        (default tikbox.therealalexv.com)
 #   TIKBOX_ORIGIN_ADDR  CT address for origin checks       (default 127.0.0.1 = run on the CT;
 #                       from a workstation: TIKBOX_ORIGIN_ADDR=10.100.0.46)
+#   TIKBOX_EDGE_ADDR    pin the public checks to the edge  (default: let DNS answer)
+#                       Needed ON the CT: PVE writes the container's own FQDN into
+#                       /etc/hosts, so there PUBLIC_HOST resolves to the container
+#                       itself and never reaches the edge. Set it to web01, e.g.
+#                       TIKBOX_EDGE_ADDR=10.200.4.12. The certificate is still
+#                       validated against PUBLIC_HOST, so nothing is loosened.
 #   TIKBOX_ENV_FILE     file holding TIKBOX_ADMIN_TOKEN    (default /home/alex/TikBox/.env)
 #
 # Checks 5, 7 and 8 read state that exists only on the CT itself: the .env file,
@@ -38,6 +44,7 @@ PUBLIC_HOST=${TIKBOX_PUBLIC_HOST:-tikbox.vaninollc.com}
 LEGACY_HOST=${TIKBOX_LEGACY_HOST:-tikbox.therealalexv.com}
 ORIGIN_HOST=${TIKBOX_ORIGIN_HOST:-tikbox.therealalexv.com}
 ORIGIN_ADDR=${TIKBOX_ORIGIN_ADDR:-127.0.0.1}
+EDGE_ADDR=${TIKBOX_EDGE_ADDR:-}
 ENVF=${TIKBOX_ENV_FILE:-/home/alex/TikBox/.env}
 CACERT=/etc/ssl/certs
 CURL_ERR=$(mktemp)
@@ -46,6 +53,16 @@ trap 'rm -f "$CURL_ERR"' EXIT
 PUBLIC_URL="https://$PUBLIC_HOST"
 RES=(--resolve "$ORIGIN_HOST:443:$ORIGIN_ADDR")
 BASE="https://$ORIGIN_HOST"
+# Public requests carry no --resolve unless the edge is pinned: DNS is the
+# subject of that check. The pin exists for hosts whose own resolver lies about
+# the public name (the CT's /etc/hosts), not to make a failure go away: curl
+# still verifies the certificate against PUBLIC_HOST by name.
+# Both names are pinned, not just the entry point: -L follows the legacy name's
+# 301 to PUBLIC_HOST, and the redirect target has to be reachable too.
+PIN=()
+if [ -n "$EDGE_ADDR" ]; then
+  PIN=(--resolve "$PUBLIC_HOST:443:$EDGE_ADDR" --resolve "$LEGACY_HOST:443:$EDGE_ADDR")
+fi
 case "$ORIGIN_ADDR" in
   127.0.0.1|localhost|::1) ON_ORIGIN=1 ;;
   *) ON_ORIGIN=0 ;;
@@ -111,19 +128,23 @@ expect_redirect() { # want_location label url
   esac
 }
 
+if [ "$ON_ORIGIN" = 1 ] && [ -z "$EDGE_ADDR" ]; then
+  echo "   note on this host $PUBLIC_HOST resolves via /etc/hosts to the container itself:" >&2
+  echo "        set TIKBOX_EDGE_ADDR=<web01 ip> to check the public path from here" >&2
+fi
 echo "0a. public entry point: $PUBLIC_HOST serves the app over a certificate valid for that name"
 # One request to an SSO-exempt route proves DNS, the edge's TLS, the edge's
 # proxy_pass to the CT, and the app in one shot. /healthz sits behind the
 # forward-auth gate, so it cannot prove app liveness without a browser session;
 # its gate is asserted separately in 0b.
 PUB_RC=0
-PUB_OUT=$(curl -sS --connect-timeout 5 --max-time 20 \
+PUB_OUT=$(curl -sS "${PIN[@]}" --connect-timeout 5 --max-time 20 \
           -w $'\n%{http_code} %{ssl_verify_result}' \
           "$PUBLIC_URL/overlays/" 2>"$CURL_ERR") || PUB_RC=$?
 if [ "$PUB_RC" -ne 0 ]; then
   cat "$CURL_ERR" >&2
-  echo "   openssl s_client $PUBLIC_HOST:443 ->" >&2
-  tls_report "$PUBLIC_HOST" "$PUBLIC_HOST"
+  echo "   openssl s_client ${EDGE_ADDR:-$PUBLIC_HOST}:443 ->" >&2
+  tls_report "${EDGE_ADDR:-$PUBLIC_HOST}" "$PUBLIC_HOST"
   fail "$PUBLIC_URL/overlays/ did not complete (curl exit $PUB_RC); DNS or the edge certificate is broken"
   PUB_CODE="" PUB_VERIFY=""
 else
@@ -131,7 +152,7 @@ else
   read -r PUB_CODE PUB_VERIFY <<<"${PUB_OUT##*$'\n'}"
   if [ "$PUB_VERIFY" != 0 ]; then
     fail "certificate for $PUBLIC_HOST at the edge did not verify (ssl_verify_result=$PUB_VERIFY, want 0)"
-    tls_report "$PUBLIC_HOST" "$PUBLIC_HOST"
+    tls_report "${EDGE_ADDR:-$PUBLIC_HOST}" "$PUBLIC_HOST"
   fi
   if [ "$PUB_CODE" = 200 ]; then
     echo "   ok   $PUBLIC_HOST/overlays/ over the edge's certificate (200, verify 0)"
@@ -149,7 +170,7 @@ echo "0b. the public gate and the rename: $LEGACY_HOST moves to $PUBLIC_HOST, an
 # A 301 is the correct answer to a permanent move, not an outage: follow the
 # chain and assert where it lands instead of failing on the redirect.
 LEG_RC=0
-LEG=$(curl -sS -L --max-redirs 5 --connect-timeout 5 --max-time 20 -o /dev/null \
+LEG=$(curl -sS "${PIN[@]}" -L --max-redirs 5 --connect-timeout 5 --max-time 20 -o /dev/null \
       -w '%{http_code} %{num_redirects} %{url_effective}' \
       "https://$LEGACY_HOST/overlays/" 2>"$CURL_ERR") || LEG_RC=$?
 if [ "$LEG_RC" -ne 0 ]; then
@@ -173,7 +194,7 @@ fi
 # the app: a 200 here would mean the edge vhost lost its forward-auth. This is
 # what a public liveness check can honestly assert while SSO is in place.
 GATE_RC=0
-GATE=$(curl -sS --connect-timeout 5 --max-time 20 -o /dev/null \
+GATE=$(curl -sS "${PIN[@]}" --connect-timeout 5 --max-time 20 -o /dev/null \
        -w '%{http_code} %{redirect_url}' "$PUBLIC_URL/healthz" 2>"$CURL_ERR") || GATE_RC=$?
 if [ "$GATE_RC" -ne 0 ]; then
   cat "$CURL_ERR" >&2
@@ -196,8 +217,8 @@ ORIG_VERIFY=$(echo | openssl s_client -connect "$ORIGIN_ADDR:443" -servername "$
     -verify_return_error -CApath "$CACERT" 2>&1 \
   | grep -E 'Verify return code' | sed 's/^ *//')
 case "$ORIG_VERIFY" in
-  "Verify return code: 0 (ok)")
-    echo "   ok   chain verifies ($ORIG_VERIFY)" ;;
+  *"Verify return code: 0 (ok)"*)
+    echo "   ok   chain verifies (Verify return code: 0 (ok))" ;;
   *)
     fail "origin certificate did not verify: ${ORIG_VERIFY:-<no handshake>}" ;;
 esac
