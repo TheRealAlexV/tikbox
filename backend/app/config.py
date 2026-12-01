@@ -27,6 +27,15 @@ AUTH_BOT_LIVE_URL: str = os.getenv("AUTH_BOT_LIVE_URL", "https://authbotlive.the
 TIKBOX_ADMIN_TOKEN: str = os.getenv("TIKBOX_ADMIN_TOKEN", "")
 TIKBOX_INGEST_TOKEN: str = os.getenv("TIKBOX_INGEST_TOKEN", "")
 
+# --- Browser session (owner cookie) -------------------------------------------
+# The edge proxy authenticates a browser against a single Google account and
+# passes it as ``X-Auth-Request-Email``. The app trusts that header only when it
+# matches OWNER_EMAIL and only mints a session cookie signed with SESSION_SECRET.
+# If either value is empty the cookie feature is DISABLED: no cookie is minted
+# and no cookie authenticates. The bearer-token paths above are unaffected.
+TIKBOX_OWNER_EMAIL: str = os.getenv("TIKBOX_OWNER_EMAIL", "").strip()
+TIKBOX_SESSION_SECRET: str = os.getenv("TIKBOX_SESSION_SECRET", "")
+
 # Treat any non-development environment as production so a missing token is
 # surfaced loudly at startup instead of quietly failing closed.
 TIKBOX_ENV: str = os.getenv("TIKBOX_ENV", "development")

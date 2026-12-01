@@ -34,6 +34,7 @@ from .routers import (
     alerts,
     ingest,
     index,
+    settings,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -129,6 +130,7 @@ def create_app() -> FastAPI:
     application.include_router(homeassistant.router)
     application.include_router(alerts.router)
     application.include_router(ingest.router)
+    application.include_router(settings.router)
 
     # Overlay pages and their assets have exactly one path: the overlay router.
     # There is deliberately no StaticFiles mount here -- a mount served every

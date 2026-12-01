@@ -26,10 +26,12 @@ reverse proxy terminates auth in front of the backend. Do not "fix" a
 browser-source route by requiring a header -- it will simply break the overlay.
 """
 
+import hashlib
 import hmac
 import logging
+import time
 
-from fastapi import Header, HTTPException
+from fastapi import Header, HTTPException, Request
 
 from . import config
 
@@ -92,3 +94,120 @@ def verify_ingest_token(provided: str) -> bool:
         logger.warning("Ingest auth rejected: bad token")
         return False
     return True
+
+# --- Browser session cookie ---------------------------------------------------
+# The edge proxy passes the authenticated Google account as
+# ``X-Auth-Request-Email``. ``/settings`` turns that into two cookies:
+#
+#   tikbox_session = "<expiry>.<hex signature>"   HttpOnly, Secure, SameSite=Lax
+#   tikbox_csrf    = "<random token>"             readable, for double-submit
+#
+# signature = HMAC-SHA256(TIKBOX_SESSION_SECRET, owner_email + "|" + expiry)
+# expiry    = unix seconds, bounded by SESSION_LIFETIME_SECONDS (12 hours).
+#
+# Every check fails closed: empty config, absent cookie, wrong shape, bad
+# signature or expired expiry all mean "not authenticated". Cookie values and
+# the secret are never logged; only the rejection reason.
+
+SESSION_COOKIE = "tikbox_session"
+CSRF_COOKIE = "tikbox_csrf"
+SESSION_LIFETIME_SECONDS = 12 * 60 * 60
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def _now() -> int:
+    """Unix seconds. A function so tests can inject a clock without waiting."""
+    return int(time.time())
+
+
+def _canonical_email(email: str) -> str:
+    return (email or "").strip().lower()
+
+
+def _session_signature(secret: str, email: str, expiry: int) -> str:
+    message = f"{_canonical_email(email)}|{int(expiry)}".encode("utf-8")
+    return hmac.new(secret.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def mint_session(
+    secret: str,
+    email: str,
+    lifetime: int = SESSION_LIFETIME_SECONDS,
+    now: int | None = None,
+) -> tuple[str, int]:
+    """Return ``("expiry.signature", expiry)`` for the configured owner.
+
+    Callers must already have validated the email against the owner config and
+    confirmed ``secret`` is non-empty; this function does not check config.
+    """
+    expiry = (now if now is not None else _now()) + int(lifetime)
+    signature = _session_signature(secret, email, expiry)
+    return f"{expiry}.{signature}", expiry
+
+
+def verify_session(
+    value: str | None,
+    secret: str,
+    owner_email: str,
+    now: int | None = None,
+) -> bool:
+    """True iff ``value`` is a live, untampered session cookie for the owner."""
+    if not value or not secret or not _canonical_email(owner_email):
+        return False
+    parts = value.split(".")
+    if len(parts) != 2:
+        return False
+    expiry_text, signature = parts
+    if not expiry_text.isdigit():
+        return False
+    expiry = int(expiry_text)
+    if expiry <= (now if now is not None else _now()):
+        return False
+    expected = _session_signature(secret, owner_email, expiry)
+    return _constant_time_equals(signature, expected)
+
+
+def _csrf_matches(provided: str, expected: str) -> bool:
+    """Constant-time double-submit comparison; empty on either side fails."""
+    if not provided or not expected:
+        return False
+    return hmac.compare_digest(provided, expected)
+
+
+async def require_operator(request: Request, authorization: str = Header("")) -> None:
+    """HTTP dependency: a valid admin bearer token OR a valid owner session.
+
+    The bearer branch is the same decision as :func:`require_admin` and is
+    reached first, so the Stream Deck plugin behaves exactly as it does today,
+    with or without ``TIKBOX_OWNER_EMAIL`` configured. Only when no bearer token
+    is present is the cookie considered. Cookie failures are a flat 403 with no
+    hint about which check failed; bearer failures keep the existing 401.
+    """
+    token = bearer_token(authorization)
+    if token:
+        expected = config.TIKBOX_ADMIN_TOKEN
+        if expected and _constant_time_equals(token, expected):
+            return
+        logger.warning("Operator auth rejected: bad token")
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    owner_email = config.TIKBOX_OWNER_EMAIL
+    secret = config.TIKBOX_SESSION_SECRET
+    if not _canonical_email(owner_email):
+        logger.warning("Operator auth rejected: owner email not configured")
+        raise HTTPException(status_code=403, detail="Forbidden")
+    if not secret:
+        logger.warning("Operator auth rejected: session secret not configured")
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    cookie = request.cookies.get(SESSION_COOKIE)
+    if not verify_session(cookie, secret, owner_email):
+        logger.warning("Operator auth rejected: missing or invalid session cookie")
+        raise HTTPException(status_code=403, detail="Forbidden")
+
+    if request.method not in _SAFE_METHODS:
+        provided = request.headers.get("X-CSRF-Token", "")
+        expected_csrf = request.cookies.get(CSRF_COOKIE, "")
+        if not _csrf_matches(provided, expected_csrf):
+            logger.warning("Operator auth rejected: CSRF token missing or mismatched")
+            raise HTTPException(status_code=403, detail="Forbidden")
