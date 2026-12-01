@@ -19,11 +19,11 @@ class EventBus:
         # Debounce tracking for gift combos: key = f"{stream_id}:{user_id}:{gift_id}"
         self._pending_combos: Dict[str, Dict[str, Any]] = {}
         self._combo_timers: Dict[str, asyncio.TimerHandle] = {}
-        # repeat_count a debounce flush already credited, per combo key. A combo
-        # that pauses longer than the debounce flushes part of the streak and
-        # then gets its terminal frame, whose repeat_count is cumulative, so the
-        # terminal frame may only dispatch the difference.
-        self._flushed_repeats: Dict[str, int] = {}
+        # repeat_count already credited for the streak under a combo key. A
+        # streak that pauses longer than the debounce flushes part of it, and
+        # repeat_count is the streak's running total, so any later frame for the
+        # same streak may only dispatch what that record has not already paid.
+        self._credited_repeats: Dict[str, int] = {}
         self._lock = asyncio.Lock()
 
     def _combo_key(self, event: TikTokEvent) -> str:
@@ -32,6 +32,24 @@ class EventBus:
         # credits the wrong stream and drops the other's buffer.
         user = event.user_id or event.username
         return f"{event.stream_id or 'default'}:{user}:{event.data.get('gift_id', 0)}"
+
+    @staticmethod
+    def _credited_remainder(event: TikTokEvent, credited: int) -> TikTokEvent:
+        """The part of ``event`` that is not already paid for.
+
+        ``repeat_count`` is the streak's own running total, so a frame that
+        continues a streak already credited up to ``credited`` gifts carries
+        only ``repeat_count - credited`` new gifts. A count at or below
+        ``credited`` cannot continue that streak -- its own later frames are
+        always higher -- so it is a new streak that reused the key, and it is
+        credited in full rather than dropped.
+        """
+        total = int(event.data.get("repeat_count", 1) or 1)
+        if not credited or total <= credited:
+            return event
+        adjusted = event.model_copy(deep=True)
+        adjusted.data["repeat_count"] = total - credited
+        return adjusted
 
     def register_callback(self, cb: Callable[[TikTokEvent], Any]) -> None:
         self.callbacks.append(cb)
@@ -67,27 +85,20 @@ class EventBus:
                 if handle:
                     handle.cancel()
                 self._pending_combos.pop(combo_key, None)
-                flushed = self._flushed_repeats.pop(combo_key, 0)
-            if flushed:
-                # The flush already credited ``flushed`` repeats and this frame
-                # carries the cumulative count, so dispatch only the remainder.
-                terminal_repeat = int(event.data.get("repeat_count", 1) or 1)
-                remainder = terminal_repeat - flushed
-                if remainder <= 0:
-                    return
-                event = event.model_copy(deep=True)
-                event.data["repeat_count"] = remainder
+                credited = self._credited_repeats.pop(combo_key, 0)
+            event = self._credited_remainder(event, credited)
         await self._dispatch_event(event)
 
     async def _buffer_gift_combo(self, event: TikTokEvent, combo_key: Optional[str] = None) -> None:
         async with self._lock:
             combo_key = combo_key or self._combo_key(event)
-            # repeat_count is cumulative inside one combo, so a count that went
-            # backwards can only be a new combo reusing the key. Drop the stale
-            # flush record instead of letting it swallow this combo's credit.
-            flushed = self._flushed_repeats.get(combo_key, 0)
-            if flushed and int(event.data.get("repeat_count", 1) or 1) < flushed:
-                self._flushed_repeats.pop(combo_key, None)
+            # repeat_count is the streak's running total, so a count at or below
+            # what the key already credited cannot continue that streak: a new
+            # combo reused the key. Drop the stale record so it cannot swallow
+            # (or shrink) this combo's credit.
+            credited = self._credited_repeats.get(combo_key, 0)
+            if credited and int(event.data.get("repeat_count", 1) or 1) <= credited:
+                self._credited_repeats.pop(combo_key, None)
 
             # Cancel existing timer if any
             if combo_key in self._combo_timers:
@@ -116,11 +127,11 @@ class EventBus:
             self._combo_timers.pop(combo_key, None)
             if event:
                 event.data["repeat_end"] = True
-                # Remember what this flush credited so the combo's terminal
-                # frame, if one ever arrives, only dispatches the difference.
-                self._flushed_repeats[combo_key] = int(
-                    event.data.get("repeat_count", 1) or 1
-                )
+                total = int(event.data.get("repeat_count", 1) or 1)
+                # A flush is a dispatch like any other: it pays only what this
+                # streak has not paid yet, and records the running total.
+                event = self._credited_remainder(event, self._credited_repeats.get(combo_key, 0))
+                self._credited_repeats[combo_key] = total
                 await self._dispatch_event(event)
 
     async def _dispatch_event(self, event: TikTokEvent) -> None:
