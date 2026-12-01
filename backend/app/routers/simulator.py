@@ -141,7 +141,10 @@ async def simulate_gift(req: SimulateGiftRequest):
         "combo_count": req.combo_count,
         "repeat_end": not req.is_streak,
         "gift_type": 2 if req.is_streak else 1,
-        "icon_url": f"https://tikbox.therealalexv.com/icons/gifts/{req.gift_name.lower().replace(' ', '_')}.png"
+        "icon_url": f"https://tikbox.therealalexv.com/icons/gifts/{req.gift_name.lower().replace(' ', '_')}.png",
+        # 0 = none, 1 = follower, 2 = mutual friend. 0 and missing both mean
+        # unknown; this is a display badge and nothing may gate on it.
+        "follow_role": req.follow_role
     }
 
     event = TikTokEvent(
@@ -177,7 +180,8 @@ async def simulate_chat(req: SimulateChatRequest):
         "comment": req.comment,
         "is_command": is_cmd,
         "command": cmd_name,
-        "command_args": cmd_args
+        "command_args": cmd_args,
+        "follow_role": req.follow_role
     }
 
     event = TikTokEvent(
@@ -199,7 +203,8 @@ async def simulate_chat(req: SimulateChatRequest):
 async def simulate_like(req: SimulateLikeRequest):
     like_data = {
         "like_count": req.like_count,
-        "total_likes": req.like_count
+        "total_likes": req.like_count,
+        "follow_role": req.follow_role
     }
 
     event = TikTokEvent(

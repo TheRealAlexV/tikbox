@@ -100,15 +100,18 @@ class SimulateGiftRequest(BaseModel):
     diamond_count: Optional[int] = None
     combo_count: int = 1
     is_streak: bool = False
+    follow_role: int = 0
 
 class SimulateChatRequest(BaseModel):
     username: str = "ChatSimUser"
     user_id: Optional[str] = "sim_chat_123"
     comment: str = "!help"
+    follow_role: int = 0
 
 class SimulateLikeRequest(BaseModel):
     username: str = "LikeSimUser"
     like_count: int = 15
+    follow_role: int = 0
 
 class SimulateFollowRequest(BaseModel):
     username: str = "FollowSimUser"

@@ -135,3 +135,20 @@ def test_record_event_in_db_persists_stream_id(client):
 
     assert rows[scoped.id] == "stream_two"
     assert rows[legacy.id] == "default"
+
+
+@pytest.mark.parametrize("endpoint,payload", [
+    ("/api/simulator/gift", {"username": "BadgeGifter", "user_id": "badge_gift_1"}),
+    ("/api/simulator/chat", {"username": "BadgeChatter", "user_id": "badge_chat_1", "comment": "hi"}),
+    ("/api/simulator/like", {"username": "BadgeLiker"}),
+])
+def test_simulated_events_carry_follow_role(client, endpoint, payload):
+    """The downstream badge needs follow_role from every simulator event type."""
+    default_resp = client.post(endpoint, json=payload)
+    assert default_resp.status_code == 200
+    assert default_resp.json()["data"]["follow_role"] == 0
+
+    mutual = dict(payload, follow_role=2)
+    mutual_resp = client.post(endpoint, json=mutual)
+    assert mutual_resp.status_code == 200
+    assert mutual_resp.json()["data"]["follow_role"] == 2
