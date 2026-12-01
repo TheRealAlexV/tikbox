@@ -132,7 +132,18 @@ function parseRoutes(dir) {
       if (!m) return;
       const prefix = prefixes[m[1]];
       if (prefix === undefined) return;
-      routes.set(`${m[2].toUpperCase()} ${prefix}${m[3]}`, `${file}:${i + 1}`);
+      // The decorator is only a real route if a def follows it. Skip further
+      // decorators and blank lines; the first def is the handler.
+      let handler = null;
+      for (let j = i + 1; j < lines.length; j++) {
+        const t = lines[j].trim();
+        if (t === '' || t.startsWith('@')) continue;
+        const d = /^(?:async\s+)?def\s+(\w+)/.exec(t);
+        if (d) handler = d[1];
+        break;
+      }
+      if (!handler) return;
+      routes.set(`${m[2].toUpperCase()} ${prefix}${m[3]}`, { file, handler });
     });
   }
   return routes;
@@ -145,16 +156,16 @@ check(declared.length === manifest.Actions.length, `ROUTES has ${declared.length
 for (const action of manifest.Actions) {
   check(!!TikBox.ROUTES[action.UUID], `${action.UUID} has no declared route`);
 }
-for (const [uuid, [method, routePath, source]] of declared) {
+// Match by content, not by line. parseRoutes keys each decorator on its exact
+// method and path, so a deleted route, a changed method or a changed path all
+// drop the key and fail here. Inserting lines above a route cannot.
+for (const [uuid, [method, routePath]] of declared) {
   const key = `${method} ${routePath}`;
-  check(routerRoutes.has(key), `${uuid} targets ${key}, which does not exist in backend/app/routers/`);
-  // the file:line claim must land on a decorator for that route, not a guess
-  const [file, lineNo] = source.split(':');
-  const srcLines = fs.readFileSync(path.join(ROUTERS_DIR, file), 'utf8').split('\n');
-  const line = srcLines[Number(lineNo) - 1] || '';
-  check(line.includes('@') && line.includes(`.${method.toLowerCase()}(`), `${uuid}: ${source} is not a ${method} decorator (got ${JSON.stringify(line.trim())})`);
-  const tail = routePath.split('/').slice(-1)[0];
-  check(line.includes(tail), `${uuid}: ${source} does not declare .../${tail}`);
+  check(routerRoutes.has(key), `${uuid} targets ${key}, which no router declares`);
+  const { file, handler } = routerRoutes.get(key);
+  check(fs.existsSync(path.join(ROUTERS_DIR, file)),
+    `${uuid}: ${key} is declared in ${file}, which is missing from backend/app/routers/`);
+  check(!!handler, `${uuid}: ${key} in ${file} has no handler function below its decorator`);
 }
 console.log(`   ✔ ${declared.length} actions bound to ${new Set(declared.map((d) => d[1][1])).size} real routes`);
 

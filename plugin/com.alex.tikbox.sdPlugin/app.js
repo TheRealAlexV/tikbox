@@ -6,8 +6,10 @@
  * it in Node touches no browser API.
  *
  * Every action below is bound to a route that exists in backend/app/routers/.
- * The route file:line for each one is recorded in ROUTES so the test suite can
- * prove that no key is a dead key.
+ * ROUTES records the HTTP method and path so the test suite can prove that no
+ * key is a dead key. It deliberately holds no file or line number: the test
+ * matches the decorator by method and path, so inserting code above a route
+ * never invalidates this table.
  */
 (function (root) {
   'use strict';
@@ -76,51 +78,52 @@
   let config = Object.assign({}, DEFAULT_CONFIG);
   let tokenConfigured = false;
 
-  // Every route this plugin can press, with the source that proves it exists.
+  // Every route this plugin can press. The suite proves each one exists by
+  // matching method and path in backend/app/routers/, not a line number.
   const ROUTES = {
-    'com.alex.tikbox.connect': ['GET', '/api/ingest/status', 'ingest.py:21'],
-    'com.alex.tikbox.ttsmute': ['GET', '/api/v1/tts/mute', 'tts.py:270'],
-    'com.alex.tikbox.ttsskip': ['POST', '/api/v1/tts/skip', 'tts.py:73'],
-    'com.alex.tikbox.simulate': ['POST', '/api/simulator/events/batch', 'simulator.py:30'],
-    'com.alex.tikbox.clearoverlays': ['POST', '/api/overlay/clear', 'overlay.py:148'],
-    'com.alex.tikbox.timercontrol': ['POST', '/api/overlay/timer/extend', 'overlay.py:163'],
-    'com.alex.tikbox.timeradd': ['POST', '/api/overlay/timer/extend', 'overlay.py:163'],
-    'com.alex.tikbox.wheelspin': ['POST', '/api/overlay/wheel/spin', 'overlay.py:168'],
-    'com.alex.tikbox.songnext': ['POST', '/api/jockeybox/skip', 'jockeybox.py:102'],
-    'com.alex.tikbox.songpause': ['POST', '/api/jockeybox/toggle-pause', 'jockeybox.py:118'],
-    'com.alex.tikbox.thronereset': ['POST', '/api/overlay/throne/reset', 'overlay.py:158'],
-    'com.alex.tikbox.throneclaim': ['POST', '/api/actions/throne/claim', 'actions.py:102'],
-    'com.alex.tikbox.auctiontoggle': ['POST', '/api/overlay/auction/toggle', 'overlay.py:173'],
-    'com.alex.tikbox.auctionstart': ['POST', '/api/actions/auction/start', 'actions.py:75'],
-    'com.alex.tikbox.smartplug': ['POST', '/api/homeassistant/call_service', 'homeassistant.py:79'],
-    'com.alex.tikbox.haentity': ['POST', '/api/homeassistant/call_service', 'homeassistant.py:79'],
-    'com.alex.tikbox.rotatornext': ['POST', '/api/overlay/rotator/next', 'overlay.py:153'],
-    'com.alex.tikbox.goalprogress': ['POST', '/api/actions/goals/update', 'actions.py:122'],
-    'com.alex.tikbox.pointstopup': ['POST', '/api/points/{user_id}/adjust', 'points.py:48'],
-    'com.alex.tikbox.simgift': ['POST', '/api/simulator/gift', 'simulator.py:130'],
-    'com.alex.tikbox.simfollow': ['POST', '/api/simulator/follow', 'simulator.py:261'],
-    'com.alex.tikbox.simlike': ['POST', '/api/simulator/like', 'simulator.py:197'],
-    'com.alex.tikbox.simchat': ['POST', '/api/simulator/chat', 'simulator.py:165'],
-    'com.alex.tikbox.sceneswitch': ['POST', '/api/actions/trigger', 'actions.py:48'],
-    'com.alex.tikbox.webhookfire': ['POST', '/api/actions/trigger', 'actions.py:48'],
-    'com.alex.tikbox.overlayvis': ['POST', '/api/overlay/visibility', 'overlay.py:110'],
-    'com.alex.tikbox.auctioncancel': ['POST', '/api/actions/auction/cancel', 'actions.py:176'],
-    'com.alex.tikbox.thronecrown': ['POST', '/api/actions/throne/crown', 'actions.py:214'],
-    'com.alex.tikbox.ttsblacklist': ['POST', '/api/v1/tts/blacklist/enabled', 'tts.py:240'],
-    'com.alex.tikbox.alertstest': ['POST', '/api/alerts/test', 'alerts.py:118'],
-    'com.alex.tikbox.goalreset': ['POST', '/api/actions/goals/reset', 'actions.py:160'],
-    'com.alex.tikbox.auctionextend': ['POST', '/api/actions/auction/extend', 'actions.py:199'],
-    'com.alex.tikbox.ttsvoice': ['POST', '/api/v1/tts/voice', 'tts.py:215'],
-    'com.alex.tikbox.ttsclear': ['POST', '/api/v1/tts/queue/clear', 'tts.py:253'],
-    'com.alex.tikbox.simclear': ['POST', '/api/simulator/events/clear', 'simulator.py:219'],
-    'com.alex.tikbox.alertsmute': ['POST', '/api/alerts/mute', 'alerts.py:98'],
-    'com.alex.tikbox.alertsvolume': ['POST', '/api/alerts/volume', 'alerts.py:108'],
-    'com.alex.tikbox.eventfeedclear': ['POST', '/api/overlay/eventfeed/clear', 'overlay.py:182'],
-    'com.alex.tikbox.eventfeedpause': ['POST', '/api/overlay/eventfeed/pause', 'overlay.py:187'],
-    'com.alex.tikbox.auctionclose': ['POST', '/api/actions/auction/close', 'actions.py:186'],
-    'com.alex.tikbox.wheelreset': ['POST', '/api/actions/wheel/reset', 'actions.py:169'],
-    'com.alex.tikbox.rotatorpause': ['POST', '/api/overlay/rotator/pause', 'overlay.py:192'],
-    'com.alex.tikbox.seasonreset': ['POST', '/api/points/season/reset', 'points.py:96']
+    'com.alex.tikbox.connect': ['GET', '/api/ingest/status'],
+    'com.alex.tikbox.ttsmute': ['GET', '/api/v1/tts/mute'],
+    'com.alex.tikbox.ttsskip': ['POST', '/api/v1/tts/skip'],
+    'com.alex.tikbox.simulate': ['POST', '/api/simulator/events/batch'],
+    'com.alex.tikbox.clearoverlays': ['POST', '/api/overlay/clear'],
+    'com.alex.tikbox.timercontrol': ['POST', '/api/overlay/timer/extend'],
+    'com.alex.tikbox.timeradd': ['POST', '/api/overlay/timer/extend'],
+    'com.alex.tikbox.wheelspin': ['POST', '/api/overlay/wheel/spin'],
+    'com.alex.tikbox.songnext': ['POST', '/api/jockeybox/skip'],
+    'com.alex.tikbox.songpause': ['POST', '/api/jockeybox/toggle-pause'],
+    'com.alex.tikbox.thronereset': ['POST', '/api/overlay/throne/reset'],
+    'com.alex.tikbox.throneclaim': ['POST', '/api/actions/throne/claim'],
+    'com.alex.tikbox.auctiontoggle': ['POST', '/api/overlay/auction/toggle'],
+    'com.alex.tikbox.auctionstart': ['POST', '/api/actions/auction/start'],
+    'com.alex.tikbox.smartplug': ['POST', '/api/homeassistant/call_service'],
+    'com.alex.tikbox.haentity': ['POST', '/api/homeassistant/call_service'],
+    'com.alex.tikbox.rotatornext': ['POST', '/api/overlay/rotator/next'],
+    'com.alex.tikbox.goalprogress': ['POST', '/api/actions/goals/update'],
+    'com.alex.tikbox.pointstopup': ['POST', '/api/points/{user_id}/adjust'],
+    'com.alex.tikbox.simgift': ['POST', '/api/simulator/gift'],
+    'com.alex.tikbox.simfollow': ['POST', '/api/simulator/follow'],
+    'com.alex.tikbox.simlike': ['POST', '/api/simulator/like'],
+    'com.alex.tikbox.simchat': ['POST', '/api/simulator/chat'],
+    'com.alex.tikbox.sceneswitch': ['POST', '/api/actions/trigger'],
+    'com.alex.tikbox.webhookfire': ['POST', '/api/actions/trigger'],
+    'com.alex.tikbox.overlayvis': ['POST', '/api/overlay/visibility'],
+    'com.alex.tikbox.auctioncancel': ['POST', '/api/actions/auction/cancel'],
+    'com.alex.tikbox.thronecrown': ['POST', '/api/actions/throne/crown'],
+    'com.alex.tikbox.ttsblacklist': ['POST', '/api/v1/tts/blacklist/enabled'],
+    'com.alex.tikbox.alertstest': ['POST', '/api/alerts/test'],
+    'com.alex.tikbox.goalreset': ['POST', '/api/actions/goals/reset'],
+    'com.alex.tikbox.auctionextend': ['POST', '/api/actions/auction/extend'],
+    'com.alex.tikbox.ttsvoice': ['POST', '/api/v1/tts/voice'],
+    'com.alex.tikbox.ttsclear': ['POST', '/api/v1/tts/queue/clear'],
+    'com.alex.tikbox.simclear': ['POST', '/api/simulator/events/clear'],
+    'com.alex.tikbox.alertsmute': ['POST', '/api/alerts/mute'],
+    'com.alex.tikbox.alertsvolume': ['POST', '/api/alerts/volume'],
+    'com.alex.tikbox.eventfeedclear': ['POST', '/api/overlay/eventfeed/clear'],
+    'com.alex.tikbox.eventfeedpause': ['POST', '/api/overlay/eventfeed/pause'],
+    'com.alex.tikbox.auctionclose': ['POST', '/api/actions/auction/close'],
+    'com.alex.tikbox.wheelreset': ['POST', '/api/actions/wheel/reset'],
+    'com.alex.tikbox.rotatorpause': ['POST', '/api/overlay/rotator/pause'],
+    'com.alex.tikbox.seasonreset': ['POST', '/api/points/season/reset']
   };
 
   // Secrets that must never reach a log line.
