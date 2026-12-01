@@ -10,6 +10,7 @@ the negative as well: nothing lands on "default".
 
 import json
 import time
+from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
@@ -82,3 +83,38 @@ def test_live_gift_credits_the_stream_it_came_from(client):
     # 500 diamonds at the default multiplier of 10.
     assert _wait_for(5000, STREAM), _points(STREAM)
     assert _points("default") == 0
+
+
+def test_live_chat_event_scoped_to_stream_updates_points_row_only_on_that_stream(client):
+    """An event on 'alpha' creates/updates user_points on 'alpha', not 'default'."""
+    user_id = f"stream_scope_chat_{time.time_ns()}"
+    frame = {
+        "event_type": "chat",
+        "timestamp": time.time(),
+        "user_id": user_id,
+        "username": "chatter_alpha",
+        "display_name": "Chatter Alpha",
+        "stream_id": "alpha",
+        "data": {"comment": "hello from alpha"},
+    }
+    with client.websocket_connect(
+        "/ingest", headers={"Authorization": f"Bearer {INGEST_TOKEN}"}
+    ) as ws:
+        ws.send_text(json.dumps(frame))
+
+    # Give websocket handler time to process record_event_in_db
+    time.sleep(0.1)
+
+    with closing(get_connection()) as conn:
+        alpha_row = conn.execute(
+            "SELECT user_id, username FROM user_points WHERE stream_id = 'alpha' AND user_id = ?",
+            (user_id,),
+        ).fetchone()
+        default_row = conn.execute(
+            "SELECT user_id FROM user_points WHERE stream_id = 'default' AND user_id = ?",
+            (user_id,),
+        ).fetchone()
+
+    assert alpha_row is not None
+    assert alpha_row["username"] == "chatter_alpha"
+    assert default_row is None

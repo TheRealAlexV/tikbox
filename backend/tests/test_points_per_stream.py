@@ -12,7 +12,7 @@ Covered here:
   * balances and leaderboards are isolated per stream while the unscoped board
     is the all-stream SUM,
   * an unscoped gift credits exactly the points it always did,
-  * the simulator's legacy ``ON CONFLICT(user_id)`` upsert still works.
+  * the simulator's ``ON CONFLICT(stream_id, user_id)`` upsert works.
 """
 
 import sqlite3
@@ -293,26 +293,26 @@ def test_leaderboard_route_is_public_and_filters_by_stream(tmp_path, monkeypatch
     assert [(row["user_id"], row["points"]) for row in alpha.json()] == [("z", 300)]
 
 
-def test_simulator_upsert_still_matches_a_unique_key(tmp_path):
-    """routers/simulator.py upserts with ON CONFLICT(user_id); it must keep working."""
+def test_simulator_upsert_matches_composite_key(tmp_path):
+    """routers/simulator.py upserts with ON CONFLICT(stream_id, user_id)."""
     path = str(tmp_path / "sim.db")
     init_db(path)
     sql = """
-        INSERT INTO user_points (user_id, username, display_name, points, total_diamonds_gifted, last_seen)
-        VALUES (?, ?, ?, 0, 0, ?)
-        ON CONFLICT(user_id) DO UPDATE SET
+        INSERT INTO user_points (stream_id, user_id, username, display_name, points, total_diamonds_gifted, last_seen)
+        VALUES (?, ?, ?, ?, 0, 0, ?)
+        ON CONFLICT(stream_id, user_id) DO UPDATE SET
             username=excluded.username,
             display_name=excluded.display_name,
             last_seen=excluded.last_seen
     """
     conn = get_connection(path)
     try:
-        conn.execute(sql, ("sim_u", "sim_user", "Sim User", 1.0))
-        conn.execute(sql, ("sim_u", "sim_user2", "Sim User 2", 2.0))
+        conn.execute(sql, ("alpha", "sim_u", "sim_user", "Sim User", 1.0))
+        conn.execute(sql, ("alpha", "sim_u", "sim_user2", "Sim User 2", 2.0))
         conn.commit()
         rows = conn.execute("SELECT stream_id, user_id, username FROM user_points").fetchall()
         assert [(r["stream_id"], r["user_id"], r["username"]) for r in rows] == [
-            ("default", "sim_u", "sim_user2")
+            ("alpha", "sim_u", "sim_user2")
         ]
     finally:
         conn.close()

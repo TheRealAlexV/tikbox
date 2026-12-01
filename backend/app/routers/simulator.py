@@ -115,14 +115,14 @@ def record_event_in_db(event: TikTokEvent):
         if event.user_id and event.username:
             cursor.execute(
                 """
-                INSERT INTO user_points (user_id, username, display_name, points, total_diamonds_gifted, last_seen)
-                VALUES (?, ?, ?, 0, 0, ?)
-                ON CONFLICT(user_id) DO UPDATE SET
+                INSERT INTO user_points (stream_id, user_id, username, display_name, points, total_diamonds_gifted, last_seen)
+                VALUES (?, ?, ?, ?, 0, 0, ?)
+                ON CONFLICT(stream_id, user_id) DO UPDATE SET
                     username=excluded.username,
                     display_name=excluded.display_name,
                     last_seen=excluded.last_seen;
                 """,
-                (event.user_id, event.username, event.display_name or event.username, event.timestamp)
+                (event.stream_id or "default", event.user_id, event.username, event.display_name or event.username, event.timestamp)
             )
         conn.commit()
     finally:

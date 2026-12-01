@@ -1,5 +1,4 @@
 import os
-import re
 import sqlite3
 import json
 import logging
@@ -60,8 +59,6 @@ _PER_STREAM_REBUILDS = (
         ("user_id", "streak_count", "highest_combo", "badges", "level", "xp"),
     ),
 )
-
-_LEGACY_USER_CONFLICT = re.compile(r"ON\s+CONFLICT\s*\(\s*user_id\s*\)", re.IGNORECASE)
 
 
 def _meta_value(conn: sqlite3.Connection, key: str) -> Any:
@@ -161,44 +158,6 @@ def migrate_points_per_stream(
     )
     return True
 
-
-def _rewrite_points_upsert(conn: sqlite3.Connection, sql: Any) -> Any:
-    """Retarget a legacy ``ON CONFLICT(user_id)`` upsert onto the composite key.
-
-    ``routers/simulator.py`` (out of scope for this phase) inserts with
-    ``ON CONFLICT(user_id)``. SQLite rejects a conflict target that does not
-    match a unique index, and after the rebuild user_id alone is no longer one.
-    The rewrite fires only on that exact clause, only for string SQL, and only
-    once the table actually carries stream_id; every other statement, and every
-    pre-migration database, passes through untouched.
-    """
-    if not isinstance(sql, str) or "ON CONFLICT" not in sql.upper():
-        return sql
-    scoped = getattr(conn, "_txt_points_scoped", None)
-    if scoped is None:
-        scoped = "stream_id" in {
-            row[1]
-            for row in sqlite3.Connection.execute(
-                conn, "PRAGMA table_info(user_points)"
-            ).fetchall()
-        }
-        conn._txt_points_scoped = scoped
-    if not scoped:
-        return sql
-    return _LEGACY_USER_CONFLICT.sub("ON CONFLICT(stream_id, user_id)", sql)
-
-
-class _CompatCursor(sqlite3.Cursor):
-    def execute(self, sql, parameters=()):  # noqa: D401 - mirrors sqlite3 API
-        return super().execute(_rewrite_points_upsert(self.connection, sql), parameters)
-
-
-class _CompatConnection(sqlite3.Connection):
-    def cursor(self, factory=_CompatCursor):
-        return super().cursor(factory=factory)
-
-    def execute(self, sql, parameters=()):
-        return super().execute(_rewrite_points_upsert(self, sql), parameters)
 
 def init_db(db_path: str = DB_PATH) -> None:
     os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
@@ -442,7 +401,7 @@ def init_db(db_path: str = DB_PATH) -> None:
 
 def get_connection(db_path: str = DB_PATH) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
-    conn = sqlite3.connect(db_path, factory=_CompatConnection)
+    conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
