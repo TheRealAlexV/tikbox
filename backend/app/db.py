@@ -245,9 +245,9 @@ def init_db(db_path: str = DB_PATH) -> None:
 
         # Schema version, so the next migration can read where it is instead of
         # inferring it from column probes. Never downgrade a newer value.
-        # A database created fresh at the current shape records no migration, so
-        # it stays at the last migration it actually applied; the per-stream
-        # rebuild below is the one that writes 5.
+        # A database created fresh at the current shape is already at 5, the
+        # same value the per-stream rebuild below writes, so fresh and migrated
+        # databases agree about where they are.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS schema_meta (
                 key TEXT PRIMARY KEY,
@@ -255,9 +255,9 @@ def init_db(db_path: str = DB_PATH) -> None:
             );
         """)
         cursor.execute(
-            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '4') "
+            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '5') "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value "
-            "WHERE CAST(schema_meta.value AS INTEGER) < 4"
+            "WHERE CAST(schema_meta.value AS INTEGER) < 5"
         )
 
         # Streams. The id 'default' is load-bearing: an absent stream_id maps to

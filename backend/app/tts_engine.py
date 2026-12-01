@@ -868,6 +868,14 @@ def resolve_viewer_privileges(
     """
     Returns (roles, diamonds_gifted) for a viewer, from the database only.
 
+    Privileges are a property of the viewer's history, not of one stream. Points
+    and gamification rows are keyed ``(stream_id, user_id)`` since schema 5, so
+    a viewer can hold one row per stream; both values are therefore aggregated
+    over every row the viewer owns -- diamonds summed, badges unioned -- instead
+    of read from whichever row the database happens to return first. A patron's
+    gift-threshold exemption and a moderator's role then hold whichever stream a
+    TTS request arrives on, and the answer is deterministic.
+
     Unknown viewers get zero privilege and zero diamonds (fail closed).
     """
     if not unique_id:
@@ -875,27 +883,40 @@ def resolve_viewer_privileges(
     try:
         with get_connection(db_path) if db_path else get_connection() as conn:
             cursor = conn.cursor()
+            # Exact user_id match wins over a username match, then the lowest
+            # user_id, so the canonical identity never depends on row order.
             cursor.execute(
-                "SELECT user_id, total_diamonds_gifted FROM user_points WHERE user_id = ? OR username = ?",
-                (unique_id, unique_id),
+                "SELECT user_id, SUM(total_diamonds_gifted) AS total_diamonds_gifted "
+                "FROM user_points WHERE user_id = ? OR username = ? "
+                "GROUP BY user_id "
+                "ORDER BY CASE WHEN user_id = ? THEN 0 ELSE 1 END, user_id "
+                "LIMIT 1",
+                (unique_id, unique_id, unique_id),
             )
             row = cursor.fetchone()
             diamonds = int(row["total_diamonds_gifted"] or 0) if row else 0
             user_id = row["user_id"] if row else unique_id
 
-            cursor.execute("SELECT badges FROM gamification WHERE user_id = ?", (user_id,))
-            badge_row = cursor.fetchone()
+            cursor.execute(
+                "SELECT badges FROM gamification WHERE user_id = ? ORDER BY stream_id",
+                (user_id,),
+            )
             roles: List[str] = []
-            if badge_row and badge_row["badges"]:
+            for badge_row in cursor.fetchall():
+                if not badge_row["badges"]:
+                    continue
                 try:
                     badges = json.loads(badge_row["badges"])
                 except Exception:
                     badges = []
                 if isinstance(badges, list):
-                    roles = [
-                        b.lower() for b in badges
-                        if isinstance(b, str) and b.lower() in KNOWN_PRIVILEGE_ROLES
-                    ]
+                    for b in badges:
+                        if (
+                            isinstance(b, str)
+                            and b.lower() in KNOWN_PRIVILEGE_ROLES
+                            and b.lower() not in roles
+                        ):
+                            roles.append(b.lower())
             return roles, diamonds
     except Exception as e:
         logger.warning(f"Could not resolve viewer privileges for {unique_id}: {e}")
