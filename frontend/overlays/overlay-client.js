@@ -57,11 +57,68 @@ function applyOverlayVisibility(doc, visible) {
   if (el && el.style) el.style.visibility = visibilityStyle(visible);
 }
 
+/**
+ * Control frames: operator state every overlay must follow, whatever stream it
+ * shows. They carry no stream_id today, but a page scoped to one stream must
+ * never lose its visibility/mute/volume/status updates even if one ever does.
+ */
+const CONTROL_FRAMES = new Set([
+  'overlay_visibility',
+  'alerts_mute',
+  'alerts_volume',
+  'clear_overlays',
+  'state',
+  'status',
+  'ping',
+  'pong',
+]);
+
+/**
+ * Read `?stream=` once from a location's search string.
+ *
+ * Absent, empty or ``all`` means unscoped -- the compatibility rule that keeps
+ * an existing OBS browser source working, and never blank, once a second stream
+ * exists. Any other value is a stream id to scope to.
+ */
+function readStreamScope(search) {
+  let raw = null;
+  try {
+    raw = new URLSearchParams(search || '').get('stream');
+  } catch (e) {
+    raw = null;
+  }
+  raw = (raw || '').trim();
+  if (!raw || raw === 'all') return null;
+  return raw;
+}
+
+/**
+ * Decide whether a frame belongs on a page scoped to ``scope``.
+ *
+ * ``scope`` null (no parameter / ``all``) accepts everything: the unscoped page
+ * behaves exactly as before. Otherwise a frame passes when it carries no
+ * ``stream_id`` (old daemon, or a control frame) or when the id matches.
+ * Control frames are never dropped, whatever their shape.
+ */
+function acceptsStreamFrame(msg, scope) {
+  if (!scope || scope === 'all') return true;
+  if (!msg || typeof msg !== 'object') return true;
+  const type = msg.event_type || msg.type;
+  if (type && CONTROL_FRAMES.has(type)) return true;
+  if (!msg.stream_id) return true;
+  return msg.stream_id === scope;
+}
+
 class TikBoxOverlay {
   constructor(options = {}) {
     this.wsUrl = resolveWsUrl(
       options.wsUrl,
       typeof window !== 'undefined' ? window.location : undefined
+    );
+    // Client-side stream scoping. The backend broadcasts every event to every
+    // client on purpose; the page decides which stream it follows.
+    this.stream = readStreamScope(
+      typeof window !== 'undefined' && window.location ? window.location.search : ''
     );
     this.handlers = {};
     this.reconnectInterval = options.reconnectInterval || 3000;
@@ -74,7 +131,27 @@ class TikBoxOverlay {
     this.muted = false;
     this.visibility = true;
     this.installVisibility();
+    this.showStreamBadge();
     this.init();
+  }
+
+  /**
+   * Label the corner with the stream this page follows, so two OBS browser
+   * sources can be told apart at a glance. Scoped pages only: an unscoped page
+   * looks exactly as it does today. Purely visual -- no widget geometry changes.
+   */
+  showStreamBadge() {
+    if (!this.stream || typeof document === 'undefined' || !document.body) return this;
+    const tag = document.createElement('div');
+    tag.textContent = `stream: ${this.stream}`;
+    tag.setAttribute('data-tikbox-stream', this.stream);
+    tag.style.cssText =
+      'position:fixed;right:.5rem;bottom:.5rem;z-index:2147483647;' +
+      'font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;letter-spacing:.04em;' +
+      'color:#fff;background:rgba(0,0,0,.55);padding:.15rem .4rem;border-radius:3px;' +
+      'pointer-events:none;user-select:none;';
+    document.body.appendChild(tag);
+    return this;
   }
 
   /**
@@ -168,6 +245,9 @@ class TikBoxOverlay {
   }
 
   handleMessage(msg) {
+    // One stream per page: drop frames that belong to another stream before any
+    // handler sees them, wildcard included.
+    if (!acceptsStreamFrame(msg, this.stream)) return;
     const eventType = msg.event_type || msg.type;
     if (this.handlers['*']) {
       this.handlers['*'].forEach(cb => cb(msg));
@@ -337,7 +417,17 @@ if (typeof window !== 'undefined') {
   window.TikBoxSafe = TikBoxSafe;
   window.resolveWsUrl = resolveWsUrl;
   window.visibilityStyle = visibilityStyle;
+  window.readStreamScope = readStreamScope;
+  window.acceptsStreamFrame = acceptsStreamFrame;
 }
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { TikBoxOverlay, TikBoxSafe, resolveWsUrl, visibilityStyle, applyOverlayVisibility };
+  module.exports = {
+    TikBoxOverlay,
+    TikBoxSafe,
+    resolveWsUrl,
+    visibilityStyle,
+    applyOverlayVisibility,
+    readStreamScope,
+    acceptsStreamFrame,
+  };
 }

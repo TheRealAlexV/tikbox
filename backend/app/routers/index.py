@@ -186,7 +186,28 @@ def _escape(value: str) -> str:
     return html.escape(value, quote=True)
 
 
-def _render_page(version: str, state: str, uptime: str) -> str:
+def _stream_names() -> list[tuple[str, str]]:
+    """(id, display_name) for every configured stream, ordered as the API orders them.
+
+    The link list is per stream because the overlay page is where stream scoping
+    starts: each link carries ``?stream=<id>`` and the client filters on it. A
+    broken or missing DB must never take the front page down, so a failed read
+    degrades to no per-stream groups -- the unscoped links above them still work.
+    """
+    try:
+        from ..db import get_connection
+
+        with get_connection() as conn:
+            rows = conn.execute(
+                "SELECT id, display_name FROM streams ORDER BY sort_order, id"
+            ).fetchall()
+        return [(str(row["id"]), str(row["display_name"] or row["id"])) for row in rows]
+    except Exception:  # noqa: BLE001 - the index must survive a broken stream read
+        logger.exception("stream read failed while rendering the index page")
+        return []
+
+
+def _render_page(version: str, state: str, uptime: str, streams: list[tuple[str, str]] | None = None) -> str:
     names = sorted(overlay.OVERLAY_WIDGETS)
     rows = "\n".join(
         "        <li>"
@@ -197,6 +218,28 @@ def _render_page(version: str, state: str, uptime: str) -> str:
         for name in names
     )
     count = f"{len(names)} overlays"
+
+    # Per-stream groups, rendered AFTER the unscoped list so every bookmark and
+    # every existing OBS source keeps its exact URL and position.
+    groups = ""
+    for stream_id, display_name in streams or []:
+        scoped = "\n".join(
+            "        <li>"
+            f'<a href="/overlays/{_escape(name)}?stream={_escape(stream_id)}" target="_blank" rel="noopener">'
+            f'<span class="mono ov">{_escape(name)}</span>'
+            f'<span class="mono ov-path">/overlays/{_escape(name)}?stream={_escape(stream_id)}</span>'
+            "</a></li>"
+            for name in names
+        )
+        groups += f"""
+  <div class="head">
+    <h2>Stream: {_escape(display_name)}</h2>
+    <span class="meta">{_escape(stream_id)}</span>
+  </div>
+  <ul class="overlays">
+{scoped}
+  </ul>
+"""
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -229,7 +272,7 @@ def _render_page(version: str, state: str, uptime: str) -> str:
   <ul class="overlays">
 {rows}
   </ul>
-
+{groups}
   <footer>Control lives on the Stream Deck. This page is read-only.</footer>
 </main>
 </body>
@@ -240,7 +283,9 @@ def _render_page(version: str, state: str, uptime: str) -> str:
 @router.get("/", response_class=HTMLResponse, include_in_schema=False)
 async def operator_index() -> HTMLResponse:
     version, state, uptime = await _status()
-    return HTMLResponse(content=_render_page(version, state, uptime), status_code=200)
+    return HTMLResponse(
+        content=_render_page(version, state, uptime, _stream_names()), status_code=200
+    )
 
 
 @router.get("/favicon.ico", include_in_schema=False)
