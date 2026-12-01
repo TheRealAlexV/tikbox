@@ -96,8 +96,8 @@ def record_event_in_db(event: TikTokEvent):
         cursor = conn.cursor()
         cursor.execute(
             """
-            INSERT OR REPLACE INTO events (id, event_type, timestamp, user_id, username, display_name, raw_payload, processed, is_simulated)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+            INSERT OR REPLACE INTO events (id, event_type, timestamp, user_id, username, display_name, raw_payload, processed, is_simulated, stream_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """,
             (
                 event.id,
@@ -108,6 +108,7 @@ def record_event_in_db(event: TikTokEvent):
                 event.display_name,
                 json.dumps(event.model_dump()),
                 1 if event.is_simulated else 0,
+                event.stream_id or "default",
             )
         )
         # Update user points and last seen

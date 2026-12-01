@@ -100,3 +100,38 @@ def test_events_list_and_points_accumulation(client):
     leaderboard = lb_resp.json()
     assert len(leaderboard) > 0
     assert any(user["username"] == "BigSpender" for user in leaderboard)
+
+
+def test_record_event_in_db_persists_stream_id(client):
+    """A simulated event keeps its stream_id in events, not just raw_payload."""
+    from backend.app.models import TikTokEvent
+    from backend.app.routers.simulator import record_event_in_db
+    from backend.app.db import get_connection
+
+    scoped = TikTokEvent(
+        event_type="chat",
+        username="StreamTwoUser",
+        stream_id="stream_two",
+        data={"comment": "hi"},
+    )
+    legacy = TikTokEvent(
+        event_type="chat",
+        username="NoStreamUser",
+        data={"comment": "hi"},
+    )
+    record_event_in_db(scoped)
+    record_event_in_db(legacy)
+
+    conn = get_connection()
+    try:
+        rows = dict(
+            conn.execute(
+                "SELECT id, stream_id FROM events WHERE id IN (?, ?)",
+                (scoped.id, legacy.id),
+            ).fetchall()
+        )
+    finally:
+        conn.close()
+
+    assert rows[scoped.id] == "stream_two"
+    assert rows[legacy.id] == "default"
