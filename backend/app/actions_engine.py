@@ -26,6 +26,21 @@ from .models import SongRequest
 
 logger = logging.getLogger("tikbox.actions_engine")
 
+
+def _known_diamond_count(payload: Dict[str, Any]) -> int:
+    """The gift's real diamond count, or 0 when the frame carries none.
+
+    ``diamond_count`` is the v3 field; ``diamonds`` is the older alias. Null,
+    malformed and negative values are 0 -- never a fabricated price.
+    """
+    raw = payload.get("diamond_count")
+    if raw is None:
+        raw = payload.get("diamonds")
+    try:
+        return max(0, int(raw or 0))
+    except (TypeError, ValueError):
+        return 0
+
 # -------------------------------------------------------------
 # Outbound request guards
 # -------------------------------------------------------------
@@ -202,6 +217,10 @@ class ActionsEngine:
         self.db_path = db_path
         self.song_queue = SongQueueManager(db_path=db_path)
         self.triggers: List[ActionTrigger] = []
+        # Gifts that arrived without a usable diamond count, this session, and
+        # one warning per gift id (see _note_unpriced_gift).
+        self.unpriced_gifts = 0
+        self._unpriced_warned: set = set()
         self._init_default_triggers()
 
     def _init_default_triggers(self):
@@ -371,6 +390,24 @@ class ActionsEngine:
             logger.warning(f"Webhook dispatch error: {e}")
             return {"status": "failed", "error": str(e)}
 
+    def _note_unpriced_gift(self, gift_id: Any, stream_id: str, gift_name: Any = None) -> None:
+        """Count one unpriced gift; warn about each gift id once per session.
+
+        One line per frame would flood a busy stream's log with the same gift,
+        so the warning is deduped by gift id and carries a running count of
+        every unpriced frame -- which is also readable as ``unpriced_gifts``.
+        """
+        self.unpriced_gifts += 1
+        key = str(gift_id) if gift_id is not None else "unknown"
+        if key in self._unpriced_warned:
+            return
+        self._unpriced_warned.add(key)
+        logger.warning(
+            "gift could not be priced: gift_id=%s name=%r stream=%s has no "
+            "diamond count; no points credited (unpriced gifts this session: %d)",
+            key, gift_name, stream_id, self.unpriced_gifts,
+        )
+
     async def process_tiktok_event(self, event_type: str, payload: Dict[str, Any]) -> List[Dict[str, Any]]:
         """
         Processes TikTok events (chat, gift, like, follow, share) through:
@@ -399,12 +436,21 @@ class ActionsEngine:
                     results.append(cmd_res)
 
         elif event_type == "gift":
-            diamonds = int(payload.get("diamond_count", 0) or payload.get("diamonds", 0) or 1)
+            # The gift is priced on the diamond count the daemon actually sent.
+            # The old ``... or 1`` invented a one-diamond price for a gift the
+            # daemon could not price (no gift struct -> null, no count -> 0),
+            # which paid the viewer points for a gift worth nothing on paper and
+            # made the payment impossible to audit. An unpriced gift now credits
+            # nothing, while the event itself still flows unchanged to overlays,
+            # alerts and TTS -- only the credit is skipped, never the gift.
+            diamonds = _known_diamond_count(payload)
             repeat_count = int(payload.get("repeat_count", 1) or 1)
             total_diamonds = diamonds * repeat_count
 
-            # Accrue gift points
-            points_manager.record_activity(user_id, username, display_name, activity_type="gift", diamonds=total_diamonds, stream_id=stream_id)
+            if total_diamonds > 0:
+                points_manager.record_activity(user_id, username, display_name, activity_type="gift", diamonds=total_diamonds, stream_id=stream_id)
+            else:
+                self._note_unpriced_gift(payload.get("gift_id"), stream_id, gift_name=payload.get("gift_name"))
 
             # Update goals
             stream_goals = get_goal_manager(stream_id)

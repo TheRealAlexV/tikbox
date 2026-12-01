@@ -22,7 +22,9 @@ class TikTokEvent(BaseModel):
 class GiftEventData(BaseModel):
     gift_id: int
     gift_name: str
-    diamond_count: int
+    # The v3 daemon sends the real count, and null when the frame carried no
+    # gift struct. Required-and-int used to reject that honest frame.
+    diamond_count: Optional[int] = None
     repeat_count: int = 1
     combo_count: int = 1
     repeat_end: bool = True
