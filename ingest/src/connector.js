@@ -60,6 +60,11 @@ function defaultAttemptBudgetPath(eulerApiKey) {
 // connection class lives on the package's `./legacy` subpath (declared in its
 // own "exports" map). This daemon is CommonJS, so that is the entry to use.
 const { WebcastPushConnection } = require('tiktok-live-connector/legacy');
+// The v3 message schema, used to re-read the gift payload the legacy
+// simplifier throws away (see the `decodedData` listener in
+// initTikTokConnection). Same package, same proto version the library decodes
+// with: tiktok-live-proto/v3, not v1/v2 where `giftDetails` lived.
+const { WebcastGiftMessage } = require('tiktok-live-connector');
 
 class TikTokConnector {
   constructor(options = {}) {
@@ -189,8 +194,14 @@ class TikTokConnector {
     // it true fetches webcast/gift/list/ through Euler's generic signer
     // (/tiktok/sign_url), which is a Business-plan endpoint, and is the one
     // thing that made this daemon fail to connect. The WebSocket connect uses
-    // Euler's free Community tier. Gift name/cost still arrive: the legacy
-    // build this daemon uses flattens the message's own `giftDetails`.
+    // Euler's free Community tier.
+    //
+    // Gift name/cost do NOT arrive through this flag or through the event
+    // object: v3 `WebcastGiftMessage` has no `giftDetails` at all (that field
+    // exists only in tiktok-live-proto v1/v2), and the legacy simplifier
+    // overwrites `message.gift` with a four-field stub. They are recovered from
+    // the message's own payload instead, which needs no paid endpoint: see the
+    // `decodedData` listener below.
     const connectionOptions = {
       processInitialData: false
     };
@@ -235,8 +246,43 @@ class TikTokConnector {
       this.sendToBackend(normalized);
     });
 
-    // Gift event
+    // Per-connection map from the simplified gift object to the raw v3 message.
+    // The library emits `decodedData(method, simplifiedObj, payload)` first and
+    // the `gift` event with that same simplified object second
+    // (node_modules/tiktok-live-connector/dist/legacy.js:184-208), so the entry
+    // is always in place by the time the gift handler runs.
+    const rawGiftMessages = new WeakMap();
+    this.tiktokLive.on('decodedData', (method, simplified, payload) => {
+      if (method !== 'WebcastGiftMessage' || !simplified || !payload) return;
+      try {
+        rawGiftMessages.set(simplified, WebcastGiftMessage.decode(payload));
+      } catch (err) {
+        // The payload itself is what a live message carries, so a decode
+        // failure here is a schema drift, not a reason to drop the gift.
+        log.warn('[Ingest] Could not decode gift payload; name/count sent as unknown:', err && err.message);
+      }
+    });
+
+    // Gift event.
+    //
+    // What the legacy simplifier leaves on the event (dist/legacy.js:47-72):
+    // giftId, groupId, repeatCount, comboCount, repeatEnd (coerced to boolean)
+    // and msgId (flattened out of `common`). It also REPLACES `message.gift`
+    // with {gift_id, repeat_count, repeat_end, gift_type}, where gift_type is
+    // read from `giftDetails?.giftType` — a field proto v3 does not define, so
+    // it is always undefined and the real v3 `gift` struct is lost. There is no
+    // giftName/diamondCount/giftType on the event at all; those are recovered
+    // from the raw payload above.
     this.tiktokLive.on('gift', (data) => {
+      const raw = rawGiftMessages.get(data) || null;
+      const gift = raw && raw.gift;
+      // `?? null` and not `|| 0`: an unreadable diamond count is unknown, and 0
+      // would let the backend price the gift as free.
+      const diamondCount = gift && Number.isFinite(gift.diamondCount) ? gift.diamondCount : null;
+      const repeatCount = data.repeatCount || 1;
+      const repeatEnd = data.repeatEnd !== undefined ? data.repeatEnd : true;
+      const icon = (gift && ((gift.icon && gift.icon.url) || (gift.image && gift.image.url))) || [];
+
       const normalized = {
         event_type: 'gift',
         timestamp: Date.now() / 1000,
@@ -245,19 +291,22 @@ class TikTokConnector {
         display_name: data.nickname || data.uniqueId,
         profile_picture_url: data.profilePictureUrl || null,
         data: {
-          gift_id: data.giftId || 0,
-          // The legacy build flattens the message's own `giftDetails` into the
-          // event, so the name/cost/icon survive without enableExtendedGiftInfo.
-          // They can still be absent (e.g. combo repeats), and the backend's
-          // GiftEventData requires a string name, so degrade honestly to
-          // "Gift #<id>" instead of letting JSON drop the key.
-          gift_name: data.giftName || `Gift #${data.giftId || 0}`,
-          diamond_count: data.diamondCount ?? 0,
-          repeat_count: data.repeatCount || 1,
-          combo_count: data.combo || data.repeatCount || 1,
-          repeat_end: data.repeatEnd !== undefined ? data.repeatEnd : true,
-          gift_type: data.giftType || 1,
-          icon_url: data.giftPictureUrl || null,
+          gift_id: Number.parseInt(data.giftId, 10) || 0,
+          gift_name: (gift && gift.name) || `Gift #${data.giftId || 0}`,
+          diamond_count: diamondCount,
+          repeat_count: repeatCount,
+          combo_count: (raw && raw.comboCount) || repeatCount,
+          repeat_end: repeatEnd,
+          // v3 streak id (`WebcastGiftMessage.groupId`): unique per combo, so
+          // combo accounting can be keyed on it exactly instead of inferring
+          // streak boundaries from counts.
+          group_id: data.groupId || null,
+          // Per-message id, flattened out of `common`: the exact dedupe handle.
+          msg_id: data.msgId || null,
+          // Derived from fields that exist: a streak is either still open
+          // (repeatEnd false) or has already been counted more than once.
+          is_streak: !repeatEnd || repeatCount > 1,
+          icon_url: icon[0] || null,
           follow_role: data.followRole ?? 0,
           follow_status: (data.followInfo && data.followInfo.followStatus) ?? 0
         },
