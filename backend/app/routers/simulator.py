@@ -26,6 +26,9 @@ class SimulateBatchRequest(BaseModel):
     preset: str = "gift_combo"
     count: int = Field(default=1, ge=1, le=50)
     interval_ms: int = Field(default=100, ge=0, le=2000)
+    # Same field, same default as the single-event requests it builds: a burst
+    # fired while a scoped overlay is open must land on that stream too.
+    stream_id: str = "default"
 
 @router.post("/events/batch")
 async def simulate_batch(req: SimulateBatchRequest):
@@ -46,18 +49,21 @@ async def simulate_batch(req: SimulateBatchRequest):
                 gift_name="Rose",
                 combo_count=5 if preset == "gift_combo" else 1,
                 is_streak=(preset == "gift_combo"),
+                stream_id=req.stream_id,
             ))
         elif preset == "follow":
             event = await simulate_follow(SimulateFollowRequest(
-                username=username, user_id=f"sim_batch_follow_{i}"
+                username=username, user_id=f"sim_batch_follow_{i}",
+                stream_id=req.stream_id,
             ))
         elif preset == "like":
             event = await simulate_like(SimulateLikeRequest(
-                username=username, like_count=10
+                username=username, like_count=10, stream_id=req.stream_id,
             ))
         elif preset == "chat":
             event = await simulate_chat(SimulateChatRequest(
-                username=username, user_id=f"sim_batch_chat_{i}", comment="!help"
+                username=username, user_id=f"sim_batch_chat_{i}", comment="!help",
+                stream_id=req.stream_id,
             ))
         else:
             raise HTTPException(status_code=400, detail=f"Unknown preset: {req.preset}")
@@ -277,7 +283,8 @@ async def simulate_follow(req: SimulateFollowRequest):
         username=req.username,
         display_name=req.username,
         data={"action": "follow"},
-        is_simulated=True
+        is_simulated=True,
+        stream_id=req.stream_id,
     )
 
     record_event_in_db(event)

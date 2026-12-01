@@ -191,3 +191,50 @@ def test_simulated_events_target_the_named_stream(client, endpoint, payload, cre
     if credits_points:
         assert [p["stream_id"] for p in points] == ["alpha"]
         assert points[0]["points"] > 0, "the event did not credit the alpha stream"
+
+
+def _batch_rows(event_ids):
+    from backend.app.db import get_connection
+
+    conn = get_connection()
+    try:
+        placeholders = ",".join("?" * len(event_ids))
+        return conn.execute(
+            f"SELECT id, stream_id FROM events WHERE id IN ({placeholders})",
+            tuple(event_ids),
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("preset", ["gift_combo", "chat", "like", "follow"])
+def test_batch_burst_targets_the_named_stream(client, preset):
+    """A burst from the Stream Deck key must land on the stream being shown.
+
+    The batch route reuses the single-event builders, so it was the last path
+    still writing every simulated event to 'default', where a scoped overlay
+    dropped the whole burst.
+    """
+    resp = client.post(
+        "/api/simulator/events/batch",
+        json={"preset": preset, "count": 3, "interval_ms": 0, "stream_id": "alpha"},
+    )
+    assert resp.status_code == 200
+    ids = resp.json()["event_ids"]
+    assert len(ids) == 3
+
+    rows = _batch_rows(ids)
+    assert len(rows) == 3
+    assert [row["stream_id"] for row in rows] == ["alpha"] * 3
+
+
+@pytest.mark.parametrize("preset", ["gift_combo", "chat", "like", "follow"])
+def test_batch_burst_without_a_stream_stays_on_default(client, preset):
+    """Existing callers, including the plugin, send no stream and must not move."""
+    resp = client.post(
+        "/api/simulator/events/batch",
+        json={"preset": preset, "count": 1, "interval_ms": 0},
+    )
+    assert resp.status_code == 200
+    rows = _batch_rows(resp.json()["event_ids"])
+    assert [row["stream_id"] for row in rows] == ["default"]

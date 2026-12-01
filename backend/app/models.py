@@ -119,6 +119,7 @@ class SimulateLikeRequest(BaseModel):
 class SimulateFollowRequest(BaseModel):
     username: str = "FollowSimUser"
     user_id: Optional[str] = "sim_follow_123"
+    stream_id: str = "default"
 
 class SimulateSubscribeRequest(BaseModel):
     username: str = "SubSimUser"
