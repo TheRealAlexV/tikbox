@@ -23,14 +23,22 @@ EnvironmentFile=-/home/alex/TikBox/.env
 ExecStart=/usr/bin/node src/index.js
 Restart=always
 RestartSec=5
-# The daemon only reads the repo and writes nothing: it connects out to TikTok
-# and to the API. Read-only root is enough. A restart loop here is almost always
-# a missing/mismatched TIKBOX_INGEST_TOKEN (src/index.js exits 1 by design), not
-# a filesystem problem.
+# Hardening. The daemon connects out to TikTok and to the API and writes exactly
+# one kind of file: the persisted daily connect-attempt budget,
+# data/ingest-attempts-*.json (ingest/src/attempt_budget.js; the path comes from
+# ingest/src/connector.js and reconciler.js). Everything else it needs -- .env,
+# src/, node_modules/ -- is read-only. ReadWritePaths re-opens that one directory
+# under ProtectHome=read-only; without it the budget write fails with EROFS, the
+# counter silently continues in memory and the 1200/day cap resets on every
+# restart. If it ever starts writing elsewhere, add that path to ReadWritePaths
+# rather than dropping the sandbox. A restart loop here is almost always a
+# missing/mismatched TIKBOX_INGEST_TOKEN (src/index.js exits 1 by design), not a
+# filesystem problem.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
+ReadWritePaths=/home/alex/TikBox/data
 
 [Install]
 WantedBy=multi-user.target

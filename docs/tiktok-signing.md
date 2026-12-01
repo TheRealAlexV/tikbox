@@ -177,7 +177,9 @@ leaves the budget for a stream that actually starts.
   retries and other Euler tooling keep headroom. Set it lower, never higher than your plan.
 - Persisted to `data/ingest-attempts-<handle>.json` (`TIKBOX_ATTEMPT_BUDGET_PATH` overrides).
   Written atomically (temp file + rename); a restart reloads the spent count instead of
-  starting fresh. `data/` is git-ignored.
+  starting fresh. `data/` is git-ignored. `deploy/tikbox-ingest.service` grants
+  `ReadWritePaths=/home/alex/TikBox/data` for exactly this file: with only `ProtectSystem=strict`
+  and `ProtectHome=read-only` the write dies with `EROFS` and the count is memory-only.
 - On write failure the counter continues in memory, and `status()` exposes `saveError`. A
   corrupt file is treated as empty and `loadError` is reported — the file is small enough to
   delete and let it start again.
