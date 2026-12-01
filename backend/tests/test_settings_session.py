@@ -6,6 +6,7 @@ with an injected clock for expiry, so the suite never waits.
 """
 
 import logging
+import re
 
 import pytest
 from fastapi import Depends, FastAPI
@@ -228,6 +229,32 @@ def test_cookie_mutation_with_correct_csrf_succeeds(configured):
             headers={"X-CSRF-Token": csrf},
         )
     assert response.status_code == 200
+
+
+# --- the settings page itself -------------------------------------------------
+
+def test_page_renders_every_section(configured, settings_client):
+    body = settings_client.get(
+        "/settings", headers={"X-Auth-Request-Email": OWNER}
+    ).text
+    for section in ("streams", "delivery", "budget", "economy", "security", "danger"):
+        assert f'id="{section}"' in body, section
+    # default is undeletable and every delete control for it is disabled,
+    # never a button that would 400 on click.
+    for tag in re.findall(r"<button[^>]*data-delete-stream=\"default\"[^>]*>", body):
+        assert "disabled" in tag, tag
+    assert "default cannot be deleted" in body
+    assert "?stream=default" in body
+
+
+def test_page_data_requires_the_session_cookie(configured, settings_client):
+    assert settings_client.get("/settings/data").status_code == 403
+    settings_client.get("/settings", headers={"X-Auth-Request-Email": OWNER})
+    response = settings_client.get("/settings/data")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["budget"]["cap"] >= 1
+    assert [row["id"] for row in payload["streams"]] == ["default"]
 
 
 # --- no secret material in logs ------------------------------------------------
