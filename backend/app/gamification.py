@@ -35,10 +35,14 @@ class PointsManager:
         username: str,
         display_name: Optional[str] = None,
         activity_type: str = "chat",
-        diamonds: int = 0
+        diamonds: int = 0,
+        stream_id: str = "default"
     ) -> UserPoints:
         """
         Calculates and credits points for viewer activities (chat, gifting, watch time).
+
+        Balances are per stream: the same viewer has independent totals on every
+        stream, and an unscoped call lands on 'default' exactly as it always did.
         """
         now = time.time()
         delta_points = 0
@@ -52,28 +56,32 @@ class PointsManager:
 
         with get_connection(self.db_path) if self.db_path else get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT points, total_diamonds_gifted FROM user_points WHERE user_id = ?", (user_id,))
+            cursor.execute(
+                "SELECT points, total_diamonds_gifted FROM user_points "
+                "WHERE stream_id = ? AND user_id = ?",
+                (stream_id, user_id),
+            )
             row = cursor.fetchone()
 
             if row:
                 current_points = row["points"] + delta_points
                 current_diamonds = row["total_diamonds_gifted"] + diamonds
                 cursor.execute("""
-                    UPDATE user_points 
+                    UPDATE user_points
                     SET username = ?, display_name = ?, points = ?, total_diamonds_gifted = ?, last_seen = ?
-                    WHERE user_id = ?
-                """, (username, display_name or username, current_points, current_diamonds, now, user_id))
+                    WHERE stream_id = ? AND user_id = ?
+                """, (username, display_name or username, current_points, current_diamonds, now, stream_id, user_id))
             else:
                 current_points = delta_points
                 current_diamonds = diamonds
                 cursor.execute("""
-                    INSERT INTO user_points (user_id, username, display_name, points, total_diamonds_gifted, last_seen)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                """, (user_id, username, display_name or username, current_points, current_diamonds, now))
+                    INSERT INTO user_points (stream_id, user_id, username, display_name, points, total_diamonds_gifted, last_seen)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, (stream_id, user_id, username, display_name or username, current_points, current_diamonds, now))
             conn.commit()
 
         # Update Gamification XP / Level
-        self._add_xp(user_id, delta_points)
+        self._add_xp(user_id, delta_points, stream_id=stream_id)
 
         return UserPoints(
             user_id=user_id,
@@ -84,40 +92,56 @@ class PointsManager:
             last_seen=now
         )
 
-    def redeem_reward(self, user_id: str, cost: int, reward_id: str) -> Tuple[bool, int, str]:
+    def redeem_reward(self, user_id: str, cost: int, reward_id: str,
+                      stream_id: str = "default") -> Tuple[bool, int, str]:
         """
         Redeems points for interactive rewards. Returns (success, remaining_balance, message).
+
+        Only the balance on the named stream can pay for a redemption.
         """
         with get_connection(self.db_path) if self.db_path else get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT points FROM user_points WHERE user_id = ?", (user_id,))
+            cursor.execute(
+                "SELECT points FROM user_points WHERE stream_id = ? AND user_id = ?",
+                (stream_id, user_id),
+            )
             row = cursor.fetchone()
             if not row or row["points"] < cost:
                 return False, (row["points"] if row else 0), "Insufficient points balance"
 
             new_balance = row["points"] - cost
-            cursor.execute("UPDATE user_points SET points = ? WHERE user_id = ?", (new_balance, user_id))
+            cursor.execute(
+                "UPDATE user_points SET points = ? WHERE stream_id = ? AND user_id = ?",
+                (new_balance, stream_id, user_id),
+            )
             conn.commit()
             return True, new_balance, f"Redemption of {reward_id} successful"
 
-    def _add_xp(self, user_id: str, xp_amount: int) -> None:
+    def _add_xp(self, user_id: str, xp_amount: int, stream_id: str = "default") -> None:
         if xp_amount <= 0:
             return
         with get_connection(self.db_path) if self.db_path else get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT streak_count, highest_combo, badges, level, xp FROM gamification WHERE user_id = ?", (user_id,))
+            cursor.execute(
+                "SELECT streak_count, highest_combo, badges, level, xp FROM gamification "
+                "WHERE stream_id = ? AND user_id = ?",
+                (stream_id, user_id),
+            )
             row = cursor.fetchone()
             if row:
                 current_xp = row["xp"] + xp_amount
                 current_level = int(1 + math.floor(math.sqrt(current_xp / 100)))
-                cursor.execute("UPDATE gamification SET xp = ?, level = ? WHERE user_id = ?", (current_xp, current_level, user_id))
+                cursor.execute(
+                    "UPDATE gamification SET xp = ?, level = ? WHERE stream_id = ? AND user_id = ?",
+                    (current_xp, current_level, stream_id, user_id),
+                )
             else:
                 current_xp = xp_amount
                 current_level = int(1 + math.floor(math.sqrt(current_xp / 100)))
                 cursor.execute("""
-                    INSERT INTO gamification (user_id, streak_count, highest_combo, badges, level, xp)
-                    VALUES (?, 0, 0, '[]', ?, ?)
-                """, (user_id, current_level, current_xp))
+                    INSERT INTO gamification (stream_id, user_id, streak_count, highest_combo, badges, level, xp)
+                    VALUES (?, ?, 0, 0, '[]', ?, ?)
+                """, (stream_id, user_id, current_level, current_xp))
             conn.commit()
 
 
@@ -135,34 +159,64 @@ class LeaderboardEngine:
     def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path
         self.stream_start_time = time.time()
+        # Per-stream windows; a stream never reset inherits the default window.
+        self._stream_start_times: Dict[str, float] = {}
 
-    def reset_stream_window(self) -> None:
-        self.stream_start_time = time.time()
+    def reset_stream_window(self, stream_id: str = "default") -> None:
+        now = time.time()
+        self._stream_start_times[stream_id] = now
+        if stream_id == "default":
+            self.stream_start_time = now
 
-    def get_leaderboard(self, timeframe: str = "all_time", metric: str = "points", limit: int = 10) -> List[Dict[str, Any]]:
+    def _window_start(self, stream_id: Optional[str]) -> float:
+        if stream_id is None:
+            return self.stream_start_time
+        return self._stream_start_times.get(stream_id, self.stream_start_time)
+
+    def get_leaderboard(
+        self,
+        timeframe: str = "all_time",
+        metric: str = "points",
+        limit: int = 10,
+        stream_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Rank viewers, per stream when ``stream_id`` is given.
+
+        Unscoped, the result is the all-stream view: one row per viewer, summing
+        their balances across streams, which equals the pre-migration global
+        row exactly on a single-stream install.
+        """
+        sort_col = "total_diamonds_gifted" if metric == "diamonds" else "points"
+        if timeframe == "all_time":
+            since = None
+        elif timeframe == "weekly":
+            since = time.time() - (7 * 86400)
+        elif timeframe == "stream":
+            since = self._window_start(stream_id)
+        else:
+            return []
+
+        where = []
+        params: List[Any] = []
+        if stream_id is not None:
+            where.append("stream_id = ?")
+            params.append(stream_id)
+        if since is not None:
+            where.append("last_seen >= ?")
+            params.append(since)
+        where_sql = f" WHERE {' AND '.join(where)}" if where else ""
+
         with get_connection(self.db_path) if self.db_path else get_connection() as conn:
             cursor = conn.cursor()
-
-            if timeframe == "all_time":
-                sort_col = "total_diamonds_gifted" if metric == "diamonds" else "points"
-                cursor.execute(f"SELECT user_id, username, display_name, points, total_diamonds_gifted, last_seen FROM user_points ORDER BY {sort_col} DESC LIMIT ?", (limit,))
-                rows = cursor.fetchall()
-                return [dict(r) for r in rows]
-
-            elif timeframe == "weekly":
-                cutoff = time.time() - (7 * 86400)
-                sort_col = "total_diamonds_gifted" if metric == "diamonds" else "points"
-                cursor.execute(f"SELECT user_id, username, display_name, points, total_diamonds_gifted, last_seen FROM user_points WHERE last_seen >= ? ORDER BY {sort_col} DESC LIMIT ?", (cutoff, limit))
-                rows = cursor.fetchall()
-                return [dict(r) for r in rows]
-
-            elif timeframe == "stream":
-                sort_col = "total_diamonds_gifted" if metric == "diamonds" else "points"
-                cursor.execute(f"SELECT user_id, username, display_name, points, total_diamonds_gifted, last_seen FROM user_points WHERE last_seen >= ? ORDER BY {sort_col} DESC LIMIT ?", (self.stream_start_time, limit))
-                rows = cursor.fetchall()
-                return [dict(r) for r in rows]
-
-            return []
+            cursor.execute(
+                f"SELECT user_id, MAX(username) AS username, MAX(display_name) AS display_name, "
+                f"SUM(points) AS points, SUM(total_diamonds_gifted) AS total_diamonds_gifted, "
+                f"MAX(last_seen) AS last_seen FROM user_points{where_sql} "
+                f"GROUP BY user_id ORDER BY {sort_col} DESC LIMIT ?",
+                (*params, limit),
+            )
+            rows = cursor.fetchall()
+            return [dict(r) for r in rows]
 
 
 # -------------------------------------------------------------
@@ -523,10 +577,54 @@ class GoalManager:
         }
 
 
-# Singleton instances
+# -------------------------------------------------------------
+# Per-stream engine registry
+# -------------------------------------------------------------
+# The engines keep no DB state but they do hold live session state (auction
+# bids, throne holder, wheel result, goal counters, subathon timer). One
+# stream's state must never surface on another stream's overlay, so every
+# engine instance is per stream and created on first use. The module-level
+# names below stay the 'default' stream instances, so every unscoped caller
+# and every existing test keeps the exact object it always had.
+
+_STREAM_ENGINES: Dict[str, Dict[str, Any]] = {}
+
+_ENGINE_FACTORIES = {
+    "auction": AuctionEngine,
+    "throne": ThroneEngine,
+    "wheel": WheelOfActions,
+    "goals": GoalManager,
+}
+
+
+def _engines_for(stream_id: str) -> Dict[str, Any]:
+    engines = _STREAM_ENGINES.get(stream_id)
+    if engines is None:
+        engines = {name: factory() for name, factory in _ENGINE_FACTORIES.items()}
+        _STREAM_ENGINES[stream_id] = engines
+    return engines
+
+
+def get_auction_engine(stream_id: str = "default") -> AuctionEngine:
+    return _engines_for(stream_id)["auction"]
+
+
+def get_throne_engine(stream_id: str = "default") -> ThroneEngine:
+    return _engines_for(stream_id)["throne"]
+
+
+def get_wheel_of_actions(stream_id: str = "default") -> WheelOfActions:
+    return _engines_for(stream_id)["wheel"]
+
+
+def get_goal_manager(stream_id: str = "default") -> GoalManager:
+    return _engines_for(stream_id)["goals"]
+
+
+# Singleton instances (the 'default' stream)
 points_manager = PointsManager()
 leaderboard_engine = LeaderboardEngine()
-auction_engine = AuctionEngine()
-throne_engine = ThroneEngine()
-wheel_of_actions = WheelOfActions()
-goal_manager = GoalManager()
+auction_engine = get_auction_engine()
+throne_engine = get_throne_engine()
+wheel_of_actions = get_wheel_of_actions()
+goal_manager = get_goal_manager()

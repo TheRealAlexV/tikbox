@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, Depends
+from fastapi import APIRouter, HTTPException, Depends, Query
 from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
 
@@ -6,11 +6,10 @@ from ..auth import require_admin
 from ..actions_engine import actions_engine, song_queue_manager
 from ..event_bus import event_bus
 from ..gamification import (
-    auction_engine,
-    throne_engine,
-    wheel_of_actions,
-    goal_manager,
-    leaderboard_engine
+    get_auction_engine,
+    get_goal_manager,
+    get_throne_engine,
+    get_wheel_of_actions,
 )
 
 router = APIRouter(prefix="/api/actions", tags=["actions"])
@@ -62,8 +61,8 @@ async def trigger_action(req: TriggerActionRequest):
 # -------------------------------------------------------------
 
 @router.post("/wheel/spin", dependencies=[Depends(require_admin)])
-async def spin_wheel():
-    res = wheel_of_actions.spin()
+async def spin_wheel(stream: str = Query("default")):
+    res = get_wheel_of_actions(stream).spin()
     await _broadcast("wheel_spin", slice_index=res.get("slice_index"), target_index=res.get("slice_index"))
     return res
 
@@ -73,8 +72,8 @@ async def spin_wheel():
 # -------------------------------------------------------------
 
 @router.post("/auction/start", dependencies=[Depends(require_admin)])
-async def start_auction(req: StartAuctionRequest):
-    return auction_engine.start_auction(
+async def start_auction(req: StartAuctionRequest, stream: str = Query("default")):
+    return get_auction_engine(stream).start_auction(
         item_name=req.item_name,
         duration_seconds=req.duration_seconds,
         min_bid=req.min_bid,
@@ -83,16 +82,16 @@ async def start_auction(req: StartAuctionRequest):
 
 
 @router.post("/auction/bid", dependencies=[Depends(require_admin)])
-async def place_bid(req: AuctionBidRequest):
-    res = auction_engine.place_bid(req.user_id, req.username, req.amount)
+async def place_bid(req: AuctionBidRequest, stream: str = Query("default")):
+    res = get_auction_engine(stream).place_bid(req.user_id, req.username, req.amount)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("reason", "Bid rejected"))
     return res
 
 
 @router.get("/auction/status")
-async def get_auction_status():
-    return auction_engine.get_status()
+async def get_auction_status(stream: str = Query("default")):
+    return get_auction_engine(stream).get_status()
 
 
 # -------------------------------------------------------------
@@ -100,14 +99,14 @@ async def get_auction_status():
 # -------------------------------------------------------------
 
 @router.post("/throne/claim", dependencies=[Depends(require_admin)])
-async def claim_throne(req: ThroneClaimRequest):
-    res = throne_engine.claim_throne(req.user_id, req.username, req.diamonds)
+async def claim_throne(req: ThroneClaimRequest, stream: str = Query("default")):
+    res = get_throne_engine(stream).claim_throne(req.user_id, req.username, req.diamonds)
     return res
 
 
 @router.get("/throne/status")
-async def get_throne_status():
-    return throne_engine.get_status()
+async def get_throne_status(stream: str = Query("default")):
+    return get_throne_engine(stream).get_status()
 
 
 # -------------------------------------------------------------
@@ -115,13 +114,13 @@ async def get_throne_status():
 # -------------------------------------------------------------
 
 @router.get("/goals")
-async def get_goals():
-    return goal_manager.get_status()
+async def get_goals(stream: str = Query("default")):
+    return get_goal_manager(stream).get_status()
 
 
 @router.post("/goals/update", dependencies=[Depends(require_admin)])
-async def update_goal(req: GoalUpdateRequest):
-    res = goal_manager.update_goal(req.goal_key, req.increment)
+async def update_goal(req: GoalUpdateRequest, stream: str = Query("default")):
+    res = get_goal_manager(stream).update_goal(req.goal_key, req.increment)
     # The overlay bar only moves if the route says so: the Stream Deck key hits
     # this route, not actions_engine.goal_progress, so without this frame the
     # database changed and the overlay never did.
@@ -158,8 +157,8 @@ async def _broadcast(frame: str, **extra) -> Dict[str, Any]:
 
 
 @router.post("/goals/reset", dependencies=[Depends(require_admin)])
-async def reset_goal(req: GoalResetRequest):
-    res = goal_manager.reset_goal(req.kind)
+async def reset_goal(req: GoalResetRequest, stream: str = Query("default")):
+    res = get_goal_manager(stream).reset_goal(req.kind)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res)
     await _broadcast("goal_reset", kind=res["kind"], reset=res["reset"], goals=res["goals"])
@@ -167,15 +166,15 @@ async def reset_goal(req: GoalResetRequest):
 
 
 @router.post("/wheel/reset", dependencies=[Depends(require_admin)])
-async def reset_wheel():
-    res = wheel_of_actions.reset()
+async def reset_wheel(stream: str = Query("default")):
+    res = get_wheel_of_actions(stream).reset()
     await _broadcast("wheel_reset", slice_count=res["slice_count"])
     return {"status": "success", "broadcast": "wheel_reset", "result": res}
 
 
 @router.post("/auction/cancel", dependencies=[Depends(require_admin)])
-async def cancel_auction():
-    res = auction_engine.cancel()
+async def cancel_auction(stream: str = Query("default")):
+    res = get_auction_engine(stream).cancel()
     await _broadcast("auction_cancel", item_name=res.get("item_name"), cancelled=res.get("cancelled"))
     # auction.html also understands the shared auction_toggle frame; send both so
     # neither overlay generation is left blind.
@@ -184,9 +183,9 @@ async def cancel_auction():
 
 
 @router.post("/auction/close", dependencies=[Depends(require_admin)])
-async def close_auction():
+async def close_auction(stream: str = Query("default")):
     """Force-close: settle the auction now instead of waiting for the clock."""
-    res = auction_engine.force_close()
+    res = get_auction_engine(stream).force_close()
     await _broadcast(
         "auction_settle",
         item_name=res.get("item_name"),
@@ -197,8 +196,8 @@ async def close_auction():
 
 
 @router.post("/auction/extend", dependencies=[Depends(require_admin)])
-async def extend_auction(req: AuctionExtendRequest):
-    res = auction_engine.extend(req.seconds)
+async def extend_auction(req: AuctionExtendRequest, stream: str = Query("default")):
+    res = get_auction_engine(stream).extend(req.seconds)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res)
     await _broadcast(
@@ -212,8 +211,8 @@ async def extend_auction(req: AuctionExtendRequest):
 
 
 @router.post("/throne/crown", dependencies=[Depends(require_admin)])
-async def crown_throne():
-    res = throne_engine.crown_current()
+async def crown_throne(stream: str = Query("default")):
+    res = get_throne_engine(stream).crown_current()
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res)
     await _broadcast(

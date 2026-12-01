@@ -16,11 +16,10 @@ from .obs_client import ObsError, get_obs_client
 from .livebox.jockeybox_client import JockeyBoxClient, JockeyBoxError
 from .gamification import (
     points_manager,
-    leaderboard_engine,
-    auction_engine,
-    throne_engine,
-    wheel_of_actions,
-    goal_manager
+    get_auction_engine,
+    get_goal_manager,
+    get_throne_engine,
+    get_wheel_of_actions,
 )
 from .db import get_connection
 from .models import SongRequest
@@ -273,7 +272,8 @@ class ActionsEngine:
             return await self._call_webhook(url, method, payload)
 
         elif action_type == "wheel_spin":
-            spin_res = wheel_of_actions.spin()
+            stream_id = str(parameters.get("stream_id") or parameters.get("stream") or "default")
+            spin_res = get_wheel_of_actions(stream_id).spin()
             await event_bus.broadcast({
                 "type": "wheel_spin",
                 "result": spin_res
@@ -281,8 +281,9 @@ class ActionsEngine:
             return {"status": "success", "action": "wheel_spin", "result": spin_res}
 
         elif action_type == "extend_timer":
+            stream_id = str(parameters.get("stream_id") or parameters.get("stream") or "default")
             seconds = float(parameters.get("seconds", 60.0))
-            time_left = goal_manager.extend_timer(seconds)
+            time_left = get_goal_manager(stream_id).extend_timer(seconds)
             await event_bus.broadcast({
                 "type": "timer_extended",
                 "added_seconds": seconds,
@@ -291,9 +292,10 @@ class ActionsEngine:
             return {"status": "success", "action": "extend_timer", "time_remaining_s": time_left}
 
         elif action_type == "goal_progress":
+            stream_id = str(parameters.get("stream_id") or parameters.get("stream") or "default")
             goal_key = parameters.get("goal_key", "gift_goal")
             increment = int(parameters.get("increment", 1))
-            res = goal_manager.update_goal(goal_key, increment)
+            res = get_goal_manager(stream_id).update_goal(goal_key, increment)
             await event_bus.broadcast({
                 "type": "goal_updated",
                 "goal": res
@@ -377,16 +379,19 @@ class ActionsEngine:
         user_id = str(payload.get("user_id") or payload.get("uniqueId") or "unknown")
         username = str(payload.get("username") or payload.get("uniqueId") or "viewer")
         display_name = payload.get("display_name") or payload.get("nickname") or username
+        # Every credit and every control command below lands on the stream the
+        # event came from; an event with no stream is the 'default' stream.
+        stream_id = str(payload.get("stream_id") or "default")
 
         # 1. Points Accrual & Chat Commands
         if event_type == "chat":
             comment = payload.get("comment", "").strip()
             # Accrue chat points
-            points_manager.record_activity(user_id, username, display_name, activity_type="chat")
+            points_manager.record_activity(user_id, username, display_name, activity_type="chat", stream_id=stream_id)
 
             # Check Chat Commands
             if comment.startswith("!"):
-                cmd_res = await self._handle_chat_command(user_id, username, comment)
+                cmd_res = await self._handle_chat_command(user_id, username, comment, stream_id=stream_id)
                 if cmd_res:
                     results.append(cmd_res)
 
@@ -396,19 +401,20 @@ class ActionsEngine:
             total_diamonds = diamonds * repeat_count
 
             # Accrue gift points
-            points_manager.record_activity(user_id, username, display_name, activity_type="gift", diamonds=total_diamonds)
+            points_manager.record_activity(user_id, username, display_name, activity_type="gift", diamonds=total_diamonds, stream_id=stream_id)
 
             # Update goals
-            goal_manager.update_goal("gift_goal", total_diamonds)
-            goal_manager.update_goal("gift_box", total_diamonds)
+            stream_goals = get_goal_manager(stream_id)
+            stream_goals.update_goal("gift_goal", total_diamonds)
+            stream_goals.update_goal("gift_box", total_diamonds)
 
             # Extend timer if configured
             if total_diamonds >= 10:
-                goal_manager.extend_timer(float(total_diamonds * 2.0))
+                stream_goals.extend_timer(float(total_diamonds * 2.0))
 
         elif event_type == "like":
             like_count = int(payload.get("like_count", 1) or 1)
-            goal_manager.update_goal("like_goal", like_count)
+            get_goal_manager(stream_id).update_goal("like_goal", like_count)
 
         # 2. Check Triggers
         for trigger in self.triggers:
@@ -425,7 +431,8 @@ class ActionsEngine:
 
         return results
 
-    async def _handle_chat_command(self, user_id: str, username: str, comment: str) -> Optional[Dict[str, Any]]:
+    async def _handle_chat_command(self, user_id: str, username: str, comment: str,
+                                   stream_id: str = "default") -> Optional[Dict[str, Any]]:
         parts = comment.split(maxsplit=1)
         cmd = parts[0].lower()
         args = parts[1] if len(parts) > 1 else ""
@@ -440,22 +447,22 @@ class ActionsEngine:
         elif cmd == "!bid":
             try:
                 amt = int(args.strip())
-                res = auction_engine.place_bid(user_id, username, amt)
+                res = get_auction_engine(stream_id).place_bid(user_id, username, amt)
                 return {"command": cmd, "result": res}
             except ValueError:
                 return {"command": cmd, "status": "error", "message": "Usage: !bid <amount>"}
 
         # !spin (Wheel spin redemption)
         elif cmd == "!spin":
-            ok, bal, msg = points_manager.redeem_reward(user_id, cost=100, reward_id="wheel_spin")
+            ok, bal, msg = points_manager.redeem_reward(user_id, cost=100, reward_id="wheel_spin", stream_id=stream_id)
             if not ok:
                 return {"command": cmd, "status": "failed", "message": msg}
-            spin_res = wheel_of_actions.spin()
+            spin_res = get_wheel_of_actions(stream_id).spin()
             return {"command": cmd, "status": "success", "spin": spin_res, "remaining_points": bal}
 
         # !throne
         elif cmd == "!throne":
-            status = throne_engine.get_status()
+            status = get_throne_engine(stream_id).get_status()
             return {"command": cmd, "status": "info", "throne": status}
 
         return None

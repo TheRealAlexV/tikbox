@@ -21,16 +21,21 @@ class RedeemRewardRequest(BaseModel):
 async def get_leaderboard(
     timeframe: str = Query("all_time", pattern="^(stream|weekly|all_time)$"),
     metric: str = Query("points", pattern="^(points|diamonds)$"),
-    limit: int = 10
+    limit: int = 10,
+    stream: Optional[str] = Query(None, description="Limit to one stream; omit for all streams")
 ):
-    return leaderboard_engine.get_leaderboard(timeframe=timeframe, metric=metric, limit=limit)
+    # Deliberately public and unguarded: this is the viewer-facing board.
+    return leaderboard_engine.get_leaderboard(timeframe=timeframe, metric=metric, limit=limit, stream_id=stream)
 
 @router.get("/{user_id}", response_model=UserPoints)
-async def get_user_points(user_id: str):
+async def get_user_points(user_id: str, stream: str = Query("default")):
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM user_points WHERE user_id = ?", (user_id,))
+        cursor.execute(
+            "SELECT * FROM user_points WHERE stream_id = ? AND user_id = ?",
+            (stream, user_id),
+        )
         row = cursor.fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="User points record not found")
@@ -46,7 +51,7 @@ async def get_user_points(user_id: str):
         conn.close()
 
 @router.post("/{user_id}/adjust", response_model=UserPoints, dependencies=[Depends(require_admin)])
-async def adjust_user_points(user_id: str, req: ModifyPointsRequest):
+async def adjust_user_points(user_id: str, req: ModifyPointsRequest, stream: str = Query("default")):
     conn = get_connection()
     try:
         cursor = conn.cursor()
@@ -54,15 +59,18 @@ async def adjust_user_points(user_id: str, req: ModifyPointsRequest):
             """
             UPDATE user_points
             SET points = points + ?
-            WHERE user_id = ?
+            WHERE stream_id = ? AND user_id = ?
             """,
-            (req.points_delta, user_id)
+            (req.points_delta, stream, user_id)
         )
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="User points not found")
         conn.commit()
 
-        cursor.execute("SELECT * FROM user_points WHERE user_id = ?", (user_id,))
+        cursor.execute(
+            "SELECT * FROM user_points WHERE stream_id = ? AND user_id = ?",
+            (stream, user_id),
+        )
         row = cursor.fetchone()
         return UserPoints(
             user_id=row["user_id"],
@@ -76,8 +84,8 @@ async def adjust_user_points(user_id: str, req: ModifyPointsRequest):
         conn.close()
 
 @router.post("/{user_id}/redeem", dependencies=[Depends(require_admin)])
-async def redeem_reward(user_id: str, req: RedeemRewardRequest):
-    success, bal, msg = points_manager.redeem_reward(user_id, cost=req.cost, reward_id=req.reward_id)
+async def redeem_reward(user_id: str, req: RedeemRewardRequest, stream: str = Query("default")):
+    success, bal, msg = points_manager.redeem_reward(user_id, cost=req.cost, reward_id=req.reward_id, stream_id=stream)
     if not success:
         raise HTTPException(status_code=400, detail=msg)
     return {
