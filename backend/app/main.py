@@ -57,6 +57,10 @@ async def _dispatch_to_actions_engine(event: TikTokEvent) -> None:
         "username": event.username,
         "display_name": event.display_name or event.username,
         **event.data,
+        # Last, so the envelope's stream always wins: the engine scopes points by
+        # payload["stream_id"], and without this every live event credited
+        # "default". The event body may carry its own copy; the envelope is truth.
+        "stream_id": event.stream_id,
     }
     await actions_engine.process_tiktok_event(event.event_type, payload)
 
