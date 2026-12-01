@@ -21,6 +21,7 @@ payload as JSON, for the cookie-authenticated browser. The browser cannot call
 from __future__ import annotations
 
 import logging
+import re
 import secrets
 import time
 from datetime import datetime, timezone
@@ -44,6 +45,19 @@ def _owner_email() -> str:
 def _stamp(epoch: int) -> tuple[str, str]:
     moment = datetime.fromtimestamp(epoch, tz=timezone.utc)
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ"), moment.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+# ``secrets.token_urlsafe(32)`` is always 43 urlsafe characters. The CSRF token
+# is unsigned, so shape is the only validity test available; it also rejects a
+# token planted by a sibling origin, which is the one way double-submit can be
+# defeated. A page load must NOT mint a new one when a live token is present:
+# two tabs then disagree and the first tab's save 403s for no visible reason.
+_CSRF_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+
+def _reusable_csrf(request: Request) -> str:
+    token = request.cookies.get(auth.CSRF_COOKIE, "")
+    if _CSRF_TOKEN.fullmatch(token):
+        return token
+    return secrets.token_urlsafe(32)
 
 
 def _set_cookies(response: HTMLResponse, value: str, csrf: str) -> None:
@@ -98,7 +112,7 @@ async def settings(
         raise HTTPException(status_code=403, detail="Forbidden")
 
     value, expiry = auth.mint_session(secret, owner)
-    csrf = secrets.token_urlsafe(32)
+    csrf = _reusable_csrf(request)
     expiry_iso, expiry_human = _stamp(expiry)
     page = render_page(
         request,

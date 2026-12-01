@@ -271,3 +271,40 @@ def test_rejections_never_log_cookie_or_secret(configured, settings_client, capl
     assert value not in text
     assert tampered not in text
     assert "rejected" in text
+
+# --- a second page load must not rotate the CSRF token ------------------------
+
+def _cookie_from(response, name: str) -> str:
+    for header in _cookie_headers(response):
+        if header.startswith(f"{name}="):
+            return header.split(";", 1)[0].split("=", 1)[1]
+    raise AssertionError(f"no {name} Set-Cookie in {_cookie_headers(response)}")
+
+
+def test_second_settings_load_reuses_the_live_csrf_token(configured, settings_client):
+    """Two tabs, one token: rotating it 403s a save from the tab that was first.
+
+    The jar replays what the first load set, so a second GET models the second
+    tab. The save after it uses the *first* response's token on purpose.
+    """
+    first = settings_client.get("/settings", headers={"X-Auth-Request-Email": OWNER})
+    assert first.status_code == 200
+    csrf = _cookie_from(first, auth.CSRF_COOKIE)
+    assert csrf
+
+    second = settings_client.get("/settings", headers={"X-Auth-Request-Email": OWNER})
+    assert second.status_code == 200
+    assert _cookie_from(second, auth.CSRF_COOKIE) == csrf, (
+        "a second /settings load minted a new CSRF token; the first tab's save "
+        "would now 403"
+    )
+
+    created = settings_client.post(
+        "/api/streams",
+        json={"id": "csrf-stable-probe", "streamer_handle": "@csrfprobe"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert created.status_code == 201, created.text
+    settings_client.delete(
+        "/api/streams/csrf-stable-probe", headers={"X-CSRF-Token": csrf}
+    )
