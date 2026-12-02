@@ -12,6 +12,11 @@ Two credentials exist, on purpose:
   not deprecated; a valid token in ``?token=`` is refused with WS_1008 before
   ``accept()``.
 
+A third, deliberately narrow credential exists for the simulator routes only:
+``TIKBOX_SIMULATOR_TOKEN``, accepted by :func:`require_simulator` and by nothing
+else. It cannot reach an admin route, and it is disabled (not empty-open) when
+unset.
+
 Both checks compare with :func:`hmac.compare_digest` and **fail closed**: if the
 expected token is not configured, every protected route is refused. There is no
 "unset means open" path anywhere in this module.
@@ -75,6 +80,36 @@ async def require_admin(authorization: str = Header("")) -> None:
     if not _constant_time_equals(token, expected):
         logger.warning("Admin auth rejected: bad token")
         raise HTTPException(status_code=401, detail="Authentication required")
+
+
+async def require_simulator(authorization: str = Header("")) -> None:
+    """HTTP dependency for the /api/simulator routes ONLY: admin or simulator token.
+
+    Accepting the admin token first keeps every existing caller working and is
+    the same decision :func:`require_admin` makes. The simulator token
+    (``TIKBOX_SIMULATOR_TOKEN``) is checked here and nowhere else --
+    ``require_admin`` never looks at it, so a token issued to another team
+    cannot reach a stream deletion, a clear route, or any other admin route.
+
+    Fails closed: an unset/empty simulator token disables the scoped branch
+    instead of accepting an empty credential, and an unset admin token grants
+    nothing on its own.
+    """
+    admin = config.TIKBOX_ADMIN_TOKEN
+    simulator = config.TIKBOX_SIMULATOR_TOKEN
+
+    token = bearer_token(authorization)
+    if not token:
+        logger.warning("Simulator auth rejected: missing token")
+        raise HTTPException(status_code=401, detail="Authentication required")
+
+    if admin and _constant_time_equals(token, admin):
+        return
+    if simulator and _constant_time_equals(token, simulator):
+        return
+
+    logger.warning("Simulator auth rejected: bad token")
+    raise HTTPException(status_code=401, detail="Authentication required")
 
 
 def verify_ingest_token(provided: str) -> bool:

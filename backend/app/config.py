@@ -40,6 +40,12 @@ AUTH_BOT_LIVE_URL: str = os.getenv("AUTH_BOT_LIVE_URL", "https://authbotlive.the
 # authenticated route is refused (see app/auth.py), never left open.
 TIKBOX_ADMIN_TOKEN: str = os.getenv("TIKBOX_ADMIN_TOKEN", "")
 TIKBOX_INGEST_TOKEN: str = os.getenv("TIKBOX_INGEST_TOKEN", "")
+# Scoped credential for the /api/simulator routes only. A second team (gift/chat
+# integration) needs to drive simulated events without holding the admin token,
+# which would also unlock stream deletion and the clear routes. Unset or empty
+# DISABLES the scoped branch entirely: the simulator routes then accept only the
+# admin token. Never "empty means accepted" -- see require_simulator in auth.py.
+TIKBOX_SIMULATOR_TOKEN: str = os.getenv("TIKBOX_SIMULATOR_TOKEN", "")
 
 # --- Browser session (owner cookie) -------------------------------------------
 # The edge proxy authenticates a browser against a single Google account and

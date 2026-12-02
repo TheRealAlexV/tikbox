@@ -236,6 +236,106 @@ def test_token_never_appears_in_logs(admin_token, client, caplog):
 
 
 # ---------------------------------------------------------------------------
+# Scoped simulator token: simulator routes yes, admin routes no.
+#
+# This credential exists so a second team can drive /api/simulator without
+# holding TIKBOX_ADMIN_TOKEN, which would also unlock stream deletion and the
+# clear routes. The negative half (rejected on admin routes) is the whole point
+# of the change and is asserted explicitly, not implied.
+# ---------------------------------------------------------------------------
+
+SIMULATOR_TOKEN = "test-simulator-token-fedcba9876"
+
+
+@pytest.fixture
+def simulator_token(monkeypatch):
+    monkeypatch.setattr(config, "TIKBOX_SIMULATOR_TOKEN", SIMULATOR_TOKEN, raising=False)
+    return SIMULATOR_TOKEN
+
+
+SIMULATOR_ROUTES = [
+    ("POST", "/api/simulator/gift", {"gift_name": "Rose", "combo_count": 5}),
+    ("POST", "/api/simulator/chat", {"comment": "hello"}),
+    ("POST", "/api/simulator/events/batch", {"preset": "gift", "count": 1}),
+]
+
+# Admin-only routes the scoped token must never open. Two different kinds on
+# purpose: a stream mutation and two clear routes.
+ADMIN_ONLY_ROUTES = [
+    ("DELETE", "/api/streams/default", {}),
+    ("POST", "/api/overlay/clear", {}),
+    ("POST", "/api/tts/queue/clear", {}),
+]
+
+
+def test_admin_token_still_works_on_simulator_routes(admin_token, client):
+    """No regression for existing callers: the admin token is unchanged there."""
+    resp = client.post(
+        "/api/simulator/gift",
+        json={"gift_name": "Rose", "combo_count": 5},
+        headers=_auth_headers(admin_token),
+    )
+    assert resp.status_code == 200, resp.text
+
+
+@pytest.mark.parametrize("method,path,body", SIMULATOR_ROUTES)
+def test_simulator_token_works_on_simulator_routes(
+    simulator_token, admin_token, client, method, path, body
+):
+    resp = client.request(method, path, json=body, headers=_auth_headers(simulator_token))
+    assert resp.status_code == 200, f"{method} {path} -> {resp.status_code}: {resp.text}"
+
+
+@pytest.mark.parametrize("method,path,body", ADMIN_ONLY_ROUTES)
+def test_simulator_token_rejected_on_admin_routes(
+    simulator_token, admin_token, client, method, path, body
+):
+    resp = client.request(method, path, json=body, headers=_auth_headers(simulator_token))
+    assert resp.status_code in (401, 403), f"{method} {path} -> {resp.status_code}"
+
+
+def test_simulator_token_disabled_when_unset(admin_token, client, monkeypatch):
+    """Unset means OFF, never 'empty token accepted'."""
+    monkeypatch.setattr(config, "TIKBOX_SIMULATOR_TOKEN", "", raising=False)
+    assert (
+        client.post(
+            "/api/simulator/gift", json={}, headers=_auth_headers(SIMULATOR_TOKEN)
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/api/simulator/gift", json={}, headers=_auth_headers(admin_token)
+        ).status_code
+        == 200
+    )
+    # An empty bearer value is not a credential either.
+    assert (
+        client.post(
+            "/api/simulator/gift", json={}, headers={"Authorization": "Bearer "}
+        ).status_code
+        == 401
+    )
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        None,                            # no Authorization header at all
+        "Bearer",                        # scheme, no token
+        "Bearer " + SIMULATOR_TOKEN[:-1],  # truncated
+        "Bearer " + SIMULATOR_TOKEN + "x",  # wrong (superset)
+        "Bearer totally-different-token",   # wrong
+        SIMULATOR_TOKEN,                 # raw, not Bearer
+    ],
+)
+def test_simulator_route_rejects_bad_credentials(admin_token, client, monkeypatch, header):
+    monkeypatch.setattr(config, "TIKBOX_SIMULATOR_TOKEN", SIMULATOR_TOKEN, raising=False)
+    headers = {} if header is None else {"Authorization": header}
+    assert client.post("/api/simulator/gift", json={}, headers=headers).status_code == 401
+
+
+# ---------------------------------------------------------------------------
 # /ingest: reject before accept.
 # ---------------------------------------------------------------------------
 

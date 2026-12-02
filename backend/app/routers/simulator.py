@@ -18,10 +18,10 @@ from ..models import (
 )
 from ..event_bus import event_bus
 from ..db import get_connection
-from ..auth import require_admin
+from ..auth import require_simulator
 import json
 
-router = APIRouter(prefix="/api/simulator", tags=["simulator"], dependencies=[Depends(require_admin)])
+router = APIRouter(prefix="/api/simulator", tags=["simulator"], dependencies=[Depends(require_simulator)])
 
 class SimulateBatchRequest(BaseModel):
     preset: str = "gift_combo"

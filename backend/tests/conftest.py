@@ -4,7 +4,8 @@ The admin-auth gate (``app/auth.py``) is enforced on every mutating route. The
 older suites (test_repair, test_simulator, test_overlays, ...) exercise those
 routes without an ``Authorization`` header, so they would all 401 once the gate
 is applied. Rather than thread a token through dozens of call sites, this
-autouse fixture overrides the ``require_admin`` dependency for every test module
+autouse fixture overrides the ``require_admin`` (and the simulator-only
+``require_simulator``) dependency for every test module
 *except* ``test_auth.py``.
 
 ``test_auth.py`` deliberately opts out so it exercises the real dependency and
@@ -95,9 +96,10 @@ def _loaded_backend_apps():
             continue
         package = name.rsplit(".", 1)[0]  # "app" or "backend.app"
         auth_module = sys.modules.get(f"{package}.auth")
-        require_admin = getattr(auth_module, "require_admin", None)
-        if require_admin is not None:
-            found.append((app_obj, require_admin))
+        for dep_name in ("require_admin", "require_simulator"):
+            dep = getattr(auth_module, dep_name, None)
+            if dep is not None:
+                found.append((app_obj, dep))
     return found
 
 
