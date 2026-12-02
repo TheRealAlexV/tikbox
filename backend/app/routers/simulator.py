@@ -18,7 +18,7 @@ from ..models import (
 )
 from ..event_bus import event_bus
 from ..db import get_connection
-from ..auth import require_simulator
+from ..auth import require_admin, require_simulator
 import json
 
 router = APIRouter(prefix="/api/simulator", tags=["simulator"], dependencies=[Depends(require_simulator)])
@@ -270,9 +270,19 @@ def _resolve_clear_scope(stream: str | None, all_streams: bool) -> tuple:
     return "stream", stream or "default"
 
 
-@router.post("/events/clear")
+@router.post("/events/clear", dependencies=[Depends(require_admin)])
 async def clear_simulated_events(stream: str | None = None, all_streams: bool = Query(False, alias="all")):
     """Remove only data the simulator created, leaving real ingest data intact.
+
+    ADMIN ONLY, even though it sits on the simulator router. The router's gate is
+    ``require_simulator`` (admin or simulator token), and a simulator token must
+    not reach a row delete: ``events`` is written only by this router, so a real
+    viewer's ``user_points`` row never has a matching event row, the "no activity
+    left" check below finds zero for every real viewer, and a fabricated event
+    naming them would make them a deletion candidate. The route keeps its own
+    ``require_admin`` so the token's scope stays "create events", not "delete
+    rows". ``require_simulator`` also accepts the admin token, so the operator
+    path is unchanged.
 
     Simulator events set ``is_simulated=1`` on the events row at insert time. The
     old filter string-matched ``raw_payload``, which deleted a real comment that

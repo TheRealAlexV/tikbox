@@ -293,6 +293,110 @@ def test_simulator_token_rejected_on_admin_routes(
     resp = client.request(method, path, json=body, headers=_auth_headers(simulator_token))
     assert resp.status_code in (401, 403), f"{method} {path} -> {resp.status_code}"
 
+# The clear route lives on the simulator router but is not a simulator action:
+# it deletes rows. It must be admin-gated even though its siblings are not.
+#
+# The hole this guards: ``events`` is written only by the simulator, so a real
+# viewer's points row never has a matching event row. Clear's "no activity left"
+# check therefore finds zero for every real viewer, and a fabricated simulated
+# event naming that viewer made them a deletion candidate. Two simulator-token
+# calls erased a real balance.
+CLEAR_STREAM = "auth-clear-scope"
+# The admin test owns a second stream: the refused-clear test above leaves a
+# simulated event behind on CLEAR_STREAM (that is the point of it), so sharing
+# one stream would make the exact counts below depend on test order.
+CLEAR_STREAM_ADMIN = "auth-clear-scope-admin"
+
+def _seed_real_viewer(user_id: str, points: int = 1250, stream: str = CLEAR_STREAM) -> None:
+    from backend.app.db import get_connection
+
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO user_points "
+            "(stream_id, user_id, username, display_name, points, total_diamonds_gifted, last_seen) "
+            "VALUES (?, ?, ?, ?, ?, 40, 1700000000)",
+            (stream, user_id, user_id, user_id, points),
+        )
+        conn.commit()
+
+def _points_row(user_id: str, stream: str = CLEAR_STREAM):
+    from backend.app.db import get_connection
+
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT points FROM user_points WHERE stream_id = ? AND user_id = ?",
+            (stream, user_id),
+        ).fetchone()
+
+def test_simulator_token_cannot_delete_a_real_viewers_points(
+    simulator_token, client
+):
+    """Red before the fix: the token reached clear and erased a real balance."""
+    real = "auth_clear_real_viewer"
+    _seed_real_viewer(real)
+
+    # Step 1: fabricate an event naming the real viewer (allowed, and it credits
+    # points -- that is the simulator's job).
+    resp = client.post(
+        "/api/simulator/gift",
+        json={
+            "username": "Impostor",
+            "user_id": real,
+            "gift_name": "Rose",
+            "combo_count": 1,
+            "stream_id": CLEAR_STREAM,
+        },
+        headers=_auth_headers(simulator_token),
+    )
+    assert resp.status_code == 200, resp.text
+
+    # Step 2: clear that stream. Must be refused, and the row must survive.
+    resp = client.post(
+        "/api/simulator/events/clear",
+        params={"stream": CLEAR_STREAM},
+        headers=_auth_headers(simulator_token),
+    )
+    assert resp.status_code in (401, 403), (
+        f"simulator token reached the destructive clear route: "
+        f"{resp.status_code} {resp.text}"
+    )
+    row = _points_row(real)
+    assert row is not None, "real viewer's points row was deleted by the simulator token"
+
+def test_admin_token_still_clears_simulated_events(
+    admin_token, simulator_token, client
+):
+    """The operator path is unchanged: admin clears, and only simulated rows go."""
+    real = "auth_clear_real_untouched"
+    _seed_real_viewer(real, points=777, stream=CLEAR_STREAM_ADMIN)
+    _seed_real_viewer("auth_clear_sim_viewer", points=0, stream=CLEAR_STREAM_ADMIN)
+
+    resp = client.post(
+        "/api/simulator/gift",
+        json={
+            "username": "DemoViewer",
+            "user_id": "auth_clear_sim_viewer",
+            "gift_name": "Rose",
+            "combo_count": 1,
+            "stream_id": CLEAR_STREAM_ADMIN,
+        },
+        headers=_auth_headers(simulator_token),
+    )
+    assert resp.status_code == 200, resp.text
+
+    resp = client.post(
+        "/api/simulator/events/clear",
+        params={"stream": CLEAR_STREAM_ADMIN},
+        headers=_auth_headers(admin_token),
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["events_deleted"] == 1
+    assert body["user_points_deleted"] == 1
+    assert _points_row("auth_clear_sim_viewer", stream=CLEAR_STREAM_ADMIN) is None
+    kept = _points_row(real, stream=CLEAR_STREAM_ADMIN)
+    assert kept is not None and kept["points"] == 777
+
 
 def test_simulator_token_disabled_when_unset(admin_token, client, monkeypatch):
     """Unset means OFF, never 'empty token accepted'."""

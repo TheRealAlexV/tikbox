@@ -186,7 +186,7 @@ rehearse an auction or an alert stack with an empty room.
 | `2,2` (p1) | **Sim Follow** | Fires one follow. | `POST /api/simulator/follow` |
 | `3,2` (p1) | **Sim Like** | Fires likes (`likeCount`). | `POST /api/simulator/like` |
 | `4,2` (p1) | **Sim Chat** | Fires one chat line (`comment`, default `!points`). | `POST /api/simulator/chat` |
-| `0,0` (p2) | **Sim Clear** | Deletes simulated events from the store. | `POST /api/simulator/events/clear` |
+| `0,0` (p2) | **Sim Clear** | Deletes simulated events from the store (admin token only). | `POST /api/simulator/events/clear` |
 
 ### 4.8 Scenes, webhooks, Home Assistant
 
@@ -580,6 +580,6 @@ Read from `backend/app/routers/` on the date of writing. `auth` = requires
 | `/api/homeassistant/call_service` | POST | yes | Smart Plug, HA Service |
 | `/api/simulator/events/batch` | POST | yes | Simulate Burst |
 | `/api/simulator/gift` / `chat` / `like` / `follow` / `subscribe` | POST | yes | Sim keys |
-| `/api/simulator/events/clear` | POST | yes | Sim Clear |
+| `/api/simulator/events/clear` | POST | yes (admin only, not the simulator token) | Sim Clear |
 | `/ws`, `/events/ws`, `/overlay/ws` | WS | no | every overlay |
 | `/ingest` | WS | ingest token | the daemon |
