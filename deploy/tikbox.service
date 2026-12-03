@@ -5,8 +5,12 @@
 # nginx on the same box; production uses 127.0.0.1 + nginx on web01.
 Description=TikBox API (FastAPI + uvicorn)
 Documentation=file:///home/alex/TikBox/deploy/DEPLOYMENT.md
-After=network-online.target
-Wants=network-online.target
+After=network-online.target nftables.service
+# The ingress ruleset is not a step an operator can forget. Ordering after
+# nftables.service brings the boot-time load in, and ExecStartPre below loads the
+# ruleset this tree ships before uvicorn exists: a deploy that resets the tree and
+# restarts the unit is therefore also the firewall activation.
+Wants=network-online.target nftables.service
 
 [Service]
 Type=simple
@@ -16,6 +20,13 @@ WorkingDirectory=/home/alex/TikBox/backend
 # Leading `-` makes the file optional: the unit still starts without it.
 # Auth then fails closed (401 on every mutating route), see deploy/DEPLOYMENT.md.
 EnvironmentFile=-/home/alex/TikBox/.env
+# Load the deployed ingress ruleset before the listener can exist. `+` runs this
+# step with full privileges despite User=alex, because nft needs CAP_NET_ADMIN;
+# the mount sandbox below still applies, and loading needs no write. If the
+# ruleset is missing or invalid this unit fails instead of serving an open 443,
+# so "the deploy restarted the app but nobody loaded the firewall" cannot be the
+# silent outcome it was once.
+ExecStartPre=+/usr/sbin/nft -f /home/alex/TikBox/deploy/nftables-tikbox.conf
 ExecStart=/home/alex/TikBox/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8980
 Restart=always
 RestartSec=3

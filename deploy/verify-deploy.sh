@@ -355,34 +355,106 @@ fi
 echo "10. ingress firewall (443 only from web01 and the OBS host, no SSH)"
 # nginx binds 0.0.0.0:443. With an empty ruleset every host on 10.100.0.0/22
 # reaches the origin directly and skips web01's SSO, so this asserts the input
-# chain is installed, scoped to the two callers that must work, and reloads from
-# a file that survives reboot. Read-only: nft list and grep only.
+# chain is installed, scoped to the two callers that must work, matches the
+# ruleset the deploy ships, and survives reboot. Read-only: nft list and grep.
 FWCONF=${TIKBOX_FW_CONF:-/etc/nftables.conf}
+FWFILE=$TREE/deploy/nftables-tikbox.conf
 if [ "$ON_ORIGIN" != 1 ]; then
   skip "ingress firewall: needs nft on the CT itself"
 elif ! command -v nft >/dev/null 2>&1; then
   fail "nft is not installed: nginx is listening on 443 with no ingress filter"
 else
-  RULES=$(nft list chain inet filter input 2>&1)
-  # Regex, not substring: nft prints a live rule's counters between "counter"
-  # and "drop" ("counter packets 1 bytes 60 drop"), so "counter drop" never matches.
-  fw_want() { # label regex
-    if printf '%s\n' "$RULES" | grep -Eq -- "$2"; then
-      echo "   ok   $1"
-    else
-      fail "$1: 'nft list chain inet filter input' does not match /$2/"
-    fi
-  }
-  fw_want "input drops by default" 'policy drop'
-  fw_want "loopback is accepted first" 'iifname "lo" accept'
-  fw_want "443 accepts web01" 'tcp dport 443 ip saddr \{.*10\.200\.4\.12.*\} accept'
-  fw_want "443 accepts the OBS host" 'tcp dport 443 ip saddr \{.*10\.100\.0\.200.*\} accept'
-  fw_want "443 from every other source is dropped" 'tcp dport 443 counter.*drop'
-  fw_want "SSH 22 is dropped" 'tcp dport 22 counter.*drop'
-  if [ -r "$FWCONF" ] && grep -q 'policy drop' "$FWCONF"; then
-    echo "   ok   $FWCONF sets the policy (the ruleset survives reboot)"
+  # The boot-time file and the file the deploys ship must be the same ruleset,
+  # or a reboot closes 443 differently from the running box. Readable by alex
+  # (0644), so this half is honest even when nft below cannot be read.
+  if [ -r "$FWFILE" ] && cmp -s "$FWCONF" "$FWFILE"; then
+    echo "   ok   $FWCONF matches $FWFILE (a reboot loads the same ruleset)"
   else
-    fail "$FWCONF is missing or sets no 'policy drop': a reboot would reopen 443 and 22"
+    fail "$FWCONF is missing or differs from $FWFILE: a reboot would load a different ruleset"
+  fi
+  NFT_RC=0
+  RULES=$(nft list chain inet filter input 2>&1) || NFT_RC=$?
+  if [ "$NFT_RC" -ne 0 ]; then
+    # nft needs CAP_NET_ADMIN. The operator runs this as alex, where nft cannot
+    # read the chain at all; the old code fed the resulting error text to seven
+    # regex assertions and reported a broken firewall. Distinguish the two
+    # cases: cannot look (skip, with the reason) versus looked and empty (fail).
+    if printf '%s\n' "$RULES" | grep -Eqi 'operation not permitted|permission denied|must be root'; then
+      skip "ingress firewall: cannot read the ruleset as $(id -un) (nft: ${RULES%%$'\n'*}); re-run with sudo to assert it"
+    else
+      # Root, yet no chain: the ruleset is not loaded. This is the failure the
+      # check exists to catch, so it is a failure, never a skip and never a pass.
+      fail "ingress firewall: the ruleset is not loaded (nft: ${RULES%%$'\n'*})"
+    fi
+  else
+    # Regex, not substring: nft prints a live rule's counters between "counter"
+    # and "drop" ("counter packets 1 bytes 60 drop"), so "counter drop" never matches.
+    fw_want() { # label regex
+      if printf '%s\n' "$RULES" | grep -Eq -- "$2"; then
+        echo "   ok   $1"
+      else
+        fail "$1: 'nft list chain inet filter input' does not match /$2/"
+      fi
+    }
+    fw_want "input drops by default" 'policy drop'
+    fw_want "loopback is accepted first" 'iifname "lo" accept'
+    fw_want "443 accepts web01" 'tcp dport 443 ip saddr \{.*10\.200\.4\.12.*\} accept'
+    fw_want "443 accepts the OBS host" 'tcp dport 443 ip saddr \{.*10\.100\.0\.200.*\} accept'
+    fw_want "443 from every other source is dropped" 'tcp dport 443 counter.*drop'
+    fw_want "SSH 22 is dropped" 'tcp dport 22 counter.*drop'
+
+    # Drift between the loaded chain and the shipped file: the assertions above
+    # catch a missing rule, not an extra or altered one. nft reprints rules in its
+    # own form (set members sorted, icmpv6 -> ipv6-icmp, live counters between
+    # counter and drop), so normalise those and compare statements. A literal text
+    # diff would fail forever on a correct ruleset, which is the bug this script
+    # just stopped doing.
+    fw_norm() {
+      local l pre rest mid post out
+      local -a mems
+      while IFS= read -r l; do
+        l=${l#"${l%%[![:space:]]*}"}
+        l=${l%"${l##*[![:space:]]}"}
+        l=${l%% comment \"*}
+        l=$(printf '%s' "$l" | sed -E \
+          's/counter packets [0-9]+ bytes [0-9]+/counter/g; s/ipv6-icmp/icmpv6/g; s/[[:space:]]+/ /g')
+        [ -n "$l" ] || continue
+        if [[ $l == *"{"*"}"* ]]; then
+          pre=${l%%\{*}
+          rest=${l#*\{}
+          mid=${rest%%\}*}
+          post=${rest#*\}}
+          IFS=',' read -r -a mems <<< "$mid"
+          out=$(for m in "${mems[@]}"; do
+                  m=${m#"${m%%[![:space:]]*}"}
+                  printf '%s\n' "${m%"${m##*[![:space:]]}"}"
+                done | LC_ALL=C sort | paste -sd, - | sed 's/,/, /g')
+          l="$pre{ $out }$post"
+        fi
+        printf '%s\n' "$l"
+      done
+    }
+    fw_from_file() {
+      awk '/^[[:space:]]*chain input \{/ { f = 1; next }
+           f && /^[[:space:]]*\}/ { exit }
+           f && !/^[[:space:]]*type filter hook/ { print }' "$FWFILE"
+    }
+    fw_from_live() {
+      printf '%s\n' "$RULES" | awk '/type filter hook/ { f = 1; next }
+           f && /^[[:space:]]*\}/ { exit }
+           f { print }'
+    }
+    if [ ! -r "$FWFILE" ]; then
+      fail "$FWFILE is missing: the ruleset tikbox.service loads on start is gone"
+    else
+      FWDRIFT=$(diff <(fw_from_file | fw_norm) <(fw_from_live | fw_norm))
+      if [ -z "$FWDRIFT" ]; then
+        echo "   ok   the loaded input chain matches $FWFILE"
+      else
+        fail "the loaded input chain differs from $FWFILE:"
+        printf '%s\n' "$FWDRIFT" | sed 's/^/        /' >&2
+      fi
+    fi
   fi
 fi
 

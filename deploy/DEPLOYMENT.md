@@ -871,7 +871,17 @@ ssh pve01 'pct exec 146 -- install -o alex -g alex -m 600 /tmp/tikbox.bundle /ho
 cd /home/alex/TikBox
 git fetch origin && git reset --hard origin/main
 git rev-parse HEAD        # the commit the box is now running
+sudo install -m 0644 deploy/nftables-tikbox.conf /etc/nftables.conf
+sudo systemctl restart tikbox tikbox-ingest
+bash deploy/verify-deploy.sh
 ```
+
+The `install` + `restart` pair is the firewall activation, not housekeeping: `tikbox.service`
+loaded the ruleset as its last start step, so restarting it reloads `deploy/nftables-tikbox.conf`
+into the live chain; the `install` keeps the file a reboot loads identical to it.
+`verify-deploy.sh` last is the gate: a deploy that skipped either step does not pass it,
+because step 10 fails when the ruleset is absent, when the live chain differs from the
+file, or when `/etc/nftables.conf` differs from it.
 
 A newer commit on the box implies a newer bundle: the objects come from the bundle, so
 a stale bundle makes `fetch` a no-op, and `reset` a no-op with it. If `git rev-parse
@@ -879,6 +889,34 @@ HEAD` does not name the commit you meant to deploy, the bundle was not replaced.
 
 **`git rev-parse HEAD` on the box is the authority on what is running.** Not the
 workstation repo, not a manifest, not file mtimes.
+
+### The ingress firewall starts with the app
+
+The rule an operator has to remember is the one that gets skipped, and this is not
+hypothetical: `/etc/nftables.conf` once matched the repo byte for byte while no service
+had loaded it, so the origin was reachable directly and only a manual `nft -f` closed
+it. The ruleset is therefore loaded by the unit, not by a documented step:
+
+- `deploy/tikbox.service` has `ExecStartPre=+/usr/sbin/nft -f .../deploy/nftables-tikbox.conf`.
+  The `+` prefix runs that one step as root even though the service is `User=alex`,
+  because nft needs `CAP_NET_ADMIN`. Every start, restart and crash-restart of the API
+  reloads the ruleset from the deployed tree, atomically.
+- A missing or invalid ruleset fails `tikbox.service`. The API stays down and the origin
+  stays closed; it never comes up behind an empty chain. That is the deliberate trade:
+  a visible outage instead of a silent hole.
+- `Wants=`/`After=nftables.service` pulls in the boot-time loader and orders the API
+  after it. `Wants=`, not `Requires=`: stopping the API must not take the firewall down.
+- `deploy/verify-deploy.sh` step 10 compares the **loaded** input chain to
+  `deploy/nftables-tikbox.conf` (comments, counter statistics, set ordering and nft's
+  `ipv6-icmp` spelling normalised), so a rule added, removed or changed by hand is
+  caught rather than just an absent table. It also asserts `/etc/nftables.conf` matches
+  the shipped file, so a reboot cannot load a different ruleset.
+- Run as `alex` the check cannot read the chain (`nft` needs root). It now reports
+  `skip` with the reason instead of seven false failures; as root it asserts.
+
+If the live chain is deliberately changed, change `deploy/nftables-tikbox.conf`, run
+`sudo install -m 0644 deploy/nftables-tikbox.conf /etc/nftables.conf`, then
+`sudo systemctl restart tikbox` and `bash deploy/verify-deploy.sh`.
 
 ### Two rules that keep it working
 
