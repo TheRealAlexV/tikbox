@@ -103,12 +103,14 @@ class TikTokConnector {
     // Injectable so tests can drive connect failures and reconnects without a
     // live TikTok session.
     this.WebcastPushConnection = options.WebcastPushConnection || WebcastPushConnection;
+    this.WebSocketImpl = options.WebSocket || WebSocket;
     
     this.wsClient = null;
     this.tiktokLive = null;
     this.isConnectedToTiktok = false;
     this.isWsConnected = false;
     this._reconnectTimer = null;
+    this._wsRetryTimer = null;
     this._stopped = false;
     this._lastError = null;
     this._budgetExhausted = false;
@@ -125,7 +127,7 @@ class TikTokConnector {
     const wsOptions = this.ingestToken
       ? { headers: { Authorization: `Bearer ${this.ingestToken}` } }
       : {};
-    this.wsClient = new WebSocket(this.backendWsUrl, wsOptions);
+    this.wsClient = new this.WebSocketImpl(this.backendWsUrl, wsOptions);
 
     this.wsClient.on('open', () => {
       this.isWsConnected = true;
@@ -134,8 +136,13 @@ class TikTokConnector {
 
     this.wsClient.on('close', () => {
       this.isWsConnected = false;
+      if (this._stopped) return;
       log.info('[Ingest] Disconnected from TikBox backend. Retrying in 3s...');
-      setTimeout(() => this.initWebSocket(), 3000);
+      this._wsRetryTimer = setTimeout(() => {
+        this._wsRetryTimer = null;
+        if (this._stopped) return;
+        this.initWebSocket();
+      }, 3000);
     });
 
     this.wsClient.on('error', (err) => {
@@ -379,7 +386,9 @@ class TikTokConnector {
       .catch((err) => {
         if (this._stopped) return;
         this.isConnectedToTiktok = false;
-        this._lastError = err && err.message ? err.message : String(err);
+        this._lastError = log.redactString(
+          err && err.message ? err.message : String(err)
+        );
         this._consecutiveFailures += 1;
         const classification = classifyConnectError(err);
         this._lastFailureClass = classification;
@@ -432,6 +441,10 @@ class TikTokConnector {
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
+    }
+    if (this._wsRetryTimer) {
+      clearTimeout(this._wsRetryTimer);
+      this._wsRetryTimer = null;
     }
     this.isConnectedToTiktok = false;
     if (this.tiktokLive && typeof this.tiktokLive.disconnect === 'function') {

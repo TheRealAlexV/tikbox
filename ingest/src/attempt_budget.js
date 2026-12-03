@@ -15,6 +15,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { redactString } = require('./redact');
 
 const WINDOW_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_CAP = 1200; // 300 under the vendor's 1500 for retries and other tooling
@@ -48,7 +49,7 @@ class AttemptBudget {
       } catch (err) {
         // ENOENT is the normal first run. Anything else (corrupt file, bad
         // permissions) is surfaced in status() instead of crashing the daemon.
-        if (err.code !== 'ENOENT') this.loadError = err.message;
+        if (err.code !== 'ENOENT') this.loadError = redactString(err.message);
       }
     }
     this._prune(this.now());
@@ -62,7 +63,7 @@ class AttemptBudget {
       fs.writeFileSync(tmp, JSON.stringify({ attempts: this.attempts }), 'utf8');
       fs.renameSync(tmp, this.filePath); // atomic: a crash never leaves half a file
     } catch (err) {
-      this.saveError = err.message;
+      this.saveError = redactString(err.message);
     }
   }
 
