@@ -304,7 +304,16 @@ ws /events/ws 101
 # be refused at the handshake rather than accepted and left open.
 ws /ingest 403
 
-echo "7. listeners"
+echo "7. direct forged-identity header rejection"
+# web01 (10.200.4.12) is the only hop trusted to assert X-Auth-Request-Email.
+# Direct requests to origin (such as from VLAN 53 or any non-web01 host) asserting
+# the header must have it stripped by nginx. Without a valid operator cookie or
+# trusted header, /settings must refuse with 403 Forbidden, never 200 OK.
+expect 403 "forged owner identity header rejected" \
+  -H "X-Auth-Request-Email: alex@vaninollc.com" \
+  "$BASE/settings"
+
+echo "8. listeners"
 if [ "$ON_ORIGIN" = 1 ]; then
   for port in 443 8980; do
     if ss -tln 2>/dev/null | grep -q ":$port "; then
@@ -317,7 +326,7 @@ else
   skip "listeners :443/:8980: needs ss on the CT; the API binds 127.0.0.1, so 8980 is unreachable from here by design"
 fi
 
-echo "8. deploy tree ownership"
+echo "9. deploy tree ownership"
 # A root-owned path inside the checkout breaks the next deploy: `git reset --hard`
 # rewrites tracked files in place and needs write access to every directory
 # holding one, so it dies with "Permission denied" on a path nobody touched.
@@ -341,6 +350,40 @@ if [ "$ON_ORIGIN" = 1 ]; then
   fi
 else
   skip "deploy tree ownership: needs the CT's checkout at $TREE, not this machine's"
+fi
+
+echo "10. ingress firewall (443 only from web01 and the OBS host, no SSH)"
+# nginx binds 0.0.0.0:443. With an empty ruleset every host on 10.100.0.0/22
+# reaches the origin directly and skips web01's SSO, so this asserts the input
+# chain is installed, scoped to the two callers that must work, and reloads from
+# a file that survives reboot. Read-only: nft list and grep only.
+FWCONF=${TIKBOX_FW_CONF:-/etc/nftables.conf}
+if [ "$ON_ORIGIN" != 1 ]; then
+  skip "ingress firewall: needs nft on the CT itself"
+elif ! command -v nft >/dev/null 2>&1; then
+  fail "nft is not installed: nginx is listening on 443 with no ingress filter"
+else
+  RULES=$(nft list chain inet filter input 2>&1)
+  # Regex, not substring: nft prints a live rule's counters between "counter"
+  # and "drop" ("counter packets 1 bytes 60 drop"), so "counter drop" never matches.
+  fw_want() { # label regex
+    if printf '%s\n' "$RULES" | grep -Eq -- "$2"; then
+      echo "   ok   $1"
+    else
+      fail "$1: 'nft list chain inet filter input' does not match /$2/"
+    fi
+  }
+  fw_want "input drops by default" 'policy drop'
+  fw_want "loopback is accepted first" 'iifname "lo" accept'
+  fw_want "443 accepts web01" 'tcp dport 443 ip saddr \{.*10\.200\.4\.12.*\} accept'
+  fw_want "443 accepts the OBS host" 'tcp dport 443 ip saddr \{.*10\.100\.0\.200.*\} accept'
+  fw_want "443 from every other source is dropped" 'tcp dport 443 counter.*drop'
+  fw_want "SSH 22 is dropped" 'tcp dport 22 counter.*drop'
+  if [ -r "$FWCONF" ] && grep -q 'policy drop' "$FWCONF"; then
+    echo "   ok   $FWCONF sets the policy (the ruleset survives reboot)"
+  else
+    fail "$FWCONF is missing or sets no 'policy drop': a reboot would reopen 443 and 22"
+  fi
 fi
 
 if [ "$FAILS" -ne 0 ]; then

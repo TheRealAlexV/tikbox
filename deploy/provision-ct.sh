@@ -577,8 +577,28 @@ else
   log "  !! After --apply: fill ${REPO_DIR}/.env in the CT with the admin and ingest tokens."
 fi
 
-# --- 9. Verify --------------------------------------------------------------
-section "9. Verify"
+# --- 9. Firewall ------------------------------------------------------------
+section "9. Firewall: close direct origin access"
+# nginx binds 0.0.0.0:443, so with an empty ruleset every host on 10.100.0.0/22
+# reaches the origin directly and skips web01's SSO. The ruleset is kept in the
+# repo (deploy/nftables-tikbox.conf; push_tree already copied it into $REPO_DIR),
+# installed as /etc/nftables.conf, and nftables.service reloads it on every boot.
+# Only 443 from web01 (10.200.4.12) and the OBS host (10.100.0.200) is accepted,
+# plus loopback (health checks, nginx -> uvicorn) and conntracked return traffic
+# so DNS and package updates keep working. SSH 22 is dropped: admin is pct exec.
+step "install the ingress ruleset as /etc/nftables.conf" "install -m 0644 ${REPO_DIR}/deploy/nftables-tikbox.conf /etc/nftables.conf"
+step "validate the ruleset before it is loaded" "nft -c -f /etc/nftables.conf"
+step "load it now and on every boot" "systemctl enable nftables && systemctl restart nftables"
+assert_contains "the file is the repo's ruleset, byte for byte" "cmp -s /etc/nftables.conf ${REPO_DIR}/deploy/nftables-tikbox.conf && echo fw-file-matches" "fw-file-matches"
+assert_contains "input drops by default" "nft list chain inet filter input" "policy drop"
+assert_contains "loopback is accepted first" "nft list chain inet filter input" 'iifname "lo" accept'
+assert_contains "443 is open to web01" "nft list chain inet filter input" "10.200.4.12"
+assert_contains "443 is open to the OBS host" "nft list chain inet filter input" "10.100.0.200"
+# nft prints live counters between "counter" and "drop", so match the head only.
+assert_contains "SSH 22 is dropped on every interface" "nft list chain inet filter input" "tcp dport 22 counter"
+
+# --- 10. Verify -------------------------------------------------------------
+section "10. Verify"
 # Asserts on a substring the body actually carries. The real body is
 # {"app":"TikBox","version":"1.0.0","protocol":1,"state":"running","uptime_s":12.3}
 # (backend/app/routers/health.py, models.py:120-125); there is no "ok" in it, so
