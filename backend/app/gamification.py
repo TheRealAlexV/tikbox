@@ -37,7 +37,8 @@ class PointsManager:
         activity_type: str = "chat",
         diamonds: int = 0,
         stream_id: str = "default",
-        source: str = "real"
+        source: str = "real",
+        points: Optional[int] = None,
     ) -> UserPoints:
         """
         Calculates and credits points for viewer activities (chat, gifting, watch time).
@@ -54,31 +55,44 @@ class PointsManager:
             delta_points = self.points_per_watch_interval
         elif activity_type == "gift":
             delta_points = max(1, diamonds * self.diamond_multiplier)
+        elif activity_type == "bonus":
+            # An explicit award (the wheel's points slice). Never negative: a
+            # bonus credits, and a debit belongs on the redemption path.
+            delta_points = max(0, int(points or 0))
 
         with get_connection(self.db_path) if self.db_path else get_connection() as conn:
             cursor = conn.cursor()
+            # One statement, so two workers (or a threadpool route) cannot both
+            # read the same balance and each write its absolute result: SQLite
+            # applies the increment to whatever value is current at write time.
+            cursor.execute("""
+                INSERT INTO user_points
+                    (stream_id, user_id, username, display_name, points,
+                     total_diamonds_gifted, last_seen, source)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(stream_id, user_id) DO UPDATE SET
+                    username = excluded.username,
+                    display_name = excluded.display_name,
+                    points = user_points.points + excluded.points,
+                    total_diamonds_gifted =
+                        user_points.total_diamonds_gifted + excluded.total_diamonds_gifted,
+                    last_seen = excluded.last_seen
+            """, (stream_id, user_id, username, display_name or username,
+                  delta_points, diamonds, now, source))
             cursor.execute(
-                "SELECT points, total_diamonds_gifted, source FROM user_points "
+                "SELECT points, total_diamonds_gifted FROM user_points "
                 "WHERE stream_id = ? AND user_id = ?",
                 (stream_id, user_id),
             )
             row = cursor.fetchone()
-
-            if row:
-                current_points = row["points"] + delta_points
-                current_diamonds = row["total_diamonds_gifted"] + diamonds
-                cursor.execute("""
-                    UPDATE user_points
-                    SET username = ?, display_name = ?, points = ?, total_diamonds_gifted = ?, last_seen = ?
-                    WHERE stream_id = ? AND user_id = ?
-                """, (username, display_name or username, current_points, current_diamonds, now, stream_id, user_id))
-            else:
-                current_points = delta_points
-                current_diamonds = diamonds
-                cursor.execute("""
-                    INSERT INTO user_points (stream_id, user_id, username, display_name, points, total_diamonds_gifted, last_seen, source)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """, (stream_id, user_id, username, display_name or username, current_points, current_diamonds, now, source))
+            current_points = row["points"]
+            current_diamonds = row["total_diamonds_gifted"]
+            if delta_points:
+                cursor.execute(
+                    "INSERT INTO point_events (stream_id, user_id, delta, created_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (stream_id, user_id, delta_points, now),
+                )
             conn.commit()
 
         # Update Gamification XP / Level
@@ -102,19 +116,32 @@ class PointsManager:
         """
         with get_connection(self.db_path) if self.db_path else get_connection() as conn:
             cursor = conn.cursor()
+            # The balance check lives in the WHERE clause: a redemption that
+            # would overdraw matches no row and changes nothing, even when
+            # another worker debits the same balance concurrently.
+            cursor.execute(
+                "UPDATE user_points SET points = points - ? "
+                "WHERE stream_id = ? AND user_id = ? AND points >= ?",
+                (cost, stream_id, user_id, cost),
+            )
+            if cursor.rowcount == 0:
+                cursor.execute(
+                    "SELECT points FROM user_points WHERE stream_id = ? AND user_id = ?",
+                    (stream_id, user_id),
+                )
+                row = cursor.fetchone()
+                return False, (row["points"] if row else 0), "Insufficient points balance"
+
+            cursor.execute(
+                "INSERT INTO point_events (stream_id, user_id, delta, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (stream_id, user_id, -cost, time.time()),
+            )
             cursor.execute(
                 "SELECT points FROM user_points WHERE stream_id = ? AND user_id = ?",
                 (stream_id, user_id),
             )
-            row = cursor.fetchone()
-            if not row or row["points"] < cost:
-                return False, (row["points"] if row else 0), "Insufficient points balance"
-
-            new_balance = row["points"] - cost
-            cursor.execute(
-                "UPDATE user_points SET points = ? WHERE stream_id = ? AND user_id = ?",
-                (new_balance, stream_id, user_id),
-            )
+            new_balance = cursor.fetchone()["points"]
             conn.commit()
             return True, new_balance, f"Redemption of {reward_id} successful"
 
@@ -178,6 +205,37 @@ class LeaderboardEngine:
             return self.stream_start_time
         return self._stream_start_times.get(stream_id, self.stream_start_time)
 
+    def _ledger_leaderboard(
+        self, since: float, stream_id: Optional[str], limit: int
+    ) -> List[Dict[str, Any]]:
+        """Sum ledger deltas at or after ``since`` for the points metric.
+
+        The join supplies the display names the leaderboard has always shown;
+        every scoring value comes from ``point_events``. Unscoped, the deltas
+        across streams add up, matching the unscoped balance view.
+        """
+        where = ["pe.created_at >= ?"]
+        params: List[Any] = [since]
+        if stream_id is not None:
+            where.append("pe.stream_id = ?")
+            params.append(stream_id)
+        where_sql = " AND ".join(where)
+        with get_connection(self.db_path) if self.db_path else get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                f"SELECT pe.user_id AS user_id, MAX(up.username) AS username, "
+                f"MAX(up.display_name) AS display_name, SUM(pe.delta) AS points, "
+                f"MAX(up.total_diamonds_gifted) AS total_diamonds_gifted, "
+                f"MAX(pe.created_at) AS last_seen "
+                f"FROM point_events pe "
+                f"LEFT JOIN user_points up "
+                f"ON up.stream_id = pe.stream_id AND up.user_id = pe.user_id "
+                f"WHERE {where_sql} GROUP BY pe.user_id "
+                f"ORDER BY points DESC LIMIT ?",
+                (*params, limit),
+            )
+            return [dict(row) for row in cursor.fetchall()]
+
     def get_leaderboard(
         self,
         timeframe: str = "all_time",
@@ -191,6 +249,17 @@ class LeaderboardEngine:
         their balances across streams, which equals the pre-migration global
         row exactly on a single-stream install.
         """
+        if timeframe in ("weekly", "stream") and metric == "points":
+            # Windowed points come from the ledger, not from a lifetime balance
+            # filtered by last_seen. A viewer active today no longer reports
+            # their entire balance as this week's score.
+            since = (
+                time.time() - (7 * 86400)
+                if timeframe == "weekly"
+                else self._window_start(stream_id)
+            )
+            return self._ledger_leaderboard(since, stream_id, limit)
+
         sort_col = "total_diamonds_gifted" if metric == "diamonds" else "points"
         if timeframe == "all_time":
             since = None

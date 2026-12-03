@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from fastapi import APIRouter, HTTPException, Request, Depends
+from fastapi import APIRouter, HTTPException, Request, Depends, Query
 from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel
 from ..auth import require_admin
@@ -139,8 +139,13 @@ class AuctionToggleRequest(BaseModel):
     action: str = "toggle"
 
 
-async def _broadcast_control(event_type: str, **extra):
+async def _broadcast_control(event_type: str, stream_id: str = None, **extra):
+    # Only frames tied to one stream's gamification state carry a stream_id.
+    # Genuinely global UI frames (clear, visibility, rotator, event feed) omit
+    # it so every overlay on the box reacts, as before.
     payload = {"type": event_type, "event_type": event_type, **extra}
+    if stream_id is not None:
+        payload["stream_id"] = stream_id
     await event_bus.broadcast(payload)
     return {"status": "success", "broadcast": event_type, "payload": payload}
 
@@ -156,23 +161,23 @@ async def rotator_next():
 
 
 @router.post("/api/overlay/throne/reset", dependencies=[Depends(require_admin)])
-async def throne_reset():
-    return await _broadcast_control("throne_reset")
+async def throne_reset(stream: str = Query("default")):
+    return await _broadcast_control("throne_reset", stream_id=stream)
 
 
 @router.post("/api/overlay/timer/extend", dependencies=[Depends(require_admin)])
-async def overlay_timer_extend(req: TimerExtendRequest):
-    return await _broadcast_control("timer_control", action=req.action, seconds=req.seconds)
+async def overlay_timer_extend(req: TimerExtendRequest, stream: str = Query("default")):
+    return await _broadcast_control("timer_control", stream_id=stream, action=req.action, seconds=req.seconds)
 
 
 @router.post("/api/overlay/wheel/spin", dependencies=[Depends(require_admin)])
-async def overlay_wheel_spin():
-    return await _broadcast_control("wheel_spin")
+async def overlay_wheel_spin(stream: str = Query("default")):
+    return await _broadcast_control("wheel_spin", stream_id=stream)
 
 
 @router.post("/api/overlay/auction/toggle", dependencies=[Depends(require_admin)])
-async def overlay_auction_toggle(req: AuctionToggleRequest):
-    return await _broadcast_control("auction_toggle", action=req.action)
+async def overlay_auction_toggle(req: AuctionToggleRequest, stream: str = Query("default")):
+    return await _broadcast_control("auction_toggle", stream_id=stream, action=req.action)
 
 
 class PauseRequest(BaseModel):

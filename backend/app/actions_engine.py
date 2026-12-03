@@ -258,6 +258,22 @@ class ActionsEngine:
             )
         ]
 
+    async def _run_landed_slice(
+        self, spin_res: Dict[str, Any], parameters: Dict[str, Any]
+    ) -> Optional[Dict[str, Any]]:
+        """Dispatch the slice the wheel stopped on, exactly once.
+
+        The slice payload supplies its own keys (``points``, ``scene``); the
+        spin parameters supply the viewer and stream that must survive the
+        merge. A slice with no action type is an animation only.
+        """
+        selected = spin_res.get("selected_slice") or {}
+        action_type = selected.get("action_type")
+        if not action_type:
+            return None
+        payload = dict(selected.get("action_payload") or {})
+        return await self.execute_action(action_type, {**parameters, **payload})
+
     async def execute_action(self, action_type: str, parameters: Dict[str, Any]) -> Dict[str, Any]:
         """
         Executes a single action dispatch.
@@ -315,7 +331,17 @@ class ActionsEngine:
                 "stream_id": stream_id,
                 "result": spin_res
             })
-            return {"status": "success", "action": "wheel_spin", "result": spin_res}
+            # The landed slice is the prize, not just an animation: run it once
+            # per spin so a points slice actually pays. The spin's parameters
+            # (stream, viewer, source) are carried in; the slice's payload wins
+            # for its own keys such as ``points``.
+            slice_result = await self._run_landed_slice(spin_res, parameters)
+            return {
+                "status": "success",
+                "action": "wheel_spin",
+                "result": spin_res,
+                "slice_action": slice_result,
+            }
 
         elif action_type == "extend_timer":
             stream_id = str(parameters.get("stream_id") or parameters.get("stream") or "default")
@@ -340,6 +366,41 @@ class ActionsEngine:
                 "goal": res
             })
             return {"status": "success", "action": "goal_progress", "result": res}
+
+        elif action_type == "points_bonus":
+            # The wheel's "Bonus 500 Points" slice. It must pay through the
+            # normal points path so the per-stream balance, the source
+            # ('real'/'sim') and the ledger all agree; nothing here writes
+            # user_points directly.
+            stream_id = str(parameters.get("stream_id") or parameters.get("stream") or "default")
+            user_id = parameters.get("user_id")
+            points = int(parameters.get("points") or 0)
+            if not user_id or points <= 0:
+                return {
+                    "status": "ignored",
+                    "action": "points_bonus",
+                    "reason": "needs user_id and a positive points value",
+                }
+            source = str(
+                parameters.get("source")
+                or ("sim" if parameters.get("is_simulated") else "real")
+            )
+            username = str(parameters.get("username") or user_id)
+            updated = points_manager.record_activity(
+                user_id,
+                username,
+                parameters.get("display_name") or username,
+                activity_type="bonus",
+                points=points,
+                stream_id=stream_id,
+                source=source,
+            )
+            return {
+                "status": "success",
+                "action": "points_bonus",
+                "points": points,
+                "balance": updated.points,
+            }
 
         elif action_type == "sound_fx":
             # No overlay registers a sound frame and the client's cue map has no
@@ -449,7 +510,9 @@ class ActionsEngine:
 
             # Check Chat Commands
             if comment.startswith("!"):
-                cmd_res = await self._handle_chat_command(user_id, username, comment, stream_id=stream_id)
+                cmd_res = await self._handle_chat_command(
+                    user_id, username, comment, stream_id=stream_id, source=source
+                )
                 if cmd_res:
                     results.append(cmd_res)
 
@@ -517,7 +580,8 @@ class ActionsEngine:
         return results
 
     async def _handle_chat_command(self, user_id: str, username: str, comment: str,
-                                   stream_id: str = "default") -> Optional[Dict[str, Any]]:
+                                   stream_id: str = "default",
+                                   source: str = "real") -> Optional[Dict[str, Any]]:
         parts = comment.split(maxsplit=1)
         cmd = parts[0].lower()
         args = parts[1] if len(parts) > 1 else ""
@@ -543,7 +607,25 @@ class ActionsEngine:
             if not ok:
                 return {"command": cmd, "status": "failed", "message": msg}
             spin_res = get_wheel_of_actions(stream_id).spin()
-            return {"command": cmd, "status": "success", "spin": spin_res, "remaining_points": bal}
+            # Pay the landed slice on the viewer's stream. A simulated chat
+            # keeps the sim source, so a test spin cannot be recorded as a
+            # real viewer's win.
+            slice_res = await self._run_landed_slice(
+                spin_res,
+                {
+                    "stream_id": stream_id,
+                    "user_id": user_id,
+                    "username": username,
+                    "source": source,
+                },
+            )
+            return {
+                "command": cmd,
+                "status": "success",
+                "spin": spin_res,
+                "slice_action": slice_res,
+                "remaining_points": bal,
+            }
 
         # !throne
         elif cmd == "!throne":

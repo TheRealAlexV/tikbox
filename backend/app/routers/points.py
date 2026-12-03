@@ -1,3 +1,5 @@
+import time
+
 from fastapi import APIRouter, HTTPException, Query, Depends
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
@@ -67,6 +69,15 @@ async def adjust_user_points(user_id: str, req: ModifyPointsRequest, stream: str
         )
         if cursor.rowcount == 0:
             raise HTTPException(status_code=404, detail="User points not found")
+        cursor.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'point_events'"
+        )
+        if req.points_delta and cursor.fetchone():
+            cursor.execute(
+                "INSERT INTO point_events (stream_id, user_id, delta, created_at) "
+                "VALUES (?, ?, ?, ?)",
+                (stream, user_id, req.points_delta, time.time()),
+            )
         conn.commit()
 
         cursor.execute(
@@ -136,14 +147,35 @@ async def reset_season(req: SeasonResetRequest, stream: Optional[str] = Query(No
         cursor.execute("PRAGMA table_info(user_points)")
         cols = {row["name"] if isinstance(row, dict) or hasattr(row, "keys") else row[1] for row in cursor.fetchall()}
         has_stream_id = "stream_id" in cols
+        cursor.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'point_events'"
+        )
+        has_ledger = cursor.fetchone() is not None
 
         if scope == "all" or not has_stream_id:
             cursor.execute("SELECT COUNT(*) AS n FROM user_points")
             affected = cursor.fetchone()["n"]
+            if has_stream_id and has_ledger:
+                # A reset is a real balance change: record the offset so the
+                # ledger's running sum stays equal to the new (zero) balance
+                # and windowed boards do not resurrect wiped earnings.
+                cursor.execute(
+                    "INSERT INTO point_events (stream_id, user_id, delta, created_at) "
+                    "SELECT stream_id, user_id, -points, ? FROM user_points "
+                    "WHERE points != 0",
+                    (time.time(),),
+                )
             cursor.execute("UPDATE user_points SET points = 0, total_diamonds_gifted = 0")
         else:
             cursor.execute("SELECT COUNT(*) AS n FROM user_points WHERE stream_id = ?", (scope,))
             affected = cursor.fetchone()["n"]
+            if has_ledger:
+                cursor.execute(
+                    "INSERT INTO point_events (stream_id, user_id, delta, created_at) "
+                    "SELECT stream_id, user_id, -points, ? FROM user_points "
+                    "WHERE stream_id = ? AND points != 0",
+                    (time.time(), scope),
+                )
             cursor.execute(
                 "UPDATE user_points SET points = 0, total_diamonds_gifted = 0 WHERE stream_id = ?",
                 (scope,)

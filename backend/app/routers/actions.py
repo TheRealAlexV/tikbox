@@ -63,7 +63,7 @@ async def trigger_action(req: TriggerActionRequest):
 @router.post("/wheel/spin", dependencies=[Depends(require_admin)])
 async def spin_wheel(stream: str = Query("default")):
     res = get_wheel_of_actions(stream).spin()
-    await _broadcast("wheel_spin", slice_index=res.get("slice_index"), target_index=res.get("slice_index"))
+    await _broadcast("wheel_spin", stream, slice_index=res.get("slice_index"), target_index=res.get("slice_index"))
     return res
 
 
@@ -126,6 +126,7 @@ async def update_goal(req: GoalUpdateRequest, stream: str = Query("default")):
     # database changed and the overlay never did.
     await _broadcast(
         "goal_updated",
+        stream,
         goal_key=res["goal_key"],
         current=res["current"],
         target=res["target"],
@@ -150,8 +151,11 @@ class AuctionExtendRequest(BaseModel):
     seconds: float = Field(default=30.0, gt=0, le=3600)
 
 
-async def _broadcast(frame: str, **extra) -> Dict[str, Any]:
-    payload = {"type": frame, "event_type": frame, **extra}
+async def _broadcast(frame: str, stream_id: str, **extra) -> Dict[str, Any]:
+    # Every frame built here belongs to one stream's gamification state. The
+    # overlay client ignores the field only when it is absent, so a frame for
+    # stream B used to act on stream A's widget.
+    payload = {"type": frame, "event_type": frame, "stream_id": stream_id, **extra}
     await event_bus.broadcast(payload)
     return payload
 
@@ -161,24 +165,24 @@ async def reset_goal(req: GoalResetRequest, stream: str = Query("default")):
     res = get_goal_manager(stream).reset_goal(req.kind)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res)
-    await _broadcast("goal_reset", kind=res["kind"], reset=res["reset"], goals=res["goals"])
+    await _broadcast("goal_reset", stream, kind=res["kind"], reset=res["reset"], goals=res["goals"])
     return {"status": "success", "broadcast": "goal_reset", "result": res}
 
 
 @router.post("/wheel/reset", dependencies=[Depends(require_admin)])
 async def reset_wheel(stream: str = Query("default")):
     res = get_wheel_of_actions(stream).reset()
-    await _broadcast("wheel_reset", slice_count=res["slice_count"])
+    await _broadcast("wheel_reset", stream, slice_count=res["slice_count"])
     return {"status": "success", "broadcast": "wheel_reset", "result": res}
 
 
 @router.post("/auction/cancel", dependencies=[Depends(require_admin)])
 async def cancel_auction(stream: str = Query("default")):
     res = get_auction_engine(stream).cancel()
-    await _broadcast("auction_cancel", item_name=res.get("item_name"), cancelled=res.get("cancelled"))
+    await _broadcast("auction_cancel", stream, item_name=res.get("item_name"), cancelled=res.get("cancelled"))
     # auction.html also understands the shared auction_toggle frame; send both so
     # neither overlay generation is left blind.
-    await _broadcast("auction_toggle", action="cancel", item_name=res.get("item_name"))
+    await _broadcast("auction_toggle", stream, action="cancel", item_name=res.get("item_name"))
     return {"status": "success", "broadcast": "auction_cancel", "result": res}
 
 
@@ -188,6 +192,7 @@ async def close_auction(stream: str = Query("default")):
     res = get_auction_engine(stream).force_close()
     await _broadcast(
         "auction_settle",
+        stream,
         item_name=res.get("item_name"),
         winner=res.get("winner"),
         settled=res.get("settled"),
@@ -202,11 +207,12 @@ async def extend_auction(req: AuctionExtendRequest, stream: str = Query("default
         raise HTTPException(status_code=400, detail=res)
     await _broadcast(
         "auction_extend",
+        stream,
         seconds=res["extended_by_s"],
         end_time=res["end_time"],
         time_remaining_s=res["time_remaining_s"],
     )
-    await _broadcast("auction_toggle", action="extend", seconds=res["extended_by_s"])
+    await _broadcast("auction_toggle", stream, action="extend", seconds=res["extended_by_s"])
     return {"status": "success", "broadcast": "auction_extend", "result": res}
 
 
@@ -217,6 +223,7 @@ async def crown_throne(stream: str = Query("default")):
         raise HTTPException(status_code=400, detail=res)
     await _broadcast(
         "throne_crown",
+        stream,
         king_username=res.get("king_username"),
         diamonds=res.get("diamonds"),
     )

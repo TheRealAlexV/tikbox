@@ -146,7 +146,7 @@ def migrate_points_per_stream(
             conn.execute(f"DROP TABLE {table}")
             conn.execute(f"ALTER TABLE {table}_v5 RENAME TO {table}")
         _set_meta(conn, _PER_STREAM_SCHEMA_KEY, "1")
-        _set_meta(conn, "schema_version", "6")
+        _set_meta(conn, "schema_version", "7")
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -205,7 +205,7 @@ def init_db(db_path: str = DB_PATH) -> None:
 
         # Schema version, so the next migration can read where it is instead of
         # inferring it from column probes. Never downgrade a newer value.
-        # A database created fresh at the current shape is already at 6, the
+        # A database created fresh at the current shape is already at 7, the
         # same value the per-stream rebuild and source migrations write.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS schema_meta (
@@ -214,9 +214,9 @@ def init_db(db_path: str = DB_PATH) -> None:
             );
         """)
         cursor.execute(
-            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '6') "
+            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '7') "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value "
-            "WHERE CAST(schema_meta.value AS INTEGER) < 6"
+            "WHERE CAST(schema_meta.value AS INTEGER) < 7"
         )
 
         # Streams. The id 'default' is load-bearing: an absent stream_id maps to
@@ -283,6 +283,29 @@ def init_db(db_path: str = DB_PATH) -> None:
                 PRIMARY KEY (stream_id, user_id)
             );
         """)
+
+        # Point ledger: one row per balance change, so the weekly and "this
+        # stream" leaderboards can sum what was earned inside their window
+        # instead of filtering a lifetime balance by last_seen. Additive and
+        # idempotent; a database migrated from 6 starts with an empty ledger
+        # (old balances carry no per-event timestamp to backfill honestly).
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS point_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                stream_id TEXT NOT NULL DEFAULT 'default',
+                user_id TEXT NOT NULL,
+                delta INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            );
+        """)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_point_events_stream_time "
+            "ON point_events (stream_id, created_at)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_point_events_user_time "
+            "ON point_events (user_id, created_at)"
+        )
 
         # Song Requests
         cursor.execute("""
