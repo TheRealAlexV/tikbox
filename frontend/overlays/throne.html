@@ -102,7 +102,7 @@
 
     client.on('gift', (e) => {
       const data = e.data || {};
-      const diamonds = (data.diamond_count || 1) * (data.repeat_count || 1);
+      const diamonds = giftDiamonds(data) * (data.repeat_count || 1);
       if (diamonds > currentDiamonds) {
         updateThrone(e.username, diamonds, e.profile_picture_url);
         client.playSound('fanfare');

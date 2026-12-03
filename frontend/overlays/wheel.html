@@ -186,7 +186,7 @@
 
     client.on('gift', (e) => {
       const data = e.data || {};
-      if ((data.diamond_count || 1) >= 50) {
+      if (giftDiamonds(data) >= 50) {
         spin();
       }
     });

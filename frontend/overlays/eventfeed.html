@@ -111,7 +111,7 @@
     client.on('gift', (e) => {
       const data = e.data || {};
       const count = data.repeat_count || 1;
-      const diamonds = (data.diamond_count || 1) * count;
+      const diamonds = giftDiamonds(data) * count;
       addFeedItem('gift', e.username, `sent ${data.gift_name || 'Gift'} x${count} (💎${diamonds})`, e.profile_picture_url);
     });
 

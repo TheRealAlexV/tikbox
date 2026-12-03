@@ -109,6 +109,22 @@ function acceptsStreamFrame(msg, scope) {
   return msg.stream_id === scope;
 }
 
+/**
+ * The gift's real diamond count, or 0 when the frame carries none.
+ *
+ * Mirrors the backend's `_known_diamond_count`: `diamond_count` (v3) with the
+ * legacy `diamonds` alias as fallback; null, malformed and negative values are
+ * 0. An unpriced gift is worth zero diamonds to the backend, so it must be
+ * worth zero here too -- never a fabricated 1.
+ */
+function giftDiamonds(payload) {
+  const data = payload || {};
+  let raw = data.diamond_count;
+  if (raw === undefined || raw === null) raw = data.diamonds;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+}
+
 class TikBoxOverlay {
   constructor(options = {}) {
     this.wsUrl = resolveWsUrl(
@@ -419,6 +435,7 @@ if (typeof window !== 'undefined') {
   window.visibilityStyle = visibilityStyle;
   window.readStreamScope = readStreamScope;
   window.acceptsStreamFrame = acceptsStreamFrame;
+  window.giftDiamonds = giftDiamonds;
 }
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -429,5 +446,6 @@ if (typeof module !== 'undefined' && module.exports) {
     applyOverlayVisibility,
     readStreamScope,
     acceptsStreamFrame,
+    giftDiamonds,
   };
 }

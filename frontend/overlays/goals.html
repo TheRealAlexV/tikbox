@@ -138,7 +138,7 @@
     client.on('gift', (e) => {
       const data = e.data || {};
       const count = data.repeat_count || 1;
-      const diamonds = (data.diamond_count || 1) * count;
+      const diamonds = giftDiamonds(data) * count;
       coins += diamonds;
       updateBars();
     });
@@ -180,7 +180,35 @@
       updateBars();
     });
 
+    // Read the backend's GoalManager on load: without this an OBS browser-source
+    // reload shows zero bars while the backend still holds the totals, and the
+    // two disagree until the next gift. Same pattern as alerts.html's
+    // /api/alerts/state fetch on load.
+    function hydrateGoals() {
+      const qs = client.stream ? `?stream=${encodeURIComponent(client.stream)}` : '';
+      fetch(`/api/actions/goals${qs}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((state) => {
+          const goals = state && state.goals;
+          if (!goals) return;
+          const current = (key) => Number(goals[key] && goals[key].current);
+          const target = (key) => Number(goals[key] && goals[key].target);
+          if (Number.isFinite(current('follow_goal'))) follows = current('follow_goal');
+          if (Number.isFinite(target('follow_goal')) && target('follow_goal') > 0) followTarget = target('follow_goal');
+          if (Number.isFinite(current('gift_goal'))) coins = current('gift_goal');
+          if (Number.isFinite(target('gift_goal')) && target('gift_goal') > 0) coinTarget = target('gift_goal');
+          // One bar renders likes and Heart-Me: like_goal owns its target, and
+          // heart_me only fills in when like_goal is missing.
+          const likeKey = goals.like_goal ? 'like_goal' : 'heart_me';
+          if (Number.isFinite(current(likeKey))) likes = current(likeKey);
+          if (likeKey === 'like_goal' && Number.isFinite(target(likeKey)) && target(likeKey) > 0) likeTarget = target(likeKey);
+          updateBars();
+        })
+        .catch(() => {});
+    }
+
     updateBars();
+    hydrateGoals();
   </script>
 </body>
 </html>

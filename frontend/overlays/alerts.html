@@ -119,7 +119,7 @@
       const data = e.data || {};
       const giftName = data.gift_name || 'Gift';
       const count = data.repeat_count || 1;
-      const diamonds = (data.diamond_count || 1) * count;
+      const diamonds = giftDiamonds(data) * count;
 
       queue.push({
         title: diamonds >= 100 ? '🔥 MASSIVE GIFT! 🔥' : '🎁 NEW GIFT!',

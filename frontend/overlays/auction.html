@@ -118,7 +118,7 @@
     client.on('gift', (e) => {
       if (!active) return;
       const data = e.data || {};
-      const diamonds = (data.diamond_count || 1) * (data.repeat_count || 1);
+      const diamonds = giftDiamonds(data) * (data.repeat_count || 1);
       if (diamonds > highestBid) {
         highestBid = diamonds;
         highestUser = e.username;

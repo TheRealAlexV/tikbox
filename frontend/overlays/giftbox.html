@@ -101,7 +101,7 @@
 
     client.on('gift', (e) => {
       const data = e.data || {};
-      const diamonds = (data.diamond_count || 1) * (data.repeat_count || 1);
+      const diamonds = giftDiamonds(data) * (data.repeat_count || 1);
       currentDiamonds += diamonds;
       boxEl.classList.add('filling');
       setTimeout(() => boxEl.classList.remove('filling'), 400);

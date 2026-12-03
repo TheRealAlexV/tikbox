@@ -82,7 +82,7 @@
     // Gift extension: 1 diamond = 1 second, or sub = +5 mins
     client.on('gift', (e) => {
       const data = e.data || {};
-      const diamonds = (data.diamond_count || 1) * (data.repeat_count || 1);
+      const diamonds = giftDiamonds(data) * (data.repeat_count || 1);
       const addSeconds = Math.max(5, diamonds * 2);
       remainingSeconds += addSeconds;
       showExtension(`+${addSeconds}s from @${e.username}!`);

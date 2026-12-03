@@ -169,7 +169,7 @@
 
     client.on('gift', (e) => {
       const data = e.data || {};
-      const diamonds = (data.diamond_count || 1) * (data.repeat_count || 1);
+      const diamonds = giftDiamonds(data) * (data.repeat_count || 1);
       document.getElementById('top-gifter-text').innerText = `@${e.username} (💎 ${diamonds.toLocaleString()})`;
     });
   </script>
