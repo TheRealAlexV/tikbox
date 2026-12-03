@@ -26,6 +26,7 @@ from pydantic import BaseModel
 from .. import config
 from ..auth import bearer_token, require_operator
 from ..db import get_connection
+from ..gamification import forget_stream
 from .ingest import stream_status
 
 logger = logging.getLogger("tikbox.streams")
@@ -303,7 +304,16 @@ def delete_stream(stream_id: str):
         )
 
     with closing(get_connection()) as conn:
+        # Delete, don't refuse: the whole point of the route is cleanup, and the
+        # test streams it is about to remove already carry dependent rows. The
+        # stream id is reusable, so leaving user_points/gamification/events
+        # behind would silently hand a recreated id every old viewer balance.
+        # One transaction: either the stream and all its rows go, or nothing.
         deleted = conn.execute("DELETE FROM streams WHERE id = ?", (stream_id,)).rowcount
+        if deleted:
+            conn.execute("DELETE FROM user_points WHERE stream_id = ?", (stream_id,))
+            conn.execute("DELETE FROM gamification WHERE stream_id = ?", (stream_id,))
+            conn.execute("DELETE FROM events WHERE stream_id = ?", (stream_id,))
         conn.commit()
 
     if not deleted:
@@ -311,5 +321,6 @@ def delete_stream(stream_id: str):
 
     _write_key_file(stream_id, None)
     stream_status.forget(stream_id)
+    forget_stream(stream_id)
     logger.info("stream deleted: id=%s", stream_id)
     return {"deleted": stream_id}

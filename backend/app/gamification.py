@@ -36,7 +36,8 @@ class PointsManager:
         display_name: Optional[str] = None,
         activity_type: str = "chat",
         diamonds: int = 0,
-        stream_id: str = "default"
+        stream_id: str = "default",
+        source: str = "real"
     ) -> UserPoints:
         """
         Calculates and credits points for viewer activities (chat, gifting, watch time).
@@ -57,7 +58,7 @@ class PointsManager:
         with get_connection(self.db_path) if self.db_path else get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute(
-                "SELECT points, total_diamonds_gifted FROM user_points "
+                "SELECT points, total_diamonds_gifted, source FROM user_points "
                 "WHERE stream_id = ? AND user_id = ?",
                 (stream_id, user_id),
             )
@@ -75,9 +76,9 @@ class PointsManager:
                 current_points = delta_points
                 current_diamonds = diamonds
                 cursor.execute("""
-                    INSERT INTO user_points (stream_id, user_id, username, display_name, points, total_diamonds_gifted, last_seen)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, (stream_id, user_id, username, display_name or username, current_points, current_diamonds, now))
+                    INSERT INTO user_points (stream_id, user_id, username, display_name, points, total_diamonds_gifted, last_seen, source)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, (stream_id, user_id, username, display_name or username, current_points, current_diamonds, now, source))
             conn.commit()
 
         # Update Gamification XP / Level
@@ -167,6 +168,10 @@ class LeaderboardEngine:
         self._stream_start_times[stream_id] = now
         if stream_id == "default":
             self.stream_start_time = now
+
+    def forget_stream(self, stream_id: str) -> None:
+        """Drop a deleted stream's window so a recreated id starts fresh."""
+        self._stream_start_times.pop(stream_id, None)
 
     def _window_start(self, stream_id: Optional[str]) -> float:
         if stream_id is None:
@@ -603,6 +608,17 @@ def _engines_for(stream_id: str) -> Dict[str, Any]:
         engines = {name: factory() for name, factory in _ENGINE_FACTORIES.items()}
         _STREAM_ENGINES[stream_id] = engines
     return engines
+
+
+def forget_stream(stream_id: str) -> None:
+    """Drop every in-memory engine and window held for ``stream_id``.
+
+    Called when a stream row is deleted. The id can be created again, so any
+    state left behind (throne holder, goal counters, auction, subathon timer,
+    leaderboard window) would otherwise surface on the new stream.
+    """
+    _STREAM_ENGINES.pop(stream_id, None)
+    leaderboard_engine.forget_stream(stream_id)
 
 
 def get_auction_engine(stream_id: str = "default") -> AuctionEngine:

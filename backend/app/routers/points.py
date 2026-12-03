@@ -1,6 +1,6 @@
 from fastapi import APIRouter, HTTPException, Query, Depends
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from ..auth import require_admin
 from ..db import get_connection
 from ..models import UserPoints
@@ -14,7 +14,9 @@ class ModifyPointsRequest(BaseModel):
     reason: Optional[str] = "manual_adjustment"
 
 class RedeemRewardRequest(BaseModel):
-    cost: int
+    # A negative cost would credit the viewer on redemption; the route only
+    # checks the resulting balance, so the bound belongs here.
+    cost: int = Field(ge=0, le=10_000_000)
     reward_id: str
 
 @router.get("/leaderboard")

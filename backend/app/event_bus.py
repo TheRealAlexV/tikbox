@@ -161,6 +161,7 @@ class EventBus:
             await self._dispatch_event(payload)
 
     async def _buffer_gift_combo(self, event: TikTokEvent, combo_key: Optional[str] = None) -> None:
+        flush_payload = None
         async with self._lock:
             combo_key = combo_key or self._combo_key(event)
             now = time.time()
@@ -173,7 +174,7 @@ class EventBus:
                 # streak that landed inside the same window. Flush the old one
                 # now: merging would overwrite its count downward and the
                 # second streak's gifts would never be counted.
-                await self._flush_locked(combo_key)
+                flush_payload = self._flush_locked(combo_key)
                 buffered = None
 
             # Only a key without a group id needs the count heuristic: there a
@@ -202,6 +203,10 @@ class EventBus:
                 lambda k=combo_key: asyncio.create_task(self._flush_combo(k))
             )
             self._combo_timers[combo_key] = handle
+        # The old streak's dispatch happens after the new frame is buffered and
+        # the lock is released, so a callback can publish without blocking.
+        if flush_payload is not None:
+            await self._dispatch_event(flush_payload)
 
     def _prune_credited(self, now: float) -> None:
         """Keep the duplicate-detection records bounded. Caller holds the lock."""
@@ -214,22 +219,33 @@ class EventBus:
             self._credited.pop(key, None)
         overflow = len(self._credited) - self.CREDITED_MAX
         if overflow > 0:
-            # A stream that never closes its streaks still cannot grow this
-            # without limit; the oldest entries are the least useful for
-            # duplicate detection.
-            for key, _ in sorted(self._credited.items(), key=lambda kv: kv[1]["seen"])[:overflow]:
+            # Never evict an open (mid-streak) record: its flush would then pay
+            # the whole streak again. Closed records are safe to forget, so drop
+            # the oldest of those; if there are too few, staying over the cap
+            # until one closes is the lesser evil.
+            closed = [
+                (key, entry)
+                for key, entry in self._credited.items()
+                if entry["closed"]
+            ]
+            for key, _ in sorted(closed, key=lambda kv: kv[1]["seen"])[:overflow]:
                 self._credited.pop(key, None)
 
     async def _flush_combo(self, combo_key: str) -> None:
         async with self._lock:
-            await self._flush_locked(combo_key)
+            payload = self._flush_locked(combo_key)
+        # Dispatch only after releasing the lock: callbacks and sockets await,
+        # and a callback that publishes a gift would deadlock on the
+        # non-reentrant lock (_publish_gift has always had this shape).
+        if payload is not None:
+            await self._dispatch_event(payload)
 
-    async def _flush_locked(self, combo_key: str) -> None:
-        """Dispatch a pending buffer. Caller holds the lock."""
+    def _flush_locked(self, combo_key: str) -> Optional[TikTokEvent]:
+        """Pay a pending buffer and return what to dispatch. Caller holds the lock."""
         event = self._pending_combos.pop(combo_key, None)
         self._combo_timers.pop(combo_key, None)
         if event is None:
-            return
+            return None
         event.data["repeat_end"] = True
         authoritative = self._group_id(event) is not None
         entry = self._credited.get(combo_key)
@@ -239,9 +255,9 @@ class EventBus:
             event, entry["count"] if entry else 0, authoritative
         )
         if payload is None:
-            return  # a duplicated frame of a gift this streak already paid
+            return None  # a duplicated frame of a gift this streak already paid
         self._credited[combo_key] = {"count": credited, "seen": time.time(), "closed": False}
-        await self._dispatch_event(payload)
+        return payload
 
     async def _dispatch_event(self, event: TikTokEvent) -> None:
         # Push to internal queue subscribers

@@ -111,7 +111,7 @@ def test_migration_attributes_every_row_to_default(tmp_path):
         ).fetchone()[0] == "1"
         assert conn.execute(
             "SELECT value FROM schema_meta WHERE key = 'schema_version'"
-        ).fetchone()[0] == "5"
+        ).fetchone()[0] == "6"
     finally:
         conn.close()
 

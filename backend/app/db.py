@@ -36,6 +36,7 @@ _PER_STREAM_REBUILDS = (
             points INTEGER DEFAULT 0,
             total_diamonds_gifted INTEGER DEFAULT 0,
             last_seen REAL NOT NULL,
+            source TEXT NOT NULL DEFAULT 'real',
             PRIMARY KEY (stream_id, user_id)
         )
         """,
@@ -145,7 +146,7 @@ def migrate_points_per_stream(
             conn.execute(f"DROP TABLE {table}")
             conn.execute(f"ALTER TABLE {table}_v5 RENAME TO {table}")
         _set_meta(conn, _PER_STREAM_SCHEMA_KEY, "1")
-        _set_meta(conn, "schema_version", "5")
+        _set_meta(conn, "schema_version", "6")
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -204,9 +205,8 @@ def init_db(db_path: str = DB_PATH) -> None:
 
         # Schema version, so the next migration can read where it is instead of
         # inferring it from column probes. Never downgrade a newer value.
-        # A database created fresh at the current shape is already at 5, the
-        # same value the per-stream rebuild below writes, so fresh and migrated
-        # databases agree about where they are.
+        # A database created fresh at the current shape is already at 6, the
+        # same value the per-stream rebuild and source migrations write.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS schema_meta (
                 key TEXT PRIMARY KEY,
@@ -214,9 +214,9 @@ def init_db(db_path: str = DB_PATH) -> None:
             );
         """)
         cursor.execute(
-            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '5') "
+            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '6') "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value "
-            "WHERE CAST(schema_meta.value AS INTEGER) < 5"
+            "WHERE CAST(schema_meta.value AS INTEGER) < 6"
         )
 
         # Streams. The id 'default' is load-bearing: an absent stream_id maps to
@@ -250,6 +250,7 @@ def init_db(db_path: str = DB_PATH) -> None:
         # User Points / Balances. Keyed per stream: a viewer's balance on one
         # stream must not move when they gift on another. 'default' keeps every
         # single-stream install reading exactly the rows it always did.
+        # source: 'real' (live ingest) or 'sim' (simulator).
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS user_points (
                 stream_id TEXT NOT NULL DEFAULT 'default',
@@ -259,9 +260,15 @@ def init_db(db_path: str = DB_PATH) -> None:
                 points INTEGER DEFAULT 0,
                 total_diamonds_gifted INTEGER DEFAULT 0,
                 last_seen REAL NOT NULL,
+                source TEXT NOT NULL DEFAULT 'real',
                 PRIMARY KEY (stream_id, user_id)
             );
         """)
+
+        # Migration: add source column to user_points if missing (Schema 6)
+        up_cols = {row[1] for row in cursor.execute("PRAGMA table_info(user_points)").fetchall()}
+        if "source" not in up_cols:
+            cursor.execute("ALTER TABLE user_points ADD COLUMN source TEXT NOT NULL DEFAULT 'real'")
 
         # Gamification / Streaks / Badges, also per stream.
         cursor.execute("""

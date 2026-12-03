@@ -101,15 +101,22 @@ class SimulateGiftRequest(BaseModel):
     # hardcoded "Simulated Legend" made side-by-side comparison confusing.
     display_name: Optional[str] = None
     gift_name: str = "Rose"  # Rose, Galaxy, Lion, Universe, etc.
-    diamond_count: Optional[int] = None
-    combo_count: int = 1
+    diamond_count: Optional[int] = Field(default=None, ge=0, le=50000)
+    # A gift is at least one unit. ge=0 let a caller say 0, which then fell
+    # through the "or 1" in the engine and credited a unit nobody sent.
+    combo_count: int = Field(default=1, ge=1, le=1000)
     is_streak: bool = False
     # Optional overrides so a test can pin a gift id, or replay a live streak
     # shape: repeat_count is the streak's running total on every frame and
     # repeat_end is False until the last one. Omitted means the old derivation.
     gift_id: Optional[int] = None
-    repeat_count: Optional[int] = None
+    # Same rule as combo_count, decided the same way: a streak's running total
+    # counts units, so an explicit 0 is rejected here (422) instead of being
+    # read as one unit downstream. Omitted (None) still means "derive it".
+    repeat_count: Optional[int] = Field(default=None, ge=1, le=1000)
     repeat_end: Optional[bool] = None
+    group_id: Optional[str] = None
+    msg_id: Optional[str] = None
     follow_role: int = 0
     follow_status: int = 0
     stream_id: str = "default"
@@ -138,6 +145,7 @@ class SimulateSubscribeRequest(BaseModel):
     username: str = "SubSimUser"
     user_id: Optional[str] = "sim_sub_123"
     tier: int = 1
+    stream_id: str = "default"
 
 # LiveBox Health Response
 class LiveBoxHealthResponse(BaseModel):

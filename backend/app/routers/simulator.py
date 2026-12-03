@@ -38,6 +38,7 @@ async def simulate_batch(req: SimulateBatchRequest):
     Reuses the single-event routes so batch and single events cannot drift.
     count and interval_ms are bounded so one key press cannot flood the bus.
     """
+    _validate_stream_exists(req.stream_id)
     preset = req.preset.lower()
     created_ids = []
     for i in range(req.count):
@@ -97,6 +98,38 @@ GIFT_DIAMONDS: Dict[str, int] = {
     "TikTok Universe": 34999
 }
 
+def _validate_stream_exists(stream_id: str) -> None:
+    """Verify that stream_id exists in the streams table.
+    
+    Rejects unknown streams with 404.
+    """
+    sid = stream_id or "default"
+    with get_connection() as conn:
+        row = conn.execute("SELECT 1 FROM streams WHERE id = ?", (sid,)).fetchone()
+        if not row:
+            raise HTTPException(
+                status_code=404,
+                detail=f"stream '{sid}' not found; create it first via /api/streams",
+            )
+
+
+def _check_sim_user_allowed(stream_id: str, user_id: str) -> None:
+    """Refuse if user_points has an existing row with source='real'."""
+    if not user_id:
+        return
+    sid = stream_id or "default"
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT source FROM user_points WHERE stream_id = ? AND user_id = ?",
+            (sid, user_id),
+        ).fetchone()
+        if row and row["source"] == "real":
+            raise HTTPException(
+                status_code=409,
+                detail=f"conflict: user '{user_id}' on stream '{sid}' has real activity and cannot be modified by simulator",
+            )
+
+
 def record_event_in_db(event: TikTokEvent):
     conn = get_connection()
     try:
@@ -120,16 +153,17 @@ def record_event_in_db(event: TikTokEvent):
         )
         # Update user points and last seen
         if event.user_id and event.username:
+            source = "sim" if event.is_simulated else "real"
             cursor.execute(
                 """
-                INSERT INTO user_points (stream_id, user_id, username, display_name, points, total_diamonds_gifted, last_seen)
-                VALUES (?, ?, ?, ?, 0, 0, ?)
+                INSERT INTO user_points (stream_id, user_id, username, display_name, points, total_diamonds_gifted, last_seen, source)
+                VALUES (?, ?, ?, ?, 0, 0, ?, ?)
                 ON CONFLICT(stream_id, user_id) DO UPDATE SET
                     username=excluded.username,
                     display_name=excluded.display_name,
                     last_seen=excluded.last_seen;
                 """,
-                (event.stream_id or "default", event.user_id, event.username, event.display_name or event.username, event.timestamp)
+                (event.stream_id or "default", event.user_id, event.username, event.display_name or event.username, event.timestamp, source)
             )
         conn.commit()
     finally:
@@ -148,7 +182,17 @@ def _stable_gift_id(gift_name: str) -> int:
 
 @router.post("/gift", response_model=TikTokEvent)
 async def simulate_gift(req: SimulateGiftRequest):
-    diamond_count = req.diamond_count or GIFT_DIAMONDS.get(req.gift_name, 1)
+    """Simulate a gift event.
+    
+    Without group_id, duplicate terminal frames will pay again (count heuristic).
+    Tests reproducing live streams should always set group_id and msg_id.
+    """
+    _validate_stream_exists(req.stream_id)
+    _check_sim_user_allowed(req.stream_id, req.user_id)
+    # An explicit value wins, zero included. Absent, the catalog prices a known
+    # gift name; an unknown name resolves to zero, matching live ingest, which
+    # credits nothing (and counts the frame as unpriced) when no price is known.
+    diamond_count = req.diamond_count if req.diamond_count is not None else GIFT_DIAMONDS.get(req.gift_name, 0)
     event_id = str(uuid.uuid4())
 
     # Omitted fields keep the old derivation exactly; set explicitly, they let
@@ -165,6 +209,8 @@ async def simulate_gift(req: SimulateGiftRequest):
         "repeat_end": repeat_end,
         "gift_type": 2 if req.is_streak else 1,
         "icon_url": f"https://tikbox.therealalexv.com/icons/gifts/{req.gift_name.lower().replace(' ', '_')}.png",
+        "group_id": req.group_id,
+        "msg_id": req.msg_id,
         # 0 = none, 1 = follower, 2 = mutual friend. 0 and missing both mean
         # unknown; this is a display badge and nothing may gate on it.
         "follow_role": req.follow_role,
@@ -195,6 +241,8 @@ async def simulate_gift(req: SimulateGiftRequest):
 
 @router.post("/chat", response_model=TikTokEvent)
 async def simulate_chat(req: SimulateChatRequest):
+    _validate_stream_exists(req.stream_id)
+    _check_sim_user_allowed(req.stream_id, req.user_id)
     is_cmd = req.comment.startswith("!")
     cmd_name = None
     cmd_args = None
@@ -230,6 +278,7 @@ async def simulate_chat(req: SimulateChatRequest):
 
 @router.post("/like", response_model=TikTokEvent)
 async def simulate_like(req: SimulateLikeRequest):
+    _validate_stream_exists(req.stream_id)
     like_data = {
         "like_count": req.like_count,
         "total_likes": req.like_count,
@@ -389,6 +438,8 @@ async def clear_simulated_events(stream: str | None = None, all_streams: bool = 
 
 @router.post("/follow", response_model=TikTokEvent)
 async def simulate_follow(req: SimulateFollowRequest):
+    _validate_stream_exists(req.stream_id)
+    _check_sim_user_allowed(req.stream_id, req.user_id)
     event = TikTokEvent(
         id=str(uuid.uuid4()),
         event_type="follow",
@@ -407,6 +458,8 @@ async def simulate_follow(req: SimulateFollowRequest):
 
 @router.post("/subscribe", response_model=TikTokEvent)
 async def simulate_subscribe(req: SimulateSubscribeRequest):
+    _validate_stream_exists(req.stream_id)
+    _check_sim_user_allowed(req.stream_id, req.user_id)
     event = TikTokEvent(
         id=str(uuid.uuid4()),
         event_type="subscribe",
@@ -415,7 +468,8 @@ async def simulate_subscribe(req: SimulateSubscribeRequest):
         username=req.username,
         display_name=req.username,
         data={"tier": req.tier, "action": "subscribe"},
-        is_simulated=True
+        is_simulated=True,
+        stream_id=req.stream_id,
     )
 
     record_event_in_db(event)

@@ -41,6 +41,23 @@ def _known_diamond_count(payload: Dict[str, Any]) -> int:
     except (TypeError, ValueError):
         return 0
 
+
+def _known_repeat_count(payload: Dict[str, Any]) -> int:
+    """How many units this gift frame represents.
+
+    1 when the frame carries no count (one gift, as every non-streak frame is),
+    the count itself when it is a positive integer, and 0 when it is explicitly
+    zero or negative. The old ``int(... or 1)`` turned that explicit 0 into a
+    credited unit; a zero-unit gift now credits nothing.
+    """
+    raw = payload.get("repeat_count")
+    if raw is None:
+        return 1
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return 1
+
 # -------------------------------------------------------------
 # Outbound request guards
 # -------------------------------------------------------------
@@ -424,10 +441,11 @@ class ActionsEngine:
         stream_id = str(payload.get("stream_id") or "default")
 
         # 1. Points Accrual & Chat Commands
+        source = "sim" if payload.get("is_simulated") else "real"
         if event_type == "chat":
             comment = payload.get("comment", "").strip()
             # Accrue chat points
-            points_manager.record_activity(user_id, username, display_name, activity_type="chat", stream_id=stream_id)
+            points_manager.record_activity(user_id, username, display_name, activity_type="chat", stream_id=stream_id, source=source)
 
             # Check Chat Commands
             if comment.startswith("!"):
@@ -444,11 +462,19 @@ class ActionsEngine:
             # nothing, while the event itself still flows unchanged to overlays,
             # alerts and TTS -- only the credit is skipped, never the gift.
             diamonds = _known_diamond_count(payload)
-            repeat_count = int(payload.get("repeat_count", 1) or 1)
+            repeat_count = _known_repeat_count(payload)
             total_diamonds = diamonds * repeat_count
 
-            if total_diamonds > 0:
-                points_manager.record_activity(user_id, username, display_name, activity_type="gift", diamonds=total_diamonds, stream_id=stream_id)
+            if repeat_count == 0:
+                # The frame said zero units. Crediting anything here would be
+                # a gift nobody sent; the event still flows to overlays, alerts
+                # and TTS below, only the credit is skipped.
+                logger.warning(
+                    "gift %s on stream %s carries repeat_count=0; nothing credited",
+                    payload.get("gift_id"), stream_id,
+                )
+            elif total_diamonds > 0:
+                points_manager.record_activity(user_id, username, display_name, activity_type="gift", diamonds=total_diamonds, stream_id=stream_id, source=source)
             else:
                 self._note_unpriced_gift(payload.get("gift_id"), stream_id, gift_name=payload.get("gift_name"))
 
@@ -471,8 +497,12 @@ class ActionsEngine:
                 continue
 
             if event_type == "gift":
-                diamonds = int(payload.get("diamond_count", 0) or payload.get("diamonds", 0) or 0)
-                if diamonds < trigger.min_diamonds:
+                # Price the trigger on the same total the credit above used:
+                # repeat_count is the streak's running total, so 5 x 10 is 50
+                # paid diamonds. _known_diamond_count also makes an unparseable
+                # count impossible to raise, rather than raising and silently
+                # skipping every trigger for the event.
+                if total_diamonds < trigger.min_diamonds:
                     continue
 
             # The action runs on the stream the event came from. The stored

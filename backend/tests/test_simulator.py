@@ -1,11 +1,31 @@
 import pytest
+import time
 from fastapi.testclient import TestClient
 from backend.app.main import app
+from backend.app.db import get_connection
 
 @pytest.fixture
 def client():
     with TestClient(app) as c:
         yield c
+
+@pytest.fixture
+def extra_stream():
+    """Seed one second stream ('alpha'); the shared test DB always carries 'default'."""
+    now = time.time()
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO streams "
+            "(id, display_name, streamer_handle, enabled, sort_order, created_at, updated_at) "
+            "VALUES ('alpha', 'Alpha', '@alpha', 1, 10, ?, ?)",
+            (now, now),
+        )
+        conn.commit()
+    yield "alpha"
+    with get_connection() as conn:
+        conn.execute("DELETE FROM streams WHERE id = 'alpha'")
+        conn.commit()
+
 
 def test_simulate_gift_rose(client):
     payload = {
@@ -161,7 +181,7 @@ def test_simulated_events_carry_follow_role(client, endpoint, payload):
     # user_points row for it, so only the event row is scoped.
     ("/api/simulator/like", {"username": "AlphaLiker", "user_id": "sim_alpha_like"}, False),
 ])
-def test_simulated_events_target_the_named_stream(client, endpoint, payload, credits_points):
+def test_simulated_events_target_the_named_stream(client, extra_stream, endpoint, payload, credits_points):
     """A test key pressed while one stream's overlay is open must land there.
 
     Scoped events are the whole point: an overlay opened with ``?stream=alpha``
@@ -208,7 +228,7 @@ def _batch_rows(event_ids):
 
 
 @pytest.mark.parametrize("preset", ["gift_combo", "chat", "like", "follow"])
-def test_batch_burst_targets_the_named_stream(client, preset):
+def test_batch_burst_targets_the_named_stream(client, extra_stream, preset):
     """A burst from the Stream Deck key must land on the stream being shown.
 
     The batch route reuses the single-event builders, so it was the last path
