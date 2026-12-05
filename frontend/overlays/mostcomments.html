@@ -116,6 +116,11 @@
       align-self: center;
       transform: translateY(-0.5vw);
     }
+    .medal svg {
+      display: block;
+      width: 100%;
+      height: 4.26vw;
+    }
     .medal.num {
       font-size: 2.0vw;
       font-weight: 900;
@@ -219,11 +224,39 @@
       const params = new URLSearchParams(window.location.search);
       const stream = (params.get('stream') || '').trim() || 'default';
 
+      /* Neutral fallback: a dark disc with a low-contrast person glyph, so an
+         avatar-less viewer reads as a choice rather than a broken image. */
+      const FALLBACK_AVATAR = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">' +
+        '<rect width="64" height="64" fill="#17171A"/>' +
+        '<circle cx="32" cy="23.5" r="9.5" fill="rgba(255,255,255,0.34)"/>' +
+        '<path d="M32 36c-9.9 0-18 6.1-18 13.6V64h36V49.6C50 42.1 41.9 36 32 36z" fill="rgba(255,255,255,0.34)"/>' +
+        '</svg>');
+
       const rowsEl = document.getElementById('rows');
       const corner = document.getElementById('corner');
       const roundsEl = document.getElementById('rounds');
 
-      const MEDALS = ['\u{1F947}', '\u{1F948}', '\u{1F949}', '4.', '5.'];
+      const RANK_TEXT = ['1', '2', '3', '4.', '5.'];
+
+      /* Rank medals are drawn, not typed: a rank marker must not depend on an
+         emoji face existing on the machine that renders the overlay. */
+      const MEDAL = [
+        { disc: '#F2C14E', ring: 'rgba(255,255,255,0.55)', a: '#C9992A', b: '#E3B23C' },
+        { disc: '#CFD4DC', ring: 'rgba(255,255,255,0.60)', a: '#8E96A3', b: '#B4BBC6' },
+        { disc: '#D08A55', ring: 'rgba(255,255,255,0.50)', a: '#8A4E24', b: '#B0683A' }
+      ];
+
+      function medalSvg(i) {
+        var c = MEDAL[i];
+        return '<svg viewBox="0 0 36 46" aria-hidden="true" focusable="false">' +
+          '<path d="M8.5 0h8.3l2.2 17H11.6z" fill="' + c.a + '"/>' +
+          '<path d="M19.2 0h8.3l-3.1 17h-7.4z" fill="' + c.b + '"/>' +
+          '<circle cx="18" cy="31" r="14.1" fill="' + c.disc + '"/>' +
+          '<circle cx="18" cy="31" r="11.1" fill="none" stroke="' + c.ring + '" stroke-width="1.1"/>' +
+          '<text x="18" y="35.4" text-anchor="middle" font-size="12" font-weight="800" fill="rgba(0,0,0,0.38)">' + (i + 1) + '</text>' +
+          '</svg>';
+      }
 
       const slots = [];
       for (let i = 0; i < SLOTS; i++) {
@@ -234,7 +267,8 @@
 
         const medal = document.createElement('div');
         medal.className = 'medal' + (i > 2 ? ' num' : '');
-        medal.textContent = MEDALS[i];
+        if (i < 3) medal.innerHTML = medalSvg(i);
+        else medal.textContent = RANK_TEXT[i];
 
         const av = document.createElement('div');
         av.className = 'av';
@@ -331,7 +365,7 @@
           const url = entry.avatar_url || null;
           if (s.last.url !== url) {
             if (window.TikBoxSafe && window.TikBoxSafe.setAvatar) {
-              window.TikBoxSafe.setAvatar(s.img, url);
+              window.TikBoxSafe.setAvatar(s.img, url, FALLBACK_AVATAR);
             }
             s.last.url = url;
           }
@@ -342,6 +376,7 @@
       }
 
       let busy = false;
+      let fetchFailed = false;
       async function tick() {
         if (busy) return;
         busy = true;
@@ -352,10 +387,20 @@
           if (res.ok) {
             const data = await res.json();
             if (data && Array.isArray(data.entries)) render(data.entries);
+            fetchFailed = false;
+          } else if (!fetchFailed) {
+            /* The overlay looks the same on a failed fetch and an empty board:
+               header only. Warn once per outage so devtools can tell them
+               apart, then stay quiet until a request succeeds. */
+            fetchFailed = true;
+            console.warn('[mostcomments] leaderboard fetch failed:', res.status, url);
           }
-          /* non-ok: keep the last good board and retry next tick */
         } catch (err) {
           /* network error: keep the last good board and retry next tick */
+          if (!fetchFailed) {
+            fetchFailed = true;
+            console.warn('[mostcomments] leaderboard fetch failed:', err);
+          }
         } finally {
           busy = false;
         }
