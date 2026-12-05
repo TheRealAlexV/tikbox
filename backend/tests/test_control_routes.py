@@ -422,6 +422,20 @@ def test_simulator_clear_all_removes_events(client, frames, monkeypatch, tmp_pat
         " comments INTEGER NOT NULL DEFAULT 0, updated_at TEXT,"
         " PRIMARY KEY (stream_id, user_id))"
     )
+    # The clear now also sweeps the ledger and gamification rows for the same
+    # (stream, user) pairs, so a hand-built schema matches init_db.
+    conn.execute(
+        "CREATE TABLE point_events (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " stream_id TEXT NOT NULL DEFAULT 'default', user_id TEXT NOT NULL,"
+        " delta INTEGER NOT NULL, created_at REAL NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE gamification (stream_id TEXT NOT NULL DEFAULT 'default',"
+        " user_id TEXT NOT NULL, streak_count INTEGER DEFAULT 0,"
+        " highest_combo INTEGER DEFAULT 0, badges TEXT DEFAULT '[]',"
+        " level INTEGER DEFAULT 1, xp INTEGER DEFAULT 0,"
+        " PRIMARY KEY (stream_id, user_id))"
+    )
     sim = json.dumps({"is_simulated": True})
     # Compact JSON: the old LIKE '%"is_simulated": true%' filter never matched it.
     sim_compact = json.dumps({"is_simulated": True}, separators=(",", ":"))

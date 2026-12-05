@@ -26,13 +26,16 @@ suite is still using and the counts are exact instead of deltas.
 
 import json
 import sqlite3
+import time
 from contextlib import closing
 
 import pytest
 from fastapi.testclient import TestClient
 
 from backend.app.db import init_db
+from backend.app.gamification import LeaderboardEngine
 from backend.app.main import app
+import backend.app.routers.points as points_router
 import backend.app.routers.simulator as simulator_router
 
 
@@ -74,15 +77,16 @@ def client(db, monkeypatch):
         yield c
 
 
-def _event(db, event_id, user_id, stream_id, simulated):
+def _event(db, event_id, user_id, stream_id, simulated, event_type="chat"):
     with closing(sqlite3.connect(db)) as conn:
         conn.execute(
             "INSERT INTO events "
             "(id, event_type, timestamp, user_id, username, display_name, "
             " raw_payload, processed, is_simulated, stream_id) "
-            "VALUES (?, 'chat', 1.0, ?, ?, ?, ?, 1, ?, ?)",
+            "VALUES (?, ?, 1.0, ?, ?, ?, ?, 1, ?, ?)",
             (
                 event_id,
+                event_type,
                 user_id,
                 user_id,
                 user_id,
@@ -94,16 +98,55 @@ def _event(db, event_id, user_id, stream_id, simulated):
         conn.commit()
 
 
-def _points(db, user_id, stream_id, points=500):
+def _points(db, user_id, stream_id, points=500, source="real"):
     with closing(sqlite3.connect(db)) as conn:
         conn.execute(
             "INSERT INTO user_points "
             "(stream_id, user_id, username, display_name, points, "
-            " total_diamonds_gifted, last_seen) "
-            "VALUES (?, ?, ?, ?, ?, 0, 1.0)",
-            (stream_id, user_id, user_id, user_id, points),
+            " total_diamonds_gifted, last_seen, source) "
+            "VALUES (?, ?, ?, ?, ?, 0, 1.0, ?)",
+            (stream_id, user_id, user_id, user_id, points, source),
         )
         conn.commit()
+
+
+def _ledger(db, user_id, stream_id, deltas):
+    with closing(sqlite3.connect(db)) as conn:
+        conn.executemany(
+            "INSERT INTO point_events (stream_id, user_id, delta, created_at) "
+            "VALUES (?, ?, ?, ?)",
+            [(stream_id, user_id, delta, time.time()) for delta in deltas],
+        )
+        conn.commit()
+
+
+def _ledger_count(db, user_id, stream_id):
+    with closing(sqlite3.connect(db)) as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM point_events "
+            "WHERE stream_id = ? AND user_id = ?",
+            (stream_id, user_id),
+        ).fetchone()[0]
+
+
+def _gamification(db, user_id, stream_id, xp=100):
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "INSERT INTO gamification "
+            "(stream_id, user_id, streak_count, highest_combo, badges, level, xp) "
+            "VALUES (?, ?, 1, 1, '[]', 2, ?)",
+            (stream_id, user_id, xp),
+        )
+        conn.commit()
+
+
+def _gamification_count(db, user_id, stream_id):
+    with closing(sqlite3.connect(db)) as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM gamification "
+            "WHERE stream_id = ? AND user_id = ?",
+            (stream_id, user_id),
+        ).fetchone()[0]
 
 
 def _has_points(db, user_id, stream_id):
@@ -287,3 +330,89 @@ def test_stream_and_all_together_are_refused(db, client):
     )
     assert response.status_code == 400
     assert "not both" in response.json()["detail"]
+
+
+def test_clear_removes_ledger_and_gamification_for_simulated_pairs(db, client, monkeypatch):
+    """The clear must take the ledger and gamification rows, not just counters.
+
+    ``point_events`` is what the weekly and stream boards sum, so leaving it
+    behind kept a test session's simulated earnings on the boards. The delete is
+    per ``(stream_id, user_id)`` pair: another stream with the same user id and a
+    real-provenance viewer elsewhere keep every row.
+    """
+    # One simulated event per type that writes a ledger row.
+    for event_type, delta in (("like", 1), ("comment", 5), ("gift", 200)):
+        _event(db, f"sim-{event_type}", USER, "alpha", True, event_type)
+    _points(db, USER, "alpha", source="sim")
+    _ledger(db, USER, "alpha", [1, 5, 200])
+    _gamification(db, USER, "alpha")
+    _activity(db, "alpha", USER, likes=7, comments=2)
+
+    # The same user id on another stream is a different pair: out of scope.
+    _event(db, "beta-sim", USER, "beta", True)
+    _points(db, USER, "beta", source="sim")
+    _ledger(db, USER, "beta", [11])
+    _gamification(db, USER, "beta")
+    _activity(db, "beta", USER, likes=3, comments=1)
+
+    # A real-provenance viewer must survive in every table.
+    _event(db, "real-event", OTHER, "gamma", False)
+    _points(db, OTHER, "gamma", source="real")
+    _ledger(db, OTHER, "gamma", [40])
+    _gamification(db, OTHER, "gamma")
+    _activity(db, "gamma", OTHER, likes=9, comments=4)
+
+    # The simulated earnings are on the alpha board before the clear, so the
+    # empty board afterwards measures the delete rather than an empty ledger.
+    before = LeaderboardEngine(db_path=db).get_leaderboard(
+        timeframe="weekly", stream_id="alpha"
+    )
+    assert [(row["user_id"], row["points"]) for row in before] == [(USER, 206)]
+
+    response = client.post(
+        "/api/simulator/events/clear", params={"stream": "alpha"}
+    )
+    assert response.status_code == 200
+
+    # The cleared pair is gone from every table, ledger included.
+    assert _events(db, "alpha") == []
+    assert not _has_points(db, USER, "alpha")
+    assert _activity_counts(db, "alpha", USER) is None
+    assert (_ledger_count(db, USER, "alpha"), _gamification_count(db, USER, "alpha")) == (0, 0)
+
+    # Another stream with the same user id is untouched.
+    assert _events(db, "beta") == ["beta-sim"]
+    assert _has_points(db, USER, "beta")
+    assert _activity_counts(db, "beta", USER) == (3, 1)
+    assert _ledger_count(db, USER, "beta") == 1
+    assert _gamification_count(db, USER, "beta") == 1
+
+    # The real viewer is untouched in every table.
+    assert _events(db, "gamma") == ["real-event"]
+    assert _has_points(db, OTHER, "gamma")
+    assert _activity_counts(db, "gamma", OTHER) == (9, 4)
+    assert _ledger_count(db, OTHER, "gamma") == 1
+    assert _gamification_count(db, OTHER, "gamma") == 1
+
+    # The boards sum the ledger: alpha is empty, beta and gamma still score.
+    engine = LeaderboardEngine(db_path=db)
+    engine.stream_start_time = 0.0
+    engine._stream_start_times.update({"alpha": 0.0, "beta": 0.0, "gamma": 0.0})
+    monkeypatch.setattr(points_router, "leaderboard_engine", engine)
+
+    for timeframe in ("weekly", "stream"):
+        board = client.get(
+            "/api/points/leaderboard",
+            params={"timeframe": timeframe, "stream": "alpha"},
+        )
+        assert board.status_code == 200
+        assert board.json() == []
+
+    beta = client.get(
+        "/api/points/leaderboard", params={"timeframe": "weekly", "stream": "beta"}
+    )
+    gamma = client.get(
+        "/api/points/leaderboard", params={"timeframe": "weekly", "stream": "gamma"}
+    )
+    assert [(row["user_id"], row["points"]) for row in beta.json()] == [(USER, 11)]
+    assert [(row["user_id"], row["points"]) for row in gamma.json()] == [(OTHER, 40)]

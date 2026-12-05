@@ -436,16 +436,27 @@ async def clear_simulated_events(stream: str | None = None, all_streams: bool = 
             )
         events_deleted = cursor.rowcount
 
-        # Overlay counters for the same pairs. The counter has no provenance
-        # column, but it does not need one: a simulated event naming a viewer
-        # with real activity is refused with 409 (_check_sim_user_allowed), so
-        # every user id reachable from a simulated event row is a simulation
-        # user. Real viewers keep their counters because their ids never appear
-        # in this set, and the delete is per (stream, user) pair so it cannot
-        # cross a stream boundary.
+        # Overlay counters, gamification rows and the points ledger for the same
+        # pairs. None of these tables carries provenance, and none needs it: a
+        # simulated event naming a viewer with real activity is refused with 409
+        # (_check_sim_user_allowed), so every user id reachable from a simulated
+        # event row is a simulation user. Real viewers keep their rows because
+        # their ids never appear in this set, and every delete is per
+        # (stream, user) pair, so another stream and another user are untouched.
+        #
+        # point_events is the ledger the weekly and stream boards sum; leaving it
+        # behind would keep a cleared test session's earnings on the boards.
         for sid, user_id in candidates:
             cursor.execute(
                 "DELETE FROM viewer_activity WHERE stream_id = ? AND user_id = ?",
+                (sid, user_id),
+            )
+            cursor.execute(
+                "DELETE FROM point_events WHERE stream_id = ? AND user_id = ?",
+                (sid, user_id),
+            )
+            cursor.execute(
+                "DELETE FROM gamification WHERE stream_id = ? AND user_id = ?",
                 (sid, user_id),
             )
 
