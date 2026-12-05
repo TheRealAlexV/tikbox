@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Most Comments</title>
+  <link rel="stylesheet" href="/overlays/common.css">
+  <style>
+    /* Every measurement below is in vw so the whole board is one rigid
+       composition: 1vw = 10.8px at 1080 wide, 7.2px at 720 wide. */
+    html, body {
+      overflow: hidden !important;
+      background: transparent !important;
+    }
+
+    .board {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+      /* Platform face first: the reference was rendered in Chrome on Windows. */
+      font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ---- corner counter: "times left" + fuchsia chip ---- */
+    .corner { position: absolute; inset: 0; pointer-events: none; }
+
+    .corner-label,
+    .header {
+      color: #fff;
+      font-size: 4.35vw;
+      font-weight: 700;
+      line-height: 1;
+      letter-spacing: 0;
+      white-space: nowrap;
+      -webkit-text-stroke: 1vw #000;
+      paint-order: stroke fill;
+      text-shadow: 0 0 0.5vw rgba(0, 0, 0, 0.35);
+    }
+
+    .corner-label {
+      position: absolute;
+      left: 10.74vw;
+      top: 11.15vw;
+    }
+
+    .chip {
+      position: absolute;
+      left: 30.74vw;
+      top: 11.85vw;
+      width: 4.07vw;
+      height: 4.45vw;
+      border-radius: 1.39vw;
+      /* Translucent dark glass: the video reads through it. */
+      background-color: rgba(15, 15, 18, 0.55);
+      background-image: linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.34) 0,
+        rgba(255, 255, 255, 0.10) 30%,
+        rgba(255, 255, 255, 0) 70%,
+        rgba(0, 0, 0, 0.30) 100%);                     /* top bevel -> bottom stop */
+      box-shadow:
+        inset 0.08vw 0.08vw 0 rgba(255, 255, 255, 0.22),
+        0 0.08vw 0.28vw rgba(0, 0, 0, 0.22);           /* outer lift */
+      display: block;
+    }
+
+    .chip-num {
+      /* Full cap-height figure, baseline-matched to the header, its right edge
+         flush with the chip so the M's stem crosses its right third. */
+      position: absolute;
+      right: 0.94vw;
+      bottom: -0.245vw;
+      color: #EE2FE0;
+      font-size: 4.68vw;
+      font-weight: 800;
+      line-height: 1;
+      -webkit-text-stroke: 0.2vw #000;
+      paint-order: stroke fill;
+    }
+
+    /* ---- header: its first capital overprints the chip's right edge ---- */
+    .header {
+      position: absolute;
+      left: 33.4vw;
+      top: 12.06vw;
+      text-transform: none;
+    }
+
+    /* ---- rows ---- */
+    .rows { position: absolute; inset: 0; }
+
+    .row {
+      position: absolute;
+      left: 33.5vw;
+      right: 0;
+      height: 6.4vw;
+      display: grid;
+      grid-template-columns: 3.35vw 2.0vw 6.02vw 0.75vw 1fr;
+      align-items: center;
+      transform-origin: left center;
+    }
+    .row[hidden] { display: none; }
+
+    .row:nth-child(1) { top: 19.29vw; }
+    .row:nth-child(2) { top: 28.73vw; }
+    .row:nth-child(3) { top: 38.18vw; }
+    .row:nth-child(4) { top: 47.62vw; }
+    .row:nth-child(5) { top: 57.07vw; }
+
+    .medal {
+      grid-column: 1;
+      font-size: 3.8vw;
+      line-height: 1;
+      text-align: center;
+      align-self: center;
+      transform: translateY(-0.5vw);
+    }
+    .medal.num {
+      font-size: 2.0vw;
+      font-weight: 900;
+      color: #fff;
+      transform: none;
+      text-shadow: 0.1vw 0.2vw 0.24vw rgba(0, 0, 0, 0.6);
+    }
+
+    .av {
+      grid-column: 3;
+      width: 6.02vw;
+      height: 6.02vw;
+      border-radius: 50%;
+      overflow: hidden;
+      box-shadow: 0 0 0 0.15vw rgba(255, 255, 255, 0.65);
+    }
+    .row[data-rank="1"] .av {
+      box-shadow:
+        0 0 0 0.24vw #FFF3DC,
+        0 0 0 0.33vw rgba(84, 66, 38, 0.55);   /* darker rim: survives pale video */
+    }
+    .av img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+
+    .stack {
+      grid-column: 5;
+      min-width: 0;
+      overflow: hidden;          /* long names clip at the frame edge, no ellipsis */
+      line-height: 1;
+    }
+
+    .name {
+      font-size: 2.685vw;
+      font-weight: 600;
+      color: #fff;
+      white-space: nowrap;
+      -webkit-text-stroke: 0;
+      text-shadow: 0.1vw 0.2vw 0.24vw rgba(0, 0, 0, 0.6);
+      margin-bottom: 0.55vw;
+    }
+    /* Inline emoji follow the platform emoji font; pull them back to cap scale. */
+    .name .emo { font-size: 1.2em; line-height: 0; }
+
+    .meta {
+      display: flex;
+      align-items: baseline;
+      gap: 0.4vw;
+      white-space: nowrap;
+    }
+
+    .icon {
+      font-size: 1.95vw;
+      line-height: 1;
+    }
+
+    .count {
+      font-size: 2.13vw;
+      font-weight: 600;
+      color: #fff;
+      font-variant-numeric: tabular-nums;
+      font-feature-settings: "tnum" 1;
+      text-shadow: 0.1vw 0.2vw 0.24vw rgba(0, 0, 0, 0.6);
+    }
+
+    @keyframes countFlash {
+      0%   { text-shadow: 0.1vw 0.2vw 0.24vw rgba(0, 0, 0, 0.6); }
+      35%  { text-shadow: 0 0 0.9vw rgba(255, 255, 255, 0.95), 0.09vw 0.17vw 0.22vw rgba(0, 0, 0, 0.7); }
+      100% { text-shadow: 0.1vw 0.2vw 0.24vw rgba(0, 0, 0, 0.6); }
+    }
+    .count.flash { animation: countFlash 0.45s ease-out; }
+
+    @keyframes rankPop {
+      0%   { transform: scale(0.9); opacity: 0.15; }
+      60%  { transform: scale(1.05); opacity: 1; }
+      100% { transform: scale(1); opacity: 1; }
+    }
+    .row.pop { animation: rankPop 0.2s ease-out; }
+  </style>
+</head>
+<body>
+  <div class="board">
+    <div class="corner" id="corner" hidden>
+      <span class="corner-label">times left</span>
+      <span class="chip"><span class="chip-num" id="rounds">4</span></span>
+    </div>
+    <div class="header" id="header">Most Comments</div>
+    <div class="rows" id="rows"></div>
+  </div>
+
+  <script src="/overlays/overlay-client.js"></script>
+  <script>
+    (function () {
+      const METRIC = 'comments';
+      const COUNT_ICON = '\u{1F4AC}';
+      const SLOTS = 5;
+
+      const params = new URLSearchParams(window.location.search);
+      const stream = (params.get('stream') || '').trim() || 'default';
+
+      const rowsEl = document.getElementById('rows');
+      const corner = document.getElementById('corner');
+      const roundsEl = document.getElementById('rounds');
+
+      const MEDALS = ['\u{1F947}', '\u{1F948}', '\u{1F949}', '4.', '5.'];
+
+      const slots = [];
+      for (let i = 0; i < SLOTS; i++) {
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.dataset.rank = String(i + 1);
+        row.hidden = true;
+
+        const medal = document.createElement('div');
+        medal.className = 'medal' + (i > 2 ? ' num' : '');
+        medal.textContent = MEDALS[i];
+
+        const av = document.createElement('div');
+        av.className = 'av';
+        const img = document.createElement('img');
+        img.alt = '';
+        av.appendChild(img);
+
+        const stack = document.createElement('div');
+        stack.className = 'stack';
+        const name = document.createElement('div');
+        name.className = 'name';
+        const meta = document.createElement('div');
+        meta.className = 'meta';
+        const icon = document.createElement('span');
+        icon.className = 'icon';
+        icon.textContent = COUNT_ICON;
+        const count = document.createElement('span');
+        count.className = 'count';
+        meta.appendChild(icon);
+        meta.appendChild(count);
+        stack.appendChild(name);
+        stack.appendChild(meta);
+
+        row.appendChild(medal);
+        row.appendChild(av);
+        row.appendChild(stack);
+        rowsEl.appendChild(row);
+
+        slots.push({ row, img, name, count, last: {} });
+      }
+
+      /* Names are mixed case and untransformed. Emoji runs get their own span
+         only so the emoji face can be held to cap scale; the text is unchanged. */
+      const EMOJI_SPLIT = /(\p{Extended_Pictographic}(?:[\uFE0F\u200D\p{Emoji_Modifier}\p{Extended_Pictographic}])*)/gu;
+      const EMOJI_START = /^\p{Extended_Pictographic}/u;
+      function renderName(el, text) {
+        el.replaceChildren();
+        const parts = String(text).split(EMOJI_SPLIT);
+        for (const part of parts) {
+          if (!part) continue;
+          if (EMOJI_START.test(part)) {
+            const span = document.createElement('span');
+            span.className = 'emo';
+            span.textContent = part;
+            el.appendChild(span);
+          } else {
+            el.appendChild(document.createTextNode(part));
+          }
+        }
+      }
+
+      function flash(el) {
+        el.classList.remove('flash');
+        void el.offsetWidth;
+        el.classList.add('flash');
+      }
+      function pop(el) {
+        el.classList.remove('pop');
+        void el.offsetWidth;
+        el.classList.add('pop');
+      }
+
+      let lastFirstKey = null;
+
+      function render(entries) {
+        const list = Array.isArray(entries) ? entries.slice(0, SLOTS) : [];
+        if (!list.length) {
+          slots.forEach((s) => { s.row.hidden = true; });
+          return;
+        }
+
+        const firstKey = String(list[0].user_id != null ? list[0].user_id : (list[0].username || ''));
+
+        for (let i = 0; i < SLOTS; i++) {
+          const entry = list[i];
+          const s = slots[i];
+          if (!entry) { s.row.hidden = true; continue; }
+          s.row.hidden = false;
+
+          const nameText = (entry.display_name && String(entry.display_name).trim()) || entry.username || '';
+          if (s.last.name !== nameText) {
+            renderName(s.name, nameText);
+            s.last.name = nameText;
+          }
+
+          const countText = (Number(entry.count) || 0).toLocaleString('en-US');
+          if (s.last.count !== countText) {
+            const had = s.last.count !== undefined && s.last.count !== null;
+            s.count.textContent = countText;
+            if (had) flash(s.count);
+            s.last.count = countText;
+          }
+
+          const url = entry.avatar_url || null;
+          if (s.last.url !== url) {
+            if (window.TikBoxSafe && window.TikBoxSafe.setAvatar) {
+              window.TikBoxSafe.setAvatar(s.img, url);
+            }
+            s.last.url = url;
+          }
+        }
+
+        if (lastFirstKey !== null && firstKey !== lastFirstKey) pop(slots[0].row);
+        lastFirstKey = firstKey;
+      }
+
+      let busy = false;
+      async function tick() {
+        if (busy) return;
+        busy = true;
+        try {
+          const url = '/api/overlay/leaderboard?metric=' + METRIC +
+            '&stream=' + encodeURIComponent(stream) + '&limit=' + SLOTS;
+          const res = await fetch(url, { cache: 'no-store' });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && Array.isArray(data.entries)) render(data.entries);
+          }
+          /* non-ok: keep the last good board and retry next tick */
+        } catch (err) {
+          /* network error: keep the last good board and retry next tick */
+        } finally {
+          busy = false;
+        }
+      }
+
+      window.setRoundsLeft = function (n) {
+        const num = Number(n);
+        if (n == null || n === '' || !isFinite(num)) { corner.hidden = true; return; }
+        roundsEl.textContent = String(Math.max(0, Math.trunc(num)));
+        corner.hidden = false;
+      };
+
+      const initialRounds = params.get('rounds');
+      if (initialRounds !== null && initialRounds !== '') window.setRoundsLeft(initialRounds);
+
+      tick();
+      setInterval(tick, 2000);
+    })();
+  </script>
+</body>
+</html>
