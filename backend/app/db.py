@@ -146,7 +146,14 @@ def migrate_points_per_stream(
             conn.execute(f"DROP TABLE {table}")
             conn.execute(f"ALTER TABLE {table}_v5 RENAME TO {table}")
         _set_meta(conn, _PER_STREAM_SCHEMA_KEY, "1")
-        _set_meta(conn, "schema_version", "7")
+        # Raise to 7 but never lower: this migration runs after the version
+        # gate in init_db, and an unconditional write here would drag a newer
+        # database (viewer_activity, schema 8) back down to 7 on every start.
+        conn.execute(
+            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '7') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value "
+            "WHERE CAST(schema_meta.value AS INTEGER) < 7"
+        )
         conn.commit()
     except BaseException:
         conn.rollback()
@@ -205,8 +212,8 @@ def init_db(db_path: str = DB_PATH) -> None:
 
         # Schema version, so the next migration can read where it is instead of
         # inferring it from column probes. Never downgrade a newer value.
-        # A database created fresh at the current shape is already at 7, the
-        # same value the per-stream rebuild and source migrations write.
+        # A database created fresh at the current shape is already at 8, the
+        # version viewer_activity was added at.
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS schema_meta (
                 key TEXT PRIMARY KEY,
@@ -214,9 +221,9 @@ def init_db(db_path: str = DB_PATH) -> None:
             );
         """)
         cursor.execute(
-            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '7') "
+            "INSERT INTO schema_meta (key, value) VALUES ('schema_version', '8') "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value "
-            "WHERE CAST(schema_meta.value AS INTEGER) < 7"
+            "WHERE CAST(schema_meta.value AS INTEGER) < 8"
         )
 
         # Streams. The id 'default' is load-bearing: an absent stream_id maps to
@@ -305,6 +312,34 @@ def init_db(db_path: str = DB_PATH) -> None:
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_point_events_user_time "
             "ON point_events (user_id, created_at)"
+        )
+
+        # Viewer activity aggregates for the "most likes" / "most comments"
+        # overlays. Counters are incremented in the same transaction as the
+        # event that produced them (record_event_in_db), so the board never
+        # scans the event table, which has no TTL. username/display_name/
+        # profile_picture_url are stored here so the read needs one indexed
+        # lookup and never a scan of raw_payload for an avatar.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS viewer_activity (
+                stream_id TEXT NOT NULL DEFAULT 'default',
+                user_id TEXT NOT NULL,
+                username TEXT,
+                display_name TEXT,
+                profile_picture_url TEXT,
+                likes INTEGER NOT NULL DEFAULT 0,
+                comments INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT,
+                PRIMARY KEY (stream_id, user_id)
+            );
+        """)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_viewer_activity_likes "
+            "ON viewer_activity (stream_id, likes DESC)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_viewer_activity_comments "
+            "ON viewer_activity (stream_id, comments DESC)"
         )
 
         # Song Requests

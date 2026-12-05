@@ -313,6 +313,7 @@ def delete_stream(stream_id: str):
         if deleted:
             conn.execute("DELETE FROM user_points WHERE stream_id = ?", (stream_id,))
             conn.execute("DELETE FROM gamification WHERE stream_id = ?", (stream_id,))
+            conn.execute("DELETE FROM viewer_activity WHERE stream_id = ?", (stream_id,))
             conn.execute("DELETE FROM events WHERE stream_id = ?", (stream_id,))
         conn.commit()
 

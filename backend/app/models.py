@@ -1,5 +1,5 @@
 from typing import Optional, Any, List, Dict
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 import time
 import uuid
 
@@ -8,7 +8,11 @@ class TikTokEvent(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     event_type: str  # gift, chat, like, follow, share, subscribe, join
     timestamp: float = Field(default_factory=time.time)
-    user_id: Optional[str] = None
+    # A TikTok id can arrive from the wire as a JSON number. The library types
+    # it as a string today, but a numeric frame used to be rejected wholesale,
+    # taking the event, its points write and its overlay counters with it.
+    # Accept both and normalise once, below, so every reader sees one string.
+    user_id: Optional[str | int] = None
     username: str
     display_name: Optional[str] = None
     profile_picture_url: Optional[str] = None
@@ -16,7 +20,15 @@ class TikTokEvent(BaseModel):
     is_simulated: bool = False
     # Defaults to 'default' so an event from an old daemon with no stream
     # concept still lands on the one stream every existing client expects.
-    stream_id: str = "default"
+    stream_id: str | int = "default"
+
+    @field_validator("user_id", "stream_id", mode="after")
+    @classmethod
+    def _normalise_ids(cls, value):
+        # bool is an int subclass; never turn True into "True".
+        if isinstance(value, int) and not isinstance(value, bool):
+            return str(value)
+        return value
 
 # Gift Event Data Details
 class GiftEventData(BaseModel):
@@ -164,5 +176,16 @@ class LiveBoxHealthResponse(BaseModel):
         description=(
             "Gift events this session that could not be priced; they credited "
             "no points. 0 when none, or when the counter is unavailable."
+        ),
+    )
+    # Ingest frames this process rejected before any write: a shape drift that
+    # would otherwise present as an idle stream. Per-process, resets on restart.
+    dropped_ingest_frames: int = Field(
+        default=0,
+        description=(
+            "Ingest frames rejected by parsing this session; each was dropped "
+            "before any event was written. 0 when none, or when the counter is "
+            "unavailable. Non-zero means overlay boards and points may be "
+            "missing data."
         ),
     )

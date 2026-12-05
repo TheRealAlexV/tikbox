@@ -113,5 +113,5 @@ def test_migration_is_idempotent_and_keeps_existing_rows(tmp_path):
     second = snapshot()
 
     assert second == first
-    assert second[2] == "7"
+    assert second[2] == "8"
     assert ("default", "old", 250, 3) in second[1]

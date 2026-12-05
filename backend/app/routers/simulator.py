@@ -165,9 +165,52 @@ def record_event_in_db(event: TikTokEvent):
                 """,
                 (event.stream_id or "default", event.user_id, event.username, event.display_name or event.username, event.timestamp, source)
             )
+        # Overlay counters, in the same transaction as the event itself, so a
+        # board can never drift from the rows it describes. One frame can carry
+        # a batch of likes (like_count 30), so add the batch: counting one per
+        # frame would tie a single 30-like tap with thirty taps. A missing or
+        # zero like_count means "no likes in this frame" and adds nothing. One
+        # chat event is one comment, command or not: `!spin` is still a message
+        # a viewer counts on screen, which is the count the board must match.
+        likes = comments = 0
+        if event.user_id:
+            if event.event_type == "like":
+                try:
+                    likes = max(int(event.data.get("like_count") or 0), 0)
+                except (TypeError, ValueError):
+                    likes = 0
+            elif event.event_type == "chat":
+                comments = 1
+        if likes or comments:
+            cursor.execute(
+                """
+                INSERT INTO viewer_activity
+                    (stream_id, user_id, username, display_name, profile_picture_url,
+                     likes, comments, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(stream_id, user_id) DO UPDATE SET
+                    likes = likes + excluded.likes,
+                    comments = comments + excluded.comments,
+                    username = COALESCE(excluded.username, username),
+                    display_name = COALESCE(excluded.display_name, display_name),
+                    profile_picture_url = COALESCE(excluded.profile_picture_url, profile_picture_url),
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    event.stream_id or "default",
+                    event.user_id,
+                    event.username or None,
+                    event.display_name or None,
+                    event.profile_picture_url,
+                    likes,
+                    comments,
+                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(event.timestamp)),
+                ),
+            )
         conn.commit()
     finally:
         conn.close()
+
 
 def _stable_gift_id(gift_name: str) -> int:
     """A gift id derived from the name, deterministic across processes.
@@ -392,6 +435,19 @@ async def clear_simulated_events(stream: str | None = None, all_streams: bool = 
                 "DELETE FROM events WHERE is_simulated = 1 AND stream_id = ?", (target,)
             )
         events_deleted = cursor.rowcount
+
+        # Overlay counters for the same pairs. The counter has no provenance
+        # column, but it does not need one: a simulated event naming a viewer
+        # with real activity is refused with 409 (_check_sim_user_allowed), so
+        # every user id reachable from a simulated event row is a simulation
+        # user. Real viewers keep their counters because their ids never appear
+        # in this set, and the delete is per (stream, user) pair so it cannot
+        # cross a stream boundary.
+        for sid, user_id in candidates:
+            cursor.execute(
+                "DELETE FROM viewer_activity WHERE stream_id = ? AND user_id = ?",
+                (sid, user_id),
+            )
 
         points_by_stream: Dict[str, int] = {}
         for sid, user_id in sorted(candidates):

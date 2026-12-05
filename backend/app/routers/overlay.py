@@ -9,6 +9,7 @@ from ..db import get_connection
 from ..event_bus import event_bus
 from ..config import HTTP_PORT
 import json
+import time
 
 # Correct base dir: /home/alex/TikBox
 BASE_DIR = Path(__file__).resolve().parents[3]
@@ -175,6 +176,105 @@ async def overlay_wheel_spin(stream: str = Query("default")):
     return await _broadcast_control("wheel_spin", stream_id=stream)
 
 
+def _require_stream(stream_id: str) -> str:
+    """Map an absent id to 'default' and 404 an id the streams table lacks.
+
+    Same message as the simulator's guard: an unknown stream is a caller
+    mistake, and it must not silently read an empty board.
+    """
+    sid = stream_id or "default"
+    with get_connection() as conn:
+        if not conn.execute("SELECT 1 FROM streams WHERE id = ?", (sid,)).fetchone():
+            raise HTTPException(
+                status_code=404,
+                detail=f"stream '{sid}' not found; create it first via /api/streams",
+            )
+    return sid
+
+
+@router.get("/api/overlay/leaderboard")
+async def overlay_leaderboard(
+    metric: str = Query("likes", pattern="^(likes|comments)$"),
+    stream: str = Query("default"),
+    limit: int = Query(5, ge=1, le=20),
+):
+    """Viewer leaderboard for the current stream. Public, like /api/points.
+
+    Counters are maintained by record_event_in_db, so this is one indexed
+    lookup and never a scan of the events table.
+    """
+    sid = _require_stream(stream)
+    column = metric  # constrained by the Query pattern above
+    with get_connection() as conn:
+        rows = conn.execute(
+            f"SELECT user_id, username, display_name, profile_picture_url, "
+            f"{column} AS count FROM viewer_activity "
+            f"WHERE stream_id = ? AND {column} > 0 "
+            f"ORDER BY {column} DESC, user_id ASC LIMIT ?",
+            (sid, limit),
+        ).fetchall()
+
+    # No stream start time is persisted anywhere (gamification keeps one in
+    # memory only), so the window is honestly unknown rather than invented.
+    entries = [
+        {
+            "rank": index + 1,
+            "user_id": row["user_id"],
+            "username": row["username"],
+            "display_name": row["display_name"] or row["username"],
+            "avatar_url": row["profile_picture_url"],
+            "count": int(row["count"]),
+        }
+        for index, row in enumerate(rows)
+    ]
+    return {
+        "metric": metric,
+        "stream_id": sid,
+        "window_start": None,
+        "entries": entries,
+    }
+
+
+@router.post("/api/overlay/leaderboard/reset", dependencies=[Depends(require_admin)])
+async def overlay_leaderboard_reset(
+    stream: str = Query("default"),
+    metric: str = Query("likes", pattern="^(likes|comments|all)$"),
+):
+    sid = _require_stream(stream)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    with get_connection() as conn:
+        if metric == "all":
+            row = conn.execute(
+                "SELECT COALESCE(SUM(likes), 0) AS likes, "
+                "COALESCE(SUM(comments), 0) AS comments "
+                "FROM viewer_activity WHERE stream_id = ?",
+                (sid,),
+            ).fetchone()
+            cleared = {"likes": int(row["likes"]), "comments": int(row["comments"])}
+            conn.execute("DELETE FROM viewer_activity WHERE stream_id = ?", (sid,))
+        else:
+            column = metric  # constrained by the Query pattern above
+            total = conn.execute(
+                f"SELECT COALESCE(SUM({column}), 0) FROM viewer_activity "
+                f"WHERE stream_id = ?",
+                (sid,),
+            ).fetchone()[0]
+            conn.execute(
+                f"UPDATE viewer_activity SET {column} = 0, updated_at = ? "
+                f"WHERE stream_id = ?",
+                (now, sid),
+            )
+            # Keep the other metric's rows; drop only the now-empty ones.
+            conn.execute(
+                "DELETE FROM viewer_activity "
+                "WHERE stream_id = ? AND likes = 0 AND comments = 0",
+                (sid,),
+            )
+            cleared = {metric: int(total)}
+        conn.commit()
+    return {"stream_id": sid, "metric": metric, "cleared": cleared}
+
+
 @router.post("/api/overlay/auction/toggle", dependencies=[Depends(require_admin)])
 async def overlay_auction_toggle(req: AuctionToggleRequest, stream: str = Query("default")):
     return await _broadcast_control("auction_toggle", stream_id=stream, action=req.action)
@@ -216,7 +316,9 @@ OVERLAY_WIDGETS = [
     "eventfeed",
     "rotator",
     "songticker",
-    "hud"
+    "hud",
+    "mostlikes",
+    "mostcomments"
 ]
 
 @router.get("/overlays/{widget_name}", response_class=HTMLResponse)

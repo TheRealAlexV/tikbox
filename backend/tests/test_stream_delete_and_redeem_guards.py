@@ -25,7 +25,7 @@ def keys_dir(tmp_path, monkeypatch):
 def _clean_scoped_rows():
     with get_connection() as conn:
         conn.execute("DELETE FROM streams WHERE id <> 'default'")
-        for table in ("user_points", "gamification", "events"):
+        for table in ("user_points", "gamification", "viewer_activity", "events"):
             conn.execute(f"DELETE FROM {table} WHERE stream_id <> 'default'")
         conn.commit()
 
@@ -65,6 +65,10 @@ def test_delete_stream_removes_every_scoped_row(client):
             "VALUES ('evt_second', 'chat', ?, 'viewer', 'second')",
             (now,),
         )
+        conn.execute(
+            "INSERT INTO viewer_activity (stream_id, user_id, username, likes, comments) "
+            "VALUES ('second', 'v1', 'viewer', 7, 2)"
+        )
         conn.commit()
 
     # Engine state is per stream and must not survive into a recreated id.
@@ -74,7 +78,7 @@ def test_delete_stream_removes_every_scoped_row(client):
     assert client.delete("/api/streams/second", headers=AUTH).status_code == 200
 
     with get_connection() as conn:
-        for table in ("user_points", "gamification", "events"):
+        for table in ("user_points", "gamification", "viewer_activity", "events"):
             count = conn.execute(
                 f"SELECT COUNT(*) FROM {table} WHERE stream_id = 'second'"
             ).fetchone()[0]

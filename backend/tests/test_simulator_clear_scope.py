@@ -124,6 +124,24 @@ def _events(db, stream_id):
             ).fetchall()
         ]
 
+def _activity(db, stream_id, user_id, likes=0, comments=0):
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute(
+            "INSERT INTO viewer_activity "
+            "(stream_id, user_id, username, likes, comments) VALUES (?, ?, ?, ?, ?)",
+            (stream_id, user_id, user_id, likes, comments),
+        )
+        conn.commit()
+
+def _activity_counts(db, stream_id, user_id):
+    with closing(sqlite3.connect(db)) as conn:
+        row = conn.execute(
+            "SELECT likes, comments FROM viewer_activity "
+            "WHERE stream_id = ? AND user_id = ?",
+            (stream_id, user_id),
+        ).fetchone()
+    return tuple(row) if row else None
+
 
 def test_clearing_one_stream_keeps_a_real_balance_on_another(db, client):
     """The brief's case: a real balance on beta, only simulated events on alpha.
@@ -235,6 +253,32 @@ def test_an_explicit_global_clear_sweeps_every_stream_but_stays_per_user_pair(db
     assert _events(db, "beta") == ["b1"]
     assert _events(db, "alpha") == []
     assert _events(db, "default") == []
+
+
+def test_clear_removes_overlay_counters_only_for_simulated_viewers(db, client):
+    chat_user = "clear_scope_chat"
+    real_user = "clear_scope_real"
+    _event(db, "a1", USER, "alpha", True)       # simulated likes source
+    _event(db, "a2", chat_user, "alpha", True)  # simulated comments source
+    _event(db, "a3", real_user, "alpha", False)  # real provenance
+    _activity(db, "alpha", USER, likes=12)
+    _activity(db, "alpha", chat_user, comments=3)
+    _activity(db, "alpha", real_user, likes=99, comments=7)
+    _activity(db, "beta", USER, likes=4)  # same id, other stream
+
+    body = client.post(
+        "/api/simulator/events/clear", params={"stream": "alpha"}
+    ).json()
+
+    assert body["events_deleted"] == 2
+    # Both simulated viewers' counters go with their events ...
+    assert _activity_counts(db, "alpha", USER) is None
+    assert _activity_counts(db, "alpha", chat_user) is None
+    # ... while a real-provenance viewer on the same stream survives,
+    assert _activity_counts(db, "alpha", real_user) == (99, 7)
+    # and the same user id's counter on another stream is out of scope.
+    assert _activity_counts(db, "beta", USER) == (4, 0)
+    assert _events(db, "alpha") == ["a3"]
 
 
 def test_stream_and_all_together_are_refused(db, client):

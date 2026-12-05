@@ -66,7 +66,7 @@ def test_fresh_db_creates_streams_and_schema_meta(tmp_path):
         version = conn.execute(
             "SELECT value FROM schema_meta WHERE key = 'schema_version'"
         ).fetchone()
-        assert version == ("7",)
+        assert version == ("8",)
 
         # events gained stream_id, NOT NULL, defaulting to 'default'.
         events = _columns(conn, "events")

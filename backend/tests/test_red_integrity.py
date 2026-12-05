@@ -165,7 +165,7 @@ def test_migration_v6_idempotency(tmp_path):
         cols1 = [r[1] for r in conn.execute("PRAGMA table_info(user_points)").fetchall()]
         ver1 = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()[0]
     assert "source" in cols1
-    assert ver1 == "7"
+    assert ver1 == "8"
 
     # Run init_db again (idempotent run)
     init_db(db_path)
@@ -173,4 +173,4 @@ def test_migration_v6_idempotency(tmp_path):
         cols2 = [r[1] for r in conn.execute("PRAGMA table_info(user_points)").fetchall()]
         ver2 = conn.execute("SELECT value FROM schema_meta WHERE key = 'schema_version'").fetchone()[0]
     assert cols1 == cols2
-    assert ver2 == "7"
+    assert ver2 == "8"

@@ -415,6 +415,13 @@ def test_simulator_clear_all_removes_events(client, frames, monkeypatch, tmp_pat
         " display_name TEXT, points INTEGER DEFAULT 0, total_diamonds_gifted INTEGER DEFAULT 0,"
         " last_seen REAL NOT NULL, PRIMARY KEY (stream_id, user_id))"
     )
+    conn.execute(
+        "CREATE TABLE viewer_activity (stream_id TEXT NOT NULL DEFAULT 'default',"
+        " user_id TEXT NOT NULL, username TEXT, display_name TEXT,"
+        " profile_picture_url TEXT, likes INTEGER NOT NULL DEFAULT 0,"
+        " comments INTEGER NOT NULL DEFAULT 0, updated_at TEXT,"
+        " PRIMARY KEY (stream_id, user_id))"
+    )
     sim = json.dumps({"is_simulated": True})
     # Compact JSON: the old LIKE '%"is_simulated": true%' filter never matched it.
     sim_compact = json.dumps({"is_simulated": True}, separators=(",", ":"))

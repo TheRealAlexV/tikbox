@@ -28,9 +28,9 @@ def test_root_links_every_overlay_and_nothing_else():
     body = client.get("/").text
     linked = set(re.findall(r'href="/overlays/([a-z0-9_-]+)"', body))
     # Derived from the registry the overlay route validates against, so a rename
-    # or a fourteenth overlay cannot leave the front page out of date.
+    # or a new overlay cannot leave the front page out of date.
     assert linked == set(OVERLAY_WIDGETS)
-    assert len(linked) == 13
+    assert len(linked) == 15
 
 
 def test_overlay_links_open_in_a_new_tab():

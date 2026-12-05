@@ -4,6 +4,7 @@ import json
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, status
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import ValidationError
 
 from . import config
 from .config import (
@@ -17,6 +18,7 @@ from .auth import bearer_token, verify_ingest_token
 from .db import init_db
 from .event_bus import event_bus
 from .ingest_monitor import ingest_monitor
+from .ingest_guard import dropped_frame_guard
 from .livebox.song_ticker import SongTickerPoller
 from .models import TikTokEvent
 from .actions_engine import actions_engine
@@ -198,19 +200,42 @@ def create_app() -> FastAPI:
                 text = await websocket.receive_text()
                 try:
                     data = json.loads(text)
+                except json.JSONDecodeError as exc:
+                    # Rejected before anything touches the database.
+                    dropped_frame_guard.record(exc)
+                    continue
+
+                # Status frames and event parsing share one guard so a malformed
+                # status report cannot take the socket down, but only an event
+                # frame that fails validation is counted as a dropped event.
+                try:
                     # The daemon reports per-stream connection state on this
                     # same socket; it is not an event and must never reach
                     # TikTokEvent (a status frame is not a gift).
                     if isinstance(data, dict) and data.get("type") == "stream_status":
                         ingest.stream_status.apply_report(data.get("streams"))
                         continue
-                    event = TikTokEvent(**data)
+                    # Parsing is the first operation that reads the frame's
+                    # fields and it runs before any write, so a rejection here
+                    # leaves nothing half-processed and one count is exact.
+                    event = TikTokEvent.model_validate(data)
+                except ValidationError as exc:
+                    dropped_frame_guard.record(exc)
+                    continue
+                except Exception as exc:  # noqa: BLE001 - status apply_report
+                    logger.error(f"Error applying ingest status frame: {exc}")
+                    continue
+
+                try:
                     simulator.record_event_in_db(event)
                     ingest_monitor.on_event()
                     ingest.stream_status.on_event(event.stream_id)
                     await event_bus.publish(event)
                 except Exception as e:
-                    logger.error(f"Error parsing ingested event: {e}")
+                    # Deliberately not counted as dropped: record_event_in_db
+                    # commits before the later steps run, so the event and its
+                    # counters are already written when this fails.
+                    logger.error(f"Error processing ingested event: {e}")
         except WebSocketDisconnect:
             ingest_monitor.on_disconnect()
             logger.info("Ingest connector disconnected.")
