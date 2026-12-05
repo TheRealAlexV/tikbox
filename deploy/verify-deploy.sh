@@ -401,6 +401,9 @@ else
     fw_want "443 accepts web01" 'tcp dport 443 ip saddr \{.*10\.200\.4\.12.*\} accept'
     fw_want "443 accepts the OBS host" 'tcp dport 443 ip saddr \{.*10\.100\.0\.200.*\} accept'
     fw_want "443 from every other source is dropped" 'tcp dport 443 counter.*drop'
+    fw_want "80 accepts web01" 'tcp dport 80 ip saddr \{.*10\.200\.4\.12.*\} accept'
+    fw_want "80 accepts the OBS rig" 'tcp dport 80 ip saddr \{.*10\.100\.0\.200.*\} accept'
+    fw_want "80 from every other source is dropped" 'tcp dport 80 counter.*drop'
     fw_want "SSH 22 is dropped" 'tcp dport 22 counter.*drop'
 
     # Drift between the loaded chain and the shipped file: the assertions above
@@ -456,6 +459,59 @@ else
       fi
     fi
   fi
+fi
+
+echo "11. plaintext overlay origin (port 80: overlays and read-only API only)"
+# The :80 listener is firewalled to two sources, so assert it only from a host
+# that can reach it: the CT itself (loopback is accepted by the ruleset) or the
+# rig (10.100.0.200). Anywhere else a timeout is the firewall doing its job and
+# says nothing about the config, so skip rather than fail. Read-only.
+case "$ORIGIN_ADDR" in
+  127.0.0.1|localhost|::1|10.100.0.200) HTTP_CHECK=1 ;;
+  *) HTTP_CHECK=0 ;;
+esac
+if [ "$HTTP_CHECK" != 1 ]; then
+  skip "plaintext overlay origin: $ORIGIN_ADDR is outside the firewall scope (run on the CT or the rig)"
+else
+  HTTP_BASE="http://$ORIGIN_ADDR"
+  # No --resolve and no TLS here on purpose: the subject is the plain listener.
+  hcode() {
+    local out rc=0
+    out=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "$@" 2>"$CURL_ERR") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      cat "$CURL_ERR" >&2
+      fail "plain-HTTP request did not complete (curl exit $rc): $*"
+      return 1
+    fi
+    printf '%s' "$out"
+  }
+  hexpect() { # want label curl args...
+    local want=$1 label=$2 got
+    shift 2
+    got=$(hcode "$@") || return 0
+    if [ "$got" = "$want" ]; then
+      echo "   ok   $label ($got)"
+    else
+      fail "$label: expected $want, got ${got:-<none>}"
+    fi
+  }
+  hexpect 200 "plaintext healthz" "$HTTP_BASE/healthz"
+  hexpect 200 "plaintext overlay page" "$HTTP_BASE/overlays/mostlikes?stream=default"
+  hexpect 200 "plaintext leaderboard" \
+    "$HTTP_BASE/api/overlay/leaderboard?metric=likes&stream=default"
+  hexpect 200 "plaintext visibility" "$HTTP_BASE/api/overlay/visibility"
+  # Admin and mutating surfaces must not exist on 80 at all. 404 (no route) or
+  # 403 (method denied inside an allowed location) are both refusals; anything
+  # 2xx/3xx would be a leak.
+  for p in /settings /api/streams /api/points /ingest /api/alerts/test /api/overlay/settings; do
+    hexpect 404 "plaintext refuses $p" "$HTTP_BASE$p"
+  done
+  hexpect 404 "plaintext refuses POST /api/overlay/leaderboard/reset" \
+    -X POST "$HTTP_BASE/api/overlay/leaderboard/reset"
+  hexpect 403 "plaintext refuses POST /api/overlay/visibility" \
+    -X POST "$HTTP_BASE/api/overlay/visibility"
+  hexpect 403 "plaintext refuses POST to an overlay page" \
+    -X POST "$HTTP_BASE/overlays/mostlikes"
 fi
 
 if [ "$FAILS" -ne 0 ]; then
