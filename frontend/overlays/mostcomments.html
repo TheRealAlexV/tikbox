@@ -44,16 +44,23 @@
       --num-size: 4.68vw;
       --head-size: 4.35vw;
       --chip-w: 4.07vw;
-      --stroke-half: 0.5vw;     /* the 1vw stroke is centred on the glyph edge */
+      --stroke-half: 0.175vw;   /* the 0.35vw stroke is centred on the glyph edge */
       --air: 0.56vw;            /* clear air between the label's ink and the plate */
 
-      /* The one deliberate overlap: 30% of the numeral sits under the M's
-         stem. It is built from the numeral's ink and the M's ink, so a wider
-         or narrower face moves the whole lockup and keeps the relationship. */
-      --bite: calc(var(--num-size) * (0.3 * var(--ink-em) + var(--num-trail-em))
-                   + var(--head-size) * var(--lead-em)
-                   - var(--stroke-half));
+      /* The one deliberate overlap: 30% of the numeral's fill sits under the
+         M's ink. The plate is then centred on the numeral by its own width,
+         so the digit has an even margin on both sides of the plate - the
+         right rim is hidden by the M, the left and top/bottom rim are not. */
+      --num-pad: calc((var(--chip-w) - var(--num-size) * var(--ink-em)) / 2
+                      - var(--num-size) * var(--num-trail-em));
+      --plate-bite: calc(var(--head-size) * var(--lead-em) - var(--stroke-half)
+                         + var(--chip-w) / 2
+                         - var(--num-size) * var(--ink-em) * 0.2);
     }
+
+    /* Calibrate before the first paint: the lockup is hidden until the ink is
+       measured and the correction applied, so no shifted frame flashes. */
+    .lockup.is-calibrating { visibility: hidden !important; }
 
     .corner-label,
     .header {
@@ -63,9 +70,12 @@
       line-height: 1;
       letter-spacing: 0;
       white-space: nowrap;
-      -webkit-text-stroke: 1vw #000;
+      /* 0.35vw keeps the e and o counters open at 1080 on every local face;
+         the old 1vw stroke closed both into solid black. Half size: the o
+         survives, the e is a 1-2px slit and closes on some faces. */
+      -webkit-text-stroke: 0.35vw #000;
       paint-order: stroke fill;
-      text-shadow: 0 0 0.5vw rgba(0, 0, 0, 0.35);
+      text-shadow: 0 0 0.5vw rgba(0, 0, 0, 0.55), 0 0.06vw 0.16vw rgba(0, 0, 0, 0.55);
     }
 
     /* The title's box is the anchor, not the label's advance box: the chip is
@@ -78,40 +88,42 @@
       /* Reserve the chip's overhang, then the air, then the label's own ink
          overshoot: the margin is spent on getting the plate clear of the last
          stroke of "left", not on the label's advance box. */
-      margin-left: calc(var(--chip-w) - var(--bite) + var(--air)
+      margin-left: calc(var(--chip-w) - var(--plate-bite) + var(--air)
                         + var(--stroke-half) + var(--head-size) * var(--label-trail-em));
     }
 
-    /* The badge rides on the title's left edge: its right edge sits --bite past
-       that edge, so the M's stem always crosses the same share of the numeral.
-       It is painted behind the title, centred on the title's line box. */
+    /* The badge rides on the title's left edge; its right edge is placed so
+       the plate is centred on the numeral. The numeral's fill then sits 30%
+       under the M's ink. It is painted behind the title, on the line box. */
     .chip {
       position: absolute;
       top: 50%;
-      right: calc(100% - var(--bite));
+      right: calc(100% - (var(--plate-bite) + var(--head-size) * var(--plate-fix-em, 0)));
       transform: translateY(-50%);
       display: flex;
       align-items: flex-end;
       justify-content: flex-end;
       width: var(--chip-w);
       padding: 0.55vw 0;
-      border-radius: 1.39vw;
-      /* Translucent dark glass: the video reads through it. */
-      background-color: rgba(15, 15, 18, 0.55);
+      border-radius: 0.85vw;
+      /* A plate, not a smudge: enough body to hold on mid-grey, with a crisp
+         1px rim on the inside and a dark keyline outside for white grounds. */
+      background-color: rgba(10, 10, 15, 0.78);
       background-image: linear-gradient(
         180deg,
-        rgba(255, 255, 255, 0.34) 0,
-        rgba(255, 255, 255, 0.10) 30%,
-        rgba(255, 255, 255, 0) 70%,
-        rgba(0, 0, 0, 0.30) 100%);                     /* top bevel -> bottom stop */
+        rgba(255, 255, 255, 0.12) 0,
+        rgba(255, 255, 255, 0.05) 32%,
+        rgba(255, 255, 255, 0) 62%,
+        rgba(0, 0, 0, 0.22) 100%);
       box-shadow:
-        inset 0 0.08vw 0.08vw 0 rgba(255, 255, 255, 0.22),
-        0 0.08vw 0.28vw rgba(0, 0, 0, 0.22);           /* outer lift */
+        inset 0 0 0 1px rgba(255, 255, 255, 0.34),
+        inset 0 1px 0 rgba(255, 255, 255, 0.10),
+        0 0 0 1px rgba(0, 0, 0, 0.55);   /* crisp keyline, no blur */
     }
 
     .chip-num {
-      /* Flush to the chip's right edge, so the numeral's ink and the badge's
-         right edge stay one object however the face sizes the digit. */
+      /* Centred on the plate by its own margin: the self-correcting pass below
+         replaces this fallback margin with the measured one. */
       display: block;
       color: #EE2FE0;
       font-size: 4.68vw;
@@ -119,6 +131,7 @@
       line-height: 0.72;
       -webkit-text-stroke: 0.2vw #000;
       paint-order: stroke fill;
+      margin-right: calc(var(--num-pad) + var(--num-size) * var(--num-pad-fix-em, 0));
     }
 
     /* The title prints over the badge and the numeral: the deliberate lockup. */
@@ -219,7 +232,9 @@
     .meta {
       display: flex;
       align-items: baseline;
-      gap: 0.4vw;
+      /* 0.6vw reserves 2px of clear ink between the icon's stroke and the
+         count's stroke; 0.4vw let them meet on digits with a small bearing. */
+      gap: 0.6vw;
       white-space: nowrap;
     }
 
@@ -235,7 +250,7 @@
       margin-left: 0.19vw; /* the outline bleeds past the box; keep it off the
                              stack's clip edge */
     }
-    .icon svg { display: block; width: 100%; height: 100%; overflow: visible; }
+    .icon svg { display: block; width: 100%; height: 100%; overflow: visible; transform: translateY(0.14vw); /* bubble body sits above its tail; drop the optical centre onto the heart's */ }
 
     .count {
       font-size: 2.13vw;
@@ -323,7 +338,7 @@
           '<path d="M19.2 0h8.3l-3.1 17h-7.4z" fill="' + c.b + '"/>' +
           '<circle cx="18" cy="31" r="14.1" fill="' + c.disc + '"/>' +
           '<circle cx="18" cy="31" r="11.1" fill="none" stroke="' + c.ring + '" stroke-width="1.1"/>' +
-          '<text x="18" y="35.4" text-anchor="middle" font-size="12" font-weight="800" fill="rgba(0,0,0,0.38)">' + (i + 1) + '</text>' +
+          '<text x="18" y="35.4" text-anchor="middle" font-size="12" font-weight="800" fill="' + (i === 0 ? 'rgba(0,0,0,0.50)' : 'rgba(0,0,0,0.38)') + '">' + (i + 1) + '</text>' +
           '</svg>';
       }
 
@@ -476,44 +491,190 @@
         }
       }
 
-      /* CSS can see advance boxes; the lockup is built on ink. Measure the
-         bearings the face in use actually has - the last digit's ink and right
-         trail, the M's left bearing, the label's overhang - and publish them,
-         so .lockup can place the chip from the M's ink on any face. */
-      function calibrateLockup() {
+      /* The ink facts are measured from the DOM, not predicted from canvas
+         bearings: the face that actually rendered is the face we raster. A
+         short hidden frame lets us measure and correct before the first paint,
+         and every number below is guarded so a broken read leaves the
+         stylesheet fallback alone. */
+      let weldToken = 0;
+      let headKey = '';
+      let headInk = null;
+
+      function rasterInk(text, el) {
+        return new Promise((resolve, reject) => {
+          const s = getComputedStyle(el);
+          const fs = parseFloat(s.fontSize) || 1;
+          const stroke = s.webkitTextStrokeWidth || '0px';
+          const pad = Math.ceil(fs * 0.25) + 12;
+          const w = Math.ceil(fs * (Math.max(1, text.length) + 2.4)) + pad * 2;
+          const h = Math.ceil(fs * 2.8) + pad * 2;
+          const style = [
+            'margin:0', 'padding:0', 'border:0', 'background:transparent',
+            'color:#fff', 'font-family:' + s.fontFamily.replace(/"/g, "'"),
+            'font-size:' + s.fontSize, 'font-weight:' + s.fontWeight,
+            'font-style:' + s.fontStyle, 'font-variant:' + s.fontVariant,
+            'letter-spacing:' + s.letterSpacing, 'word-spacing:' + s.wordSpacing,
+            'line-height:1', 'white-space:nowrap',
+            '-webkit-font-smoothing:antialiased',
+            '-webkit-text-stroke:' + stroke + ' #000',
+            'paint-order:stroke fill',
+            'position:absolute', 'left:' + pad + 'px', 'top:' + pad + 'px'
+          ].join(';');
+          const inner = '<div xmlns="http://www.w3.org/1999/xhtml" style="' + style + '">' +
+            text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</div>';
+          const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="' + h + '">' +
+            '<foreignObject width="100%" height="100%">' + inner + '</foreignObject></svg>';
+          const img = new Image();
+          img.onerror = () => reject(new Error('raster failed'));
+          img.onload = () => {
+            try {
+              const c = document.createElement('canvas');
+              c.width = w; c.height = h;
+              const cx = c.getContext('2d', { willReadFrequently: true });
+              cx.drawImage(img, 0, 0);
+              const d = cx.getImageData(0, 0, w, h).data;
+              let minx = 1e9, maxx = -1, miny = 1e9, maxy = -1;
+              for (let y = 0; y < h; y++) {
+                for (let x = 0; x < w; x++) {
+                  if (d[(y * w + x) * 4 + 3] > 24) {
+                    if (x < minx) minx = x;
+                    if (x > maxx) maxx = x;
+                    if (y < miny) miny = y;
+                    if (y > maxy) maxy = y;
+                  }
+                }
+              }
+              if (maxx < 0) { reject(new Error('no ink')); return; }
+              resolve({
+                left: minx - pad, right: maxx - pad,
+                top: miny - pad, bottom: maxy - pad,
+                w: maxx - minx + 1, h: maxy - miny + 1
+              });
+            } catch (e) { reject(e); }
+          };
+          img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+        });
+      }
+
+      function weldFix(dChip, dPad, headSize, numSize) {
+        const cs = getComputedStyle(corner);
+        const chipFix = parseFloat(cs.getPropertyValue('--plate-fix-em')) || 0;
+        const padFix = parseFloat(cs.getPropertyValue('--num-pad-fix-em')) || 0;
+        /* +right moves the plate right; +margin moves the numeral left. */
+        corner.style.setProperty('--plate-fix-em', (chipFix + dChip / headSize).toFixed(5));
+        corner.style.setProperty('--num-pad-fix-em', (padFix + dPad / numSize).toFixed(5));
+      }
+
+      async function calibrateLockup() {
+        const token = ++weldToken;
         const num = roundsEl;
         const head = document.getElementById('header');
-        const label = document.querySelector('.corner-label');
-        if (!num || !head || !label) return;
-        const ctx = document.createElement('canvas').getContext('2d');
-        const ink = (text, el) => {
-          const s = getComputedStyle(el);
-          ctx.font = s.fontStyle + ' ' + s.fontWeight + ' ' + s.fontSize + ' ' + s.fontFamily;
-          const m = ctx.measureText(text);
-          return {
-            w: m.width,
-            r: m.actualBoundingBoxRight,
-            l: m.actualBoundingBoxLeft,
-            size: parseFloat(s.fontSize) || 1
-          };
-        };
-        const digit = ink(num.textContent.slice(-1) || '0', num);
-        const title = ink(head.textContent, head);
-        const lab = ink(label.textContent, label);
-        /* no ink boxes (very old engine): keep the stylesheet's fallbacks */
-        if (!isFinite(digit.r) || !isFinite(title.l) || !isFinite(lab.r)) return;
-        corner.style.setProperty('--ink-em', ((digit.r - digit.l) / digit.size).toFixed(4));
-        corner.style.setProperty('--num-trail-em', ((digit.w - digit.r) / digit.size).toFixed(4));
-        corner.style.setProperty('--lead-em', (-title.l / title.size).toFixed(4));
-        corner.style.setProperty('--label-trail-em', ((lab.r - lab.w) / lab.size).toFixed(4));
+        const chip = num && num.closest('.chip');
+        if (!num || !head || !chip) return;
+        corner.classList.add('is-calibrating');
+        const guard = setTimeout(() => {
+          if (token === weldToken) corner.classList.remove('is-calibrating');
+        }, 300);
+        try {
+          const hs = parseFloat(getComputedStyle(head).fontSize) || 1;
+          const ns = parseFloat(getComputedStyle(num).fontSize) || 1;
+          const key = [getComputedStyle(head).fontFamily, hs,
+            getComputedStyle(head).fontWeight, getComputedStyle(head).webkitTextStrokeWidth].join('|');
+          if (headKey !== key || !headInk) {
+            headInk = await rasterInk('M', head);
+            headKey = key;
+          }
+          if (token !== weldToken) return;
+
+          const headStroke = parseFloat(getComputedStyle(head).webkitTextStrokeWidth) || 0;
+          const numStroke = parseFloat(getComputedStyle(num).webkitTextStrokeWidth) || 0;
+          const digits = num.textContent || '0';
+          const node = num.firstChild;
+          if (!node || node.nodeType !== 3 || digits.length === 0) throw new Error('no text node');
+          const range = document.createRange();
+          range.setStart(node, digits.length - 1);
+          range.setEnd(node, digits.length);
+
+          const digitInk = await rasterInk(digits.slice(-1), num);
+          if (token !== weldToken) return;
+
+          const first = range.getBoundingClientRect();
+          const fillLeft = first.left + digitInk.left + numStroke / 2;
+          const fillRight = first.left + digitInk.right - numStroke / 2;
+          const fillW = fillRight - fillLeft;
+          const headRect = head.getBoundingClientRect();
+          const chipRect = chip.getBoundingClientRect();
+          const mInkLeft = headRect.left + headInk.left;
+          const overlap = fillRight - mInkLeft;
+
+          /* Nonsense guard: a broken raster, a degenerate glyph or a face
+             that moved the M away from its box leaves the fallback alone. */
+          if (!isFinite(fillW) || !isFinite(overlap) || !isFinite(mInkLeft) || !isFinite(chipRect.width) ||
+              fillW < ns * 0.12 || fillW > ns * 1.3 ||
+              Math.abs(headInk.left) > hs * 0.6 ||
+              Math.abs(chipRect.right - headRect.left) > hs * 4 ||
+              chipRect.width < hs * 0.5 || chipRect.width > hs * 1.6) {
+            throw new Error('bad ink read');
+          }
+
+          /* Publish the face's true bearings first: the stylesheet fallback
+             now describes this face, and the corrections below move from it. */
+          corner.style.setProperty('--ink-em', (fillW / ns).toFixed(4));
+          corner.style.setProperty('--num-trail-em',
+            ((first.right - fillRight) / ns).toFixed(4));
+          corner.style.setProperty('--lead-em', ((headInk.left + headStroke / 2) / hs).toFixed(4));
+          void chip.getBoundingClientRect();
+
+          let pct = overlap / fillW;
+          for (let pass = 0; pass < 4; pass++) {
+            const lr = range.getBoundingClientRect();
+            const cr = chip.getBoundingClientRect();
+            const hr = head.getBoundingClientRect();
+            const fR = lr.left + digitInk.right - numStroke / 2;
+            const fW = digitInk.right - digitInk.left - numStroke;
+            const m = hr.left + headInk.left;
+            pct = (fR - m) / fW;
+
+            if (pct >= 0.24 && pct <= 0.36) break;
+            if (pass === 3) break; /* three corrections is the stop */
+
+            const desiredGap = (cr.width - fW) / 2;
+            const dChip = (m + 0.30 * fW + desiredGap) - cr.right;
+            const dPad = desiredGap - (cr.right - fR);
+            if (!isFinite(dChip) || !isFinite(dPad) ||
+                Math.abs(dChip) > cr.width * 0.7 || Math.abs(dPad) > ns * 0.7 ||
+                (dChip === 0 && dPad === 0)) {
+              throw new Error('unfixable delta');
+            }
+            weldFix(dChip, dPad, hs, ns);
+            void chip.getBoundingClientRect(); /* flush the new layout */
+          }
+          corner.dataset.weld = (pct * 100).toFixed(1);
+          corner.dataset.calibrated = '1';
+        } catch (e) {
+          if (token === weldToken) {
+            corner.style.setProperty('--plate-fix-em', '0');
+            corner.style.setProperty('--num-pad-fix-em', '0');
+            delete corner.dataset.calibrated;
+            delete corner.dataset.weld;
+          }
+        } finally {
+          if (token === weldToken) {
+            corner.classList.remove('is-calibrating');
+            clearTimeout(guard);
+          }
+        }
       }
 
       window.setRoundsLeft = function (n) {
         const num = Number(n);
         if (n == null || n === '' || !isFinite(num)) { corner.classList.add('is-off'); return; }
-        roundsEl.textContent = String(Math.max(0, Math.trunc(num)));
+        const next = String(Math.max(0, Math.trunc(num)));
+        const changed = roundsEl.textContent !== next;
+        roundsEl.textContent = next;
         corner.classList.remove('is-off');
-        calibrateLockup();
+        /* A repeated value from the 2s poll must not re-hide the lockup. */
+        if (changed || !corner.dataset.calibrated) calibrateLockup();
       };
 
       calibrateLockup();
