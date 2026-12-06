@@ -308,6 +308,9 @@ def delete_stream(stream_id: str):
         # test streams it is about to remove already carry dependent rows. The
         # stream id is reusable, so leaving user_points/gamification/events
         # behind would silently hand a recreated id every old viewer balance.
+        # point_events is the ledger the weekly and stream boards sum: left
+        # behind, a deleted stream keeps scoring on both boards and a recreated
+        # id inherits the rows.
         # One transaction: either the stream and all its rows go, or nothing.
         deleted = conn.execute("DELETE FROM streams WHERE id = ?", (stream_id,)).rowcount
         if deleted:
@@ -315,6 +318,7 @@ def delete_stream(stream_id: str):
             conn.execute("DELETE FROM gamification WHERE stream_id = ?", (stream_id,))
             conn.execute("DELETE FROM viewer_activity WHERE stream_id = ?", (stream_id,))
             conn.execute("DELETE FROM events WHERE stream_id = ?", (stream_id,))
+            conn.execute("DELETE FROM point_events WHERE stream_id = ?", (stream_id,))
         conn.commit()
 
     if not deleted:
