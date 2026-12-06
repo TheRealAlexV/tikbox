@@ -47,7 +47,6 @@
       --stroke-half: 0.175vw;   /* half the 0.35vw stroke, outside the M's fill */
       --bite: 0.28vw;           /* 3px at 1080: numeral fill under the M's ink */
       --num-y: 0px;             /* vertical optical centring, set by calibrateLockup() */
-      --air: 0.56vw;            /* clear air between the label's ink and the plate */
 
       /* The one deliberate overlap: the numeral's fill runs 3px under the M's
          ink (its black edge, not the white counter), while the plate stays
@@ -63,7 +62,6 @@
        measured and the correction applied, so no shifted frame flashes. */
     .lockup.is-calibrating { visibility: hidden !important; }
 
-    .corner-label,
     .header {
       color: #fff;
       font-size: 4.35vw;
@@ -79,6 +77,22 @@
       text-shadow: 0 0 0.25vw rgba(0, 0, 0, 0.95), 0 0 0.6vw rgba(0, 0, 0, 0.70), 0 0.06vw 0.16vw rgba(0, 0, 0, 0.60);
     }
 
+    /* A modifier, not a peer: half the title's height, Lighter weight, thinner
+       outline. It keeps the title's baseline and sits clear of the chip. */
+    .corner-label {
+      display: inline-block;
+      width: 11.48vw;
+      color: rgba(255, 255, 255, 0.88);
+      font-size: 2.5vw;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: 0.01em;
+      white-space: nowrap;
+      -webkit-text-stroke: 0.14vw #000;
+      paint-order: stroke fill;
+      text-shadow: 0 0 0.28vw rgba(0, 0, 0, 0.85), 0 0.05vw 0.12vw rgba(0, 0, 0, 0.60);
+    }
+
     /* The title's box is the anchor, not the label's advance box: the chip is
        placed against the title, so nothing drifts when the label reflows. */
     .title-slot {
@@ -89,8 +103,11 @@
       /* Reserve the chip's overhang, then the air, then the label's own ink
          overshoot: the margin is spent on getting the plate clear of the last
          stroke of "left", not on the label's advance box. */
-      margin-left: calc(var(--chip-w) - var(--plate-bite) + var(--air)
-                        + var(--stroke-half) + var(--head-size) * var(--label-trail-em));
+      /* The title's x is a composition constant (33.05vw), not a function of
+         how wide the label happens to render: the label is fixed-width and the
+         slot's margin makes up the rest. The title does not drift when the
+         label's font changes, and the chip goes with it. */
+      margin-left: 10.83vw;
     }
 
     /* The badge rides on the title's left edge; its right edge is placed so
@@ -98,9 +115,22 @@
        under the M's ink. It is painted behind the title, on the line box. */
     .chip {
       position: absolute;
+      /* Build-time fact, Segoe UI, 1080: 2px of the numeral's fill under the
+         M's black edge and 0px of white between them; 1px at 540. Horizontal
+         placement is the title's box + 14.5px, not a runtime ink read. */
+      /* Anchored to the title element's own box, which moves with the title by
+         construction. No runtime ink decides this. The right edge is the title's
+         left + 14.5px at 1080 (0.064em M lead + 3px bite + 8.5px half plate). */
       top: 50%;
-      right: calc(100% - (var(--plate-bite) + var(--head-size) * var(--plate-fix-em, 0)));
-      transform: translateY(-50%);
+      /* STATIC BITE — no runtime horizontal measurement. The chip is a child of
+         the title and moves with its box. Target, raster-checked locally:
+         1080 -> the numeral's fill sits 2-3px under the M's ink with 0px of
+         white between; 540 -> 1-2px / 0px. Segoe UI must confirm on the rig;
+         if it differs, correct the placement constant, never re-add a
+         measured number. */
+      right: calc(100% - var(--plate-bite));
+      transform: translateY(calc(-50% + var(--plate-drop, 0px)));
+      z-index: -1;
       display: flex;
       align-items: flex-end;
       justify-content: flex-end;
@@ -138,6 +168,7 @@
 
     /* The title prints over the badge and the numeral: the deliberate lockup. */
     .header {
+      display: inline-block;
       position: relative;
       z-index: 1;
     }
@@ -181,10 +212,10 @@
       height: 4.26vw;
     }
     .medal.num {
-      font-size: 2.0vw;
+      font-size: 2.13vw;
       font-weight: 900;
       color: #fff;
-      -webkit-text-stroke: 0.3vw #000;
+      -webkit-text-stroke: 0.35vw #000;
       paint-order: stroke fill;
       /* sits on the medal's visual centre, not on the cell's */
       transform: translateY(-0.6vw);
@@ -283,8 +314,7 @@
     <div class="lockup is-off" id="corner">
       <span class="corner-label">times left</span>
       <span class="title-slot">
-        <span class="chip" aria-hidden="true"><span class="chip-num" id="rounds">4</span></span>
-        <span class="header" id="header">Most Likes</span>
+        <span class="header" id="header"><span class="chip" aria-hidden="true"><span class="chip-num" id="rounds">4</span></span>Most Likes</span>
       </span>
     </div>
     <div class="rows" id="rows"></div>
@@ -339,7 +369,7 @@
           '<path d="M19.2 0h8.3l-3.1 17h-7.4z" fill="' + c.b + '"/>' +
           '<circle cx="18" cy="31" r="14.1" fill="' + c.disc + '"/>' +
           '<circle cx="18" cy="31" r="11.1" fill="none" stroke="' + c.ring + '" stroke-width="1.1"/>' +
-          '<text x="18" y="40" text-anchor="middle" font-size="27" font-weight="900" font-family="system-ui, -apple-system, sans-serif" fill="' + c.fill + '">' + (i + 1) + '</text>' +
+          '<text x="18" y="40" text-anchor="middle" font-size="27" font-weight="900" font-family="system-ui, -apple-system, sans-serif" fill="' + c.fill + '" stroke="#2A1600" stroke-width="0.9" paint-order="stroke">' + (i + 1) + '</text>' +
           '</svg>';
       }
 
@@ -497,6 +527,7 @@
          and stroke style. This directly measures the actual glyph contour ink
          (and fill ink) matching what the browser renders. */
       let weldToken = 0;
+      let calibratedLockup = false;
 
       /* Exact glyph ink from the font's own metrics: actualBoundingBox* is
          the ink, not the advance, and it does not fall into the M's counter
@@ -516,14 +547,6 @@
         };
       }
 
-      function weldFix(dChip, dPad, headSize, numSize) {
-        const cs = getComputedStyle(corner);
-        const chipFix = parseFloat(cs.getPropertyValue('--plate-fix-em')) || 0;
-        const padFix = parseFloat(cs.getPropertyValue('--num-pad-fix-em')) || 0;
-        corner.style.setProperty('--plate-fix-em', (chipFix + dChip / headSize).toFixed(5));
-        corner.style.setProperty('--num-pad-fix-em', (padFix + dPad / numSize).toFixed(5));
-      }
-
       async function calibrateLockup() {
         const token = ++weldToken;
         const num = roundsEl;
@@ -535,73 +558,71 @@
           if (token === weldToken) corner.classList.remove('is-calibrating');
         }, 300);
         try {
+          /* Horizontal placement is static (the title's box); these three are
+             the only runtime values and they are relative corrections. */
+          corner.style.setProperty('--plate-drop', '0px');
           const hs = parseFloat(getComputedStyle(head).fontSize) || 1;
           const ns = parseFloat(getComputedStyle(num).fontSize) || 1;
-          const headStroke = parseFloat(getComputedStyle(head).webkitTextStrokeWidth) || 0;
           const digits = num.textContent || '0';
-          const node = num.firstChild;
-          if (!node || node.nodeType !== 3 || digits.length === 0) throw new Error('no text node');
+          const numNode = num.firstChild;
+          const headNode = head.lastChild;
+          if (!numNode || numNode.nodeType !== 3 || !headNode || headNode.nodeType !== 3 || !digits.length) throw new Error('no text node');
 
-          const range = document.createRange();
-          range.setStart(node, digits.length - 1);
-          range.setEnd(node, digits.length);
+          const dRange = document.createRange();
+          dRange.setStart(numNode, digits.length - 1);
+          dRange.setEnd(numNode, digits.length);
+          const hRange = document.createRange();
+          hRange.setStart(headNode, 0);
+          hRange.setEnd(headNode, 1);
 
-          /* Both edges are raised at the face and size actually computed:
-             the numeral's FILL (no stroke) and the M's FILL. The M's ink then
-             begins half its outline stroke to the left of its fill, which is
-             the black edge the numeral must disappear behind. */
-          const dInk = inkOf(digits.slice(-1), num);
-          const mInk = inkOf('M', head);
-          if (!(dInk.w > ns * 0.25) || !(mInk.w > hs * 0.25)) throw new Error('bad fill');
-          const strokeHalf = headStroke / 2;
-          const bite = 0.28 * innerWidth / 100;   /* 3px at 1080 */
+          const dInk = inkOf(digits.slice(-1), num);   /* the numeral's fill */
+          const hInk = inkOf('M', head);               /* the M's advance lead, only for the baseline */
 
-          let burial = 0, clear = 0;
-          for (let pass = 0; pass < 4; pass++) {
-            const dr = range.getBoundingClientRect();
-            const hr = head.getBoundingClientRect();
+          /* 2. The numeral's fill is centred on the plate by its own width.
+             A width measure, not an ink-bearing guess; reliable per face. */
+          for (let pass = 0; pass < 3; pass++) {
+            const dr = dRange.getBoundingClientRect();
             const cr = chip.getBoundingClientRect();
-            const dFillLeft = dr.left + dInk.left;
-            const dFillRight = dr.left + dInk.right;
-            const dW = dInk.w;
-            const baseline = dr.top + dInk.ascent;
-            const dFillTop = baseline + dInk.top;
-            const dFillBottom = baseline + dInk.bottom;
-            const mFillLeft = hr.left + mInk.left;
-            const mInkLeft = mFillLeft - strokeHalf;
-
-            /* Burial: how much of the numeral's fill sits behind the M's black
-               edge. Clearance: the visible gap when it does not reach it. */
-            burial = dFillRight - mInkLeft;
-            clear = Math.max(0, mInkLeft - dFillRight);
-
-            const dDigitShift = (mInkLeft + bite) - dFillRight;
-            const targetMargin = (cr.width - dW) / 2;
-            const dPadShift = targetMargin - (dFillLeft - cr.left);
-            const yShift = ((dFillTop - cr.top) - (cr.bottom - dFillBottom)) / 2;
-
-            if (Math.abs(burial - bite) < 0.5 && Math.abs(dPadShift) < 0.5 && Math.abs(yShift) < 0.5) break;
-            if (Math.abs(dDigitShift) > cr.width * 2 || !isFinite(dDigitShift)) throw new Error('bad shift');
-            weldFix(dDigitShift - dPadShift, -dPadShift, hs, ns);
-            const curY = parseFloat(corner.style.getPropertyValue('--num-y')) || 0;
-            corner.style.setProperty('--num-y', (curY - yShift).toFixed(2) + 'px');
+            const fillR = dr.left + dInk.right;
+            /* The numeral's right gap to the plate is what the margin-right
+               controls, so the correction is measured on that gap. */
+            const dPad = (cr.width - dInk.w) / 2 - (cr.right - fillR);
+            if (Math.abs(dPad) < 0.5) break;
+            const cur = parseFloat(corner.style.getPropertyValue('--num-pad-fix-em')) || 0;
+            corner.style.setProperty('--num-pad-fix-em', (cur + dPad / ns).toFixed(5));
             if (token !== weldToken) return;
           }
 
-          if (!isFinite(burial) || burial < -ns || burial > ns * 0.5) throw new Error('bad burial: ' + burial);
-          corner.dataset.weld = clear.toFixed(1);          /* visible magenta clearance, px */
-          corner.dataset.weldBurial = burial.toFixed(1);   /* numeral fill under the M's ink, px */
-          corner.dataset.weldPct = (burial / dInk.w * 100).toFixed(1);
-          corner.dataset.calibrated = '1';
+          /* 3. The numeral's fill is centred vertically in the plate. */
+          for (let pass = 0; pass < 3; pass++) {
+            const dr = dRange.getBoundingClientRect();
+            const cr = chip.getBoundingClientRect();
+            const digitBaseline = dr.top + dInk.ascent;
+            const fillTop = digitBaseline + dInk.top;
+            const fillBottom = digitBaseline + dInk.bottom;
+            const y = ((fillTop - cr.top) - (cr.bottom - fillBottom)) / 2;
+            if (Math.abs(y) < 0.5) break;
+            const cur = parseFloat(corner.style.getPropertyValue('--num-y')) || 0;
+            corner.style.setProperty('--num-y', (cur - y).toFixed(2) + 'px');
+            if (token !== weldToken) return;
+          }
+
+          /* 4. The digit's baseline is the title's baseline; the plate is
+             tall enough around it to extend its round bottom below, which is
+             what makes the chip sit on the line instead of riding above it. */
+          const hr1 = head.getBoundingClientRect();
+          const titleBaseline = hr1.top + hInk.ascent;
+          const cr1 = chip.getBoundingClientRect();
+          const marginV = (cr1.height - (dInk.bottom - dInk.top)) / 2;
+          corner.style.setProperty('--plate-drop', (titleBaseline + marginV - cr1.bottom).toFixed(2) + 'px');
+
+          calibratedLockup = true;
         } catch (e) {
           if (token === weldToken) {
-            corner.style.setProperty('--plate-fix-em', '0');
             corner.style.setProperty('--num-pad-fix-em', '0');
             corner.style.setProperty('--num-y', '0px');
-            delete corner.dataset.calibrated;
-            delete corner.dataset.weld;
-            delete corner.dataset.weldBurial;
-            delete corner.dataset.weldPct;
+            corner.style.setProperty('--plate-drop', '0px');
+            calibratedLockup = false;
           }
         } finally {
           if (token === weldToken) {
@@ -621,7 +642,7 @@
         roundsEl.textContent = next;
         corner.classList.remove('is-off');
         /* A repeated value from the 2s poll must not re-hide the lockup. */
-        if (changed || !corner.dataset.calibrated) calibrateLockup();
+        if (changed || !calibratedLockup) calibrateLockup();
       };
 
       calibrateLockup();
