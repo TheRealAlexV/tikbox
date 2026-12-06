@@ -22,7 +22,7 @@
       -webkit-font-smoothing: antialiased;
     }
 
-    /* ---- lockup: label, chip and title are one flow row on one baseline ---- */
+    /* ---- lockup: label and title on one baseline; the chip hangs off the title ---- */
     .lockup {
       position: absolute;
       left: 10.74vw;
@@ -31,6 +31,28 @@
       align-items: baseline;
       white-space: nowrap;
       pointer-events: none;
+
+      /* Ink facts, republished for the face in use by calibrateLockup(). A side
+         bearing belongs to the glyph, not to the CSS box, so the three numbers
+         that decide where the M lands have to be measured, not assumed. The
+         values here are Liberation Sans: the fallback until it runs. */
+      --ink-em: 0.554;          /* numeral ink width, per numeral em */
+      --num-trail-em: 0.002;    /* numeral advance past its ink, per em */
+      --lead-em: 0.064;         /* M's box edge to its ink, per title em */
+      --label-trail-em: 0.008;  /* label ink past its advance, per label em */
+
+      --num-size: 4.68vw;
+      --head-size: 4.35vw;
+      --chip-w: 4.07vw;
+      --stroke-half: 0.5vw;     /* the 1vw stroke is centred on the glyph edge */
+      --air: 0.56vw;            /* clear air between the label's ink and the plate */
+
+      /* The one deliberate overlap: 30% of the numeral sits under the M's
+         stem. It is built from the numeral's ink and the M's ink, so a wider
+         or narrower face moves the whole lockup and keeps the relationship. */
+      --bite: calc(var(--num-size) * (0.3 * var(--ink-em) + var(--num-trail-em))
+                   + var(--head-size) * var(--lead-em)
+                   - var(--stroke-half));
     }
 
     .corner-label,
@@ -46,16 +68,33 @@
       text-shadow: 0 0 0.5vw rgba(0, 0, 0, 0.35);
     }
 
-    /* The badge is a flex item, not a placed box: its width is fixed, its
-       position in the row is not. Its baseline is the numeral's baseline. */
+    /* The title's box is the anchor, not the label's advance box: the chip is
+       placed against the title, so nothing drifts when the label reflows. */
+    .title-slot {
+      position: relative;
+      display: inline-block;
+      font-size: 4.35vw;   /* strut = title, so the slot is the title's line box */
+      line-height: 1;
+      /* Reserve the chip's overhang, then the air, then the label's own ink
+         overshoot: the margin is spent on getting the plate clear of the last
+         stroke of "left", not on the label's advance box. */
+      margin-left: calc(var(--chip-w) - var(--bite) + var(--air)
+                        + var(--stroke-half) + var(--head-size) * var(--label-trail-em));
+    }
+
+    /* The badge rides on the title's left edge: its right edge sits --bite past
+       that edge, so the M's stem always crosses the same share of the numeral.
+       It is painted behind the title, centred on the title's line box. */
     .chip {
+      position: absolute;
+      top: 50%;
+      right: calc(100% - var(--bite));
+      transform: translateY(-50%);
       display: flex;
       align-items: flex-end;
       justify-content: flex-end;
-      flex: none;
-      width: 4.07vw;
+      width: var(--chip-w);
       padding: 0.55vw 0;
-      margin-left: 0.37vw;
       border-radius: 1.39vw;
       /* Translucent dark glass: the video reads through it. */
       background-color: rgba(15, 15, 18, 0.55);
@@ -71,8 +110,8 @@
     }
 
     .chip-num {
-      /* Sits on the row baseline with the label and the title; flush to the
-         chip's right edge so the M has something to cross. */
+      /* Flush to the chip's right edge, so the numeral's ink and the badge's
+         right edge stay one object however the face sizes the digit. */
       display: block;
       color: #EE2FE0;
       font-size: 4.68vw;
@@ -82,10 +121,10 @@
       paint-order: stroke fill;
     }
 
-    /* The single intentional overlap: a fixed 1/3-numeral offset, so a wider
-       face pushes the title right instead of sliding it under the chip. */
+    /* The title prints over the badge and the numeral: the deliberate lockup. */
     .header {
-      margin-left: -0.83vw;
+      position: relative;
+      z-index: 1;
     }
 
     /* Rounds off: the corner disappears, the title keeps its place. */
@@ -184,10 +223,19 @@
       white-space: nowrap;
     }
 
+    /* Both glyphs are drawn, not typed: an emoji takes its colour and its
+       weight from whichever emoji face the machine happens to have. A solid
+       body plus the count's own outline, in one silhouette each. */
     .icon {
-      font-size: 1.95vw;
-      line-height: 1;
+      display: block;
+      width: 1.95vw;
+      height: 1.95vw;
+      align-self: center;  /* out of the baseline maths: the meta's line stays
+                             the count's own height, so nothing below shifts */
+      margin-left: 0.19vw; /* the outline bleeds past the box; keep it off the
+                             stack's clip edge */
     }
+    .icon svg { display: block; width: 100%; height: 100%; overflow: visible; }
 
     .count {
       font-size: 2.13vw;
@@ -219,8 +267,10 @@
   <div class="board">
     <div class="lockup is-off" id="corner">
       <span class="corner-label">times left</span>
-      <span class="chip"><span class="chip-num" id="rounds">4</span></span>
-      <span class="header" id="header">Most Comments</span>
+      <span class="title-slot">
+        <span class="chip" aria-hidden="true"><span class="chip-num" id="rounds">4</span></span>
+        <span class="header" id="header">Most Comments</span>
+      </span>
     </div>
     <div class="rows" id="rows"></div>
   </div>
@@ -229,7 +279,15 @@
   <script>
     (function () {
       const METRIC = 'comments';
-      const COUNT_ICON = '\u{1F4AC}';
+      /* Drawn, not typed: the bubble is a solid body with the count's own
+         stroke around it, the same weight and size as the heart on the likes
+         board, so it holds on pale video instead of washing out. */
+      const COUNT_ICON =
+        '<svg viewBox="0 0 24 24" focusable="false">' +
+        '<path d="M5 3h14a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-8l-5 4v-4H5a3 3 0 0 1-3-3V6' +
+        'a3 3 0 0 1 3-3z" fill="#2B7FFF" stroke="#000"' +
+        ' stroke-width="5.2" stroke-linejoin="round" paint-order="stroke"/>' +
+        '</svg>';
       const SLOTS = 5;
 
       const params = new URLSearchParams(window.location.search);
@@ -295,7 +353,8 @@
         meta.className = 'meta';
         const icon = document.createElement('span');
         icon.className = 'icon';
-        icon.textContent = COUNT_ICON;
+        icon.setAttribute('aria-hidden', 'true');
+        icon.innerHTML = COUNT_ICON;
         const count = document.createElement('span');
         count.className = 'count';
         meta.appendChild(icon);
@@ -417,12 +476,50 @@
         }
       }
 
+      /* CSS can see advance boxes; the lockup is built on ink. Measure the
+         bearings the face in use actually has - the last digit's ink and right
+         trail, the M's left bearing, the label's overhang - and publish them,
+         so .lockup can place the chip from the M's ink on any face. */
+      function calibrateLockup() {
+        const num = roundsEl;
+        const head = document.getElementById('header');
+        const label = document.querySelector('.corner-label');
+        if (!num || !head || !label) return;
+        const ctx = document.createElement('canvas').getContext('2d');
+        const ink = (text, el) => {
+          const s = getComputedStyle(el);
+          ctx.font = s.fontStyle + ' ' + s.fontWeight + ' ' + s.fontSize + ' ' + s.fontFamily;
+          const m = ctx.measureText(text);
+          return {
+            w: m.width,
+            r: m.actualBoundingBoxRight,
+            l: m.actualBoundingBoxLeft,
+            size: parseFloat(s.fontSize) || 1
+          };
+        };
+        const digit = ink(num.textContent.slice(-1) || '0', num);
+        const title = ink(head.textContent, head);
+        const lab = ink(label.textContent, label);
+        /* no ink boxes (very old engine): keep the stylesheet's fallbacks */
+        if (!isFinite(digit.r) || !isFinite(title.l) || !isFinite(lab.r)) return;
+        corner.style.setProperty('--ink-em', ((digit.r - digit.l) / digit.size).toFixed(4));
+        corner.style.setProperty('--num-trail-em', ((digit.w - digit.r) / digit.size).toFixed(4));
+        corner.style.setProperty('--lead-em', (-title.l / title.size).toFixed(4));
+        corner.style.setProperty('--label-trail-em', ((lab.r - lab.w) / lab.size).toFixed(4));
+      }
+
       window.setRoundsLeft = function (n) {
         const num = Number(n);
         if (n == null || n === '' || !isFinite(num)) { corner.classList.add('is-off'); return; }
         roundsEl.textContent = String(Math.max(0, Math.trunc(num)));
         corner.classList.remove('is-off');
+        calibrateLockup();
       };
+
+      calibrateLockup();
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(calibrateLockup);
+      }
 
       const initialRounds = params.get('rounds');
       if (initialRounds !== null && initialRounds !== '') window.setRoundsLeft(initialRounds);
