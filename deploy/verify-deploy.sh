@@ -500,6 +500,34 @@ else
   hexpect 200 "plaintext leaderboard" \
     "$HTTP_BASE/api/overlay/leaderboard?metric=likes&stream=default"
   hexpect 200 "plaintext visibility" "$HTTP_BASE/api/overlay/visibility"
+  # The operator event log and its read-only data call. The page is a diagnostic
+  # view of stored events; /api/events only reads. Both are exact matches, so
+  # the POST refusals and the subpath 404s below are the point of this block:
+  # the allow-list must not widen into a prefix.
+  hexpect 200 "plaintext event log page" "$HTTP_BASE/events"
+  hjson() { # label url
+    local label=$1 url=$2 body rc=0 code
+    body=$(curl -sS --max-time 10 -w '\n%{http_code}' "$url" 2>"$CURL_ERR") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      cat "$CURL_ERR" >&2
+      fail "$label: request did not complete (curl exit $rc)"
+      return 0
+    fi
+    code=${body##*$'\n'}
+    body=${body%$'\n'*}
+    if [ "$code" != 200 ]; then
+      fail "$label: expected 200, got $code"
+    elif ! printf '%s' "$body" | python3 -c 'import json,sys; json.load(sys.stdin)' 2>/dev/null; then
+      fail "$label: 200 but the body is not JSON"
+    else
+      echo "   ok   $label (200 JSON)"
+    fi
+  }
+  hjson "plaintext events API" "$HTTP_BASE/api/events?limit=1"
+  hexpect 403 "plaintext refuses POST /events" -X POST "$HTTP_BASE/events"
+  hexpect 403 "plaintext refuses POST /api/events" -X POST "$HTTP_BASE/api/events"
+  hexpect 404 "plaintext refuses /events/log (exact match only)" "$HTTP_BASE/events/log"
+  hexpect 404 "plaintext refuses /api/events/foo (exact match only)" "$HTTP_BASE/api/events/foo"
   # Admin and mutating surfaces must not exist on 80 at all. 404 (no route) or
   # 403 (method denied inside an allowed location) are both refusals; anything
   # 2xx/3xx would be a leak.
