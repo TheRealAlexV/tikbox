@@ -4,26 +4,45 @@ const WebSocket = require('ws');
 const log = require('./redact');
 const { AttemptBudget } = require('./attempt_budget');
 
-// Retry ladder for the TikTok connection. A flat 5s retry is 17,280 attempts a
-// day per stream, which burns Euler's free 1,500/day Community budget in about
-// two hours and then stops *everything*, including a room that later goes live.
-// So: escalate, then settle into a cheap recheck.
-const BACKOFF_STEPS_MS = [15_000, 30_000, 60_000, 120_000];
-const NOT_LIVE_RECHECK_MS = 600_000; // 10 min: the room is simply offline
+// Retry ladder for the TikTok connection. A flat retry spends the sign budget
+// in hours and then stops *everything*, including a room that later goes live.
+// The measured server budget is 5/min, 30/hour, 100/day, so: one minute between
+// failures at first, then 5, 15 and 60. The budget's rolling windows are the
+// hard gate; this ladder is only the spacing between a single stream's tries.
+const BACKOFF_STEPS_MS = [60_000, 300_000, 900_000, 3_600_000];
+const NOT_LIVE_RECHECK_MS = 3_600_000; // top ladder step: a room can wait an hour
 const RATE_LIMITED_MIN_MS = 900_000; // 15 min: never poke a throttled API faster
 const AUTH_FAILURE_MS = 3_600_000; // 1 h: a bad key or signature will not fix itself
+// How long a connection may stay silent after the library threw inside its own
+// message handler before we stop trusting its internal state. A live room
+// produces messages well inside this window (room stats, likes, chat); a
+// thrown-then-silent connection is the signature of the library's handler
+// having died while the socket stayed open.
+const QUIET_WINDOW_MS = 30_000;
+const ACCOUNT_IN_USE_RECHECK_MS = 60_000; // another stream on this account holds the socket
 
-// Classifies a connect failure into the three states the retry policy treats
-// differently. The library throws plain Errors with the provider's text, so the
-// match is on message/status text and anything unrecognised is 'unknown'.
+// Classifies a connect failure into the states the retry policy treats
+// differently. A rate limit is checked first: `SignatureRateLimitError` extends
+// the signature-error class, and its message carries Euler's own "too many
+// connections" text, not an HTTP 429. The library exposes `retryAfter` (ms) and
+// `resetTime` (unix ms) on that error, so the server's answer is used instead
+// of a guess.
 function classifyConnectError(err) {
   const status = Number(err && (err.status || err.statusCode || err.code));
+  const name = String((err && err.name) || '');
   const text = String((err && err.message) || err || '');
+  const hasServerHint = Boolean(err) &&
+    (Number.isFinite(err.retryAfter) || Number.isFinite(err.resetTime));
+  if (
+    status === 429 ||
+    hasServerHint ||
+    /SignatureRateLimit/i.test(name) ||
+    /rate.?limit|too many (requests|connections)|429/i.test(text)
+  ) {
+    return 'rate_limited';
+  }
   if (status === 401 || status === 403 || /unauthori[sz]ed|forbidden|invalid api key|signature/i.test(text)) {
     return 'auth';
-  }
-  if (status === 429 || /rate.?limit|too many requests|429/i.test(text)) {
-    return 'rate_limited';
   }
   if (/not live|offline|room (is )?(not|no longer)|user_not_found|does not exist/i.test(text)) {
     return 'not_live';
@@ -31,16 +50,35 @@ function classifyConnectError(err) {
   return 'unknown';
 }
 
+// The wait the server itself asked for, in the terms the error provides.
+function serverWaitHint(err, now = Date.now()) {
+  const retryAfterMs = Number(err && err.retryAfter);
+  const resetTime = Number(err && err.resetTime);
+  return {
+    retryAfterMs: Number.isFinite(retryAfterMs) ? Math.max(0, retryAfterMs) : 0,
+    resetTime: Number.isFinite(resetTime) ? resetTime : null,
+    now,
+  };
+}
+
 // Delay before the next connect attempt, given how many have failed in a row.
-// Pure so the ladder can be tested without waiting real minutes.
-function computeBackoffDelayMs(consecutiveFailures, classification = 'unknown') {
+// Pure so the ladder can be tested without waiting real minutes. A rate limit
+// is never scheduled earlier than the server said: `retryAfter` and a later
+// `resetTime` both win over the floor, which only sets a minimum.
+function computeBackoffDelayMs(consecutiveFailures, classification = 'unknown', hint = {}) {
   if (classification === 'auth') return AUTH_FAILURE_MS;
   const failures = Math.max(1, consecutiveFailures);
   const step =
     failures <= BACKOFF_STEPS_MS.length
       ? BACKOFF_STEPS_MS[failures - 1]
       : NOT_LIVE_RECHECK_MS;
-  return classification === 'rate_limited' ? Math.max(step, RATE_LIMITED_MIN_MS) : step;
+  if (classification !== 'rate_limited') return step;
+
+  const now = Number.isFinite(hint.now) ? hint.now : Date.now();
+  const floor = Number.isFinite(hint.floorMs) ? hint.floorMs : RATE_LIMITED_MIN_MS;
+  const retryAfter = Number.isFinite(hint.retryAfterMs) ? hint.retryAfterMs : 0;
+  const resetDelta = Number.isFinite(hint.resetTime) ? Math.max(0, hint.resetTime - now) : 0;
+  return Math.max(floor, retryAfter, resetDelta, 0);
 }
 
 function defaultAttemptBudgetPath(eulerApiKey) {
@@ -59,6 +97,14 @@ function defaultAttemptBudgetPath(eulerApiKey) {
 // `new` on it throws "is not a constructor". The CommonJS build with the
 // connection class lives on the package's `./legacy` subpath (declared in its
 // own "exports" map). This daemon is CommonJS, so that is the entry to use.
+//
+// FLAGGED, not fixed: `./legacy` is a deprecated 1.x shim in 2.x. It still
+// works on the installed 2.5.0 (package.json + lockfile), and 2.5.0 predates
+// the 2.4.3 fix for the 429-as-TypeError bug, so `SignatureRateLimitError`
+// exposes `retryAfter` (ms) and `resetTime` (unix ms) at runtime -- verified
+// against `dist/lib-DWhiWLli.js`. A downgrade below 2.4.3 would silently lose
+// both fields and leave only the message text and the /webcast/rate_limits
+// reset timestamps to work from.
 const { WebcastPushConnection } = require('tiktok-live-connector/legacy');
 // The v3 message schema, used to re-read the gift payload the legacy
 // simplifier throws away (see the `decodedData` listener in
@@ -114,6 +160,15 @@ class TikTokConnector {
     this._stopped = false;
     this._lastError = null;
     this._budgetExhausted = false;
+    this._accountInUse = null;
+    // Clock is injectable so the silence-after-throw test does not sleep.
+    this._clock = typeof options.now === 'function' ? options.now : Date.now;
+    // Mirrors the backend's `last_event_at`: the last moment a TikTok event
+    // reached any handler. The quiet watch compares against it.
+    this.lastEventAt = 0;
+    this._suspectSince = null;
+    this._quietTimer = null;
+    this.quietWindowMs = options.quietWindowMs || QUIET_WINDOW_MS;
   }
 
   start() {
@@ -171,22 +226,42 @@ class TikTokConnector {
 
   initTikTokConnection() {
     if (this._stopped) return;
-    // Budget gate first: an attempt we cannot afford is not made at all, so a
+    // One account, one socket. A second stream row on the same credential waits
+    // its turn instead of opening a duplicate connection against the same
+    // budget (one account, and for an anonymous key one IP, is one allowance).
+    if (!this.attemptBudget.acquireAccount(this.streamId)) {
+      const owner = this.attemptBudget.accountOwner();
+      this._accountInUse = owner || 'another stream';
+      this._lastError = `account in use by stream ${this._accountInUse}`;
+      log.warn(
+        `[Ingest] Not connecting @${this.streamerHandle}: account is already held by ` +
+          `stream ${this._accountInUse}. One connection per account; retrying in ` +
+          `${Math.round(ACCOUNT_IN_USE_RECHECK_MS / 1000)}s.`
+      );
+      this._scheduleReconnect(ACCOUNT_IN_USE_RECHECK_MS, 'account_in_use');
+      return;
+    }
+    this._accountInUse = null;
+    // Budget gate next: an attempt we cannot afford is not made at all, so a
     // dead night cannot spend tomorrow's signing capacity. A refused attempt
     // costs no vendor request.
     const budget = this.attemptBudget.tryConsume();
     if (!budget.allowed) {
       const minutes = Math.ceil(budget.retryAfterMs / 60000);
       log.warn(
-        `[Ingest] Daily connect-attempt budget exhausted (${budget.used}/${budget.cap} in ` +
-          `the last 24h). Not connecting to @${this.streamerHandle}. Next attempt possible ` +
-          `in ~${minutes} min. Raise TIKBOX_ATTEMPT_CAP only if the Euler plan allows more.`
+        `[Ingest] Connect-attempt budget refused (${budget.reason}, ${budget.used}/${budget.cap} ` +
+          `in the last 24h, ${budget.remaining_minute ?? '?'}/min left). Not connecting to ` +
+          `@${this.streamerHandle}. Next attempt possible in ~${minutes} min. Raise ` +
+          `TIKBOX_ATTEMPT_CAP only if the Euler plan allows more.`
       );
       this._budgetExhausted = true;
-      this._lastError = 'daily-attempt-budget-exhausted';
-      this._scheduleReconnect(NOT_LIVE_RECHECK_MS);
+      this._lastError = budget.reason;
+      // Wait exactly as long as the budget says, not a guessed constant: a
+      // 429's retryAfter may be twenty seconds or an hour.
+      this._scheduleReconnect(Math.max(budget.retryAfterMs, 1_000), 'budget_exhausted');
       return;
     }
+    this._budgetExhausted = false;
     log.info(
       `[Ingest] Initializing TikTok Live connector for @${this.streamerHandle} ` +
         `(connect attempt ${budget.used}/${budget.cap}, ${budget.remaining} left today)...`
@@ -220,6 +295,7 @@ class TikTokConnector {
 
     // Chat event
     this.tiktokLive.on('chat', (data) => {
+      this._noteEvent();
       const isCmd = data.comment && data.comment.startsWith('!');
       let command = null;
       let commandArgs = null;
@@ -260,6 +336,7 @@ class TikTokConnector {
     // is always in place by the time the gift handler runs.
     const rawGiftMessages = new WeakMap();
     this.tiktokLive.on('decodedData', (method, simplified, payload) => {
+      this._noteEvent();
       if (method !== 'WebcastGiftMessage' || !simplified || !payload) return;
       try {
         rawGiftMessages.set(simplified, WebcastGiftMessage.decode(payload));
@@ -281,6 +358,7 @@ class TikTokConnector {
     // giftName/diamondCount/giftType on the event at all; those are recovered
     // from the raw payload above.
     this.tiktokLive.on('gift', (data) => {
+      this._noteEvent();
       const raw = rawGiftMessages.get(data) || null;
       const gift = raw && raw.gift;
       // `?? null` and not `|| 0`: an unreadable diamond count is unknown, and 0
@@ -324,6 +402,7 @@ class TikTokConnector {
 
     // Like event
     this.tiktokLive.on('like', (data) => {
+      this._noteEvent();
       const normalized = {
         event_type: 'like',
         timestamp: Date.now() / 1000,
@@ -344,6 +423,7 @@ class TikTokConnector {
 
     // Follow event
     this.tiktokLive.on('follow', (data) => {
+      this._noteEvent();
       const normalized = {
         event_type: 'follow',
         timestamp: Date.now() / 1000,
@@ -359,6 +439,7 @@ class TikTokConnector {
 
     // Subscribe event
     this.tiktokLive.on('subscribe', (data) => {
+      this._noteEvent();
       const normalized = {
         event_type: 'subscribe',
         timestamp: Date.now() / 1000,
@@ -392,21 +473,56 @@ class TikTokConnector {
         this._consecutiveFailures += 1;
         const classification = classifyConnectError(err);
         this._lastFailureClass = classification;
-        const delayMs = computeBackoffDelayMs(this._consecutiveFailures, classification);
+        // The socket never came up; let another stream row on this account take
+        // the next attempt. The shared budget still spaces the attempts.
+        this.attemptBudget.releaseAccount(this.streamId);
+        const delayMs = computeBackoffDelayMs(
+          this._consecutiveFailures,
+          classification,
+          serverWaitHint(err)
+        );
+        // Persist the wait on the shared budget: with two stream rows on one
+        // account, the other connector must not retry in the gap either. A test
+        // override is exempt from the ladder spacing (it only exists to make
+        // retries deterministic) but never from a server-asked wait.
+        if (!this._reconnectOverrideMs || classification === 'rate_limited') {
+          this.attemptBudget.deferFor(delayMs);
+        }
         log.warn(
           `[Ingest] Failed to connect to TikTok Live for @${this.streamerHandle} ` +
             `(${classification}, failure ${this._consecutiveFailures}): ${err.message}. ` +
             `Retrying in ${Math.round(delayMs / 1000)}s.`
         );
-        this._scheduleReconnect(delayMs);
+        this._scheduleReconnect(delayMs, classification);
       });
 
-    this.tiktokLive.on('disconnected', () => {
+    this.tiktokLive.on('disconnected', (info) => {
       this.isConnectedToTiktok = false;
       this._consecutiveFailures += 1;
       this._lastError = 'disconnected from TikTok live';
-      log.warn('[Ingest] TikTok Live disconnected. Scheduling reconnect...');
-      this._scheduleReconnect(computeBackoffDelayMs(this._consecutiveFailures, 'not_live'));
+      // The socket is gone, so another stream row on this account may take the
+      // next attempt. The budget still serialises them.
+      this.attemptBudget.releaseAccount(this.streamId);
+      // The library emits { code, reason } for a close, but a caller or test may
+      // pass a plain string. Classify from the disconnect text when it carries
+      // one (TikTok puts a rate-limit/auth refusal there); otherwise fall back to
+      // the class of the last connect rejection. Only with no evidence at all do
+      // we assume the room simply went offline.
+      const reasonText =
+        typeof info === 'string' ? info : String((info && info.reason) || '');
+      const classification = reasonText
+        ? classifyConnectError(reasonText)
+        : this._lastFailureClass || 'not_live';
+      const delayMs = computeBackoffDelayMs(
+        this._consecutiveFailures,
+        classification,
+        serverWaitHint(info)
+      );
+      this.attemptBudget.deferFor(delayMs);
+      log.warn(
+        `[Ingest] TikTok Live disconnected (${classification}). Scheduling reconnect...`
+      );
+      this._scheduleReconnect(delayMs, classification);
     });
 
     this.tiktokLive.on('error', (err) => {
@@ -414,10 +530,93 @@ class TikTokConnector {
     });
   }
 
-  _scheduleReconnect(delayMs = this.reconnectIntervalMs) {
+  // Every TikTok event touches this. It is also what proves the connection was
+  // not left dead by a throw the process-level CrashGuard absorbed.
+  _noteEvent() {
+    this.lastEventAt = this._clock();
+    if (this._suspectSince !== null && this.lastEventAt > this._suspectSince) {
+      this._clearQuietWatch();
+      this._suspectSince = null;
+      log.info(
+        '[Ingest] TikTok events resumed after an absorbed library throw; keeping the connection.'
+      );
+    }
+  }
+
+  // Called by the CrashGuard subscription for every throw it absorbed. The
+  // socket may still be open with a dead message handler, so start a bounded
+  // silence watch instead of assuming health.
+  noteCaughtLibraryError() {
+    if (this._stopped || !this.tiktokLive) return;
+    this._suspectSince = this._clock();
+    if (this._quietTimer) return; // one window per burst of throws
+    this._quietTimer = setTimeout(() => {
+      this._quietTimer = null;
+      this._onQuietWindowExpired();
+    }, this.quietWindowMs);
+    // A pending watch must not be the reason the daemon cannot exit on SIGTERM.
+    if (this._quietTimer && typeof this._quietTimer.unref === 'function') this._quietTimer.unref();
+    log.warn(
+      `[Ingest] Absorbed a library throw; watching for events for ` +
+        `${Math.round(this.quietWindowMs / 1000)}s before trusting the connection.`
+    );
+  }
+
+  _clearQuietWatch() {
+    if (this._quietTimer) {
+      clearTimeout(this._quietTimer);
+      this._quietTimer = null;
+    }
+  }
+
+  _onQuietWindowExpired() {
+    const suspect = this._suspectSince;
+    this._suspectSince = null;
+    if (this._stopped || suspect === null) return;
+    if (this.lastEventAt > suspect) return; // _noteEvent would have cleared this
+
+    log.warn(
+      `[Ingest] No TikTok events in ${Math.round(this.quietWindowMs / 1000)}s after an ` +
+        'absorbed library throw; tearing down the suspect connection.'
+    );
+    this._teardownSuspectConnection();
+  }
+
+  // Tear down without assuming the library's disconnect is safe, then take the
+  // normal reconnect path. The timer re-enters initTikTokConnection, which is
+  // where AttemptBudget.tryConsume lives, so a pathological loop is still
+  // capped by the signer budget instead of becoming a connect storm here.
+  _teardownSuspectConnection() {
+    this.isConnectedToTiktok = false;
+    this._lastError = 'library-throw-no-events';
+    if (this.tiktokLive && typeof this.tiktokLive.disconnect === 'function') {
+      try {
+        this.tiktokLive.disconnect();
+      } catch (err) {
+        // The connection is already unusable; nothing to release.
+      }
+    }
+    this.tiktokLive = null;
+    this._consecutiveFailures += 1;
+    this._lastFailureClass = 'unknown';
+    const delayMs = computeBackoffDelayMs(this._consecutiveFailures, 'unknown');
+    this._scheduleReconnect(delayMs, 'unknown');
+  }
+
+  _scheduleReconnect(delayMs = this.reconnectIntervalMs, classification = 'unknown') {
     if (this._stopped) return;
     if (this._reconnectTimer) clearTimeout(this._reconnectTimer);
-    const waitMs = this._reconnectOverrideMs || delayMs;
+    // A fixed override exists for deterministic tests and manual tuning, so it
+    // normally wins. But it must never shorten the wait the server asked for:
+    // delayMs already carries that hint, so take the max instead of the
+    // override alone for a rate-limited wait.
+    let waitMs = delayMs;
+    if (this._reconnectOverrideMs) {
+      waitMs =
+        classification === 'rate_limited'
+          ? Math.max(this._reconnectOverrideMs, delayMs)
+          : this._reconnectOverrideMs;
+    }
     this._reconnectTimer = setTimeout(() => {
       this._reconnectTimer = null;
       this.initTikTokConnection();
@@ -442,6 +641,11 @@ class TikTokConnector {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
     }
+    if (this._quietTimer) {
+      clearTimeout(this._quietTimer);
+      this._quietTimer = null;
+    }
+    this._suspectSince = null;
     if (this._wsRetryTimer) {
       clearTimeout(this._wsRetryTimer);
       this._wsRetryTimer = null;
@@ -455,6 +659,7 @@ class TikTokConnector {
       }
     }
     this.tiktokLive = null;
+    this.attemptBudget.releaseAccount(this.streamId);
     // A connector that owns its socket (single-connector mode) closes it; a
     // shared one must not, or it would cut every other stream off.
     if (!this.sharedSocket && this.wsClient) {
@@ -474,6 +679,7 @@ class TikTokConnector {
     let state = 'connecting';
     if (this._stopped) state = 'stopped';
     else if (this.isConnectedToTiktok) state = 'connected';
+    else if (this._accountInUse) state = 'account_in_use';
     else if (this._budgetExhausted) state = 'budget_exhausted';
     else if (this._consecutiveFailures > 0) state = 'backoff';
     return {
@@ -482,6 +688,15 @@ class TikTokConnector {
       last_error: this._lastError,
       attempts_used_today: budget.used,
       attempts_cap: budget.cap,
+      budget_exhausted: Boolean(this._budgetExhausted),
+      remaining_minute: budget.remaining_minute,
+      remaining_hour: budget.remaining_hour,
+      remaining_day: budget.remaining_day,
+      next_allowed_at: budget.next_allowed_at,
+      retry_after_ms: budget.retry_after_ms,
+      last_failure_class: this._lastFailureClass,
+      account_owner: this._accountInUse || null,
+      last_event_at: this.lastEventAt || null,
     };
   }
 }
@@ -495,4 +710,5 @@ module.exports = {
   NOT_LIVE_RECHECK_MS,
   RATE_LIMITED_MIN_MS,
   AUTH_FAILURE_MS,
+  QUIET_WINDOW_MS,
 };

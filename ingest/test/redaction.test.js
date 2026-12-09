@@ -15,6 +15,12 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { AttemptBudget } = require(path.join(__dirname, '..', 'src', 'attempt_budget.js'));
+// In memory and unlimited: retry logging is what this file tests, not the
+// persisted signing budget.
+const unlimitedBudget = () =>
+  new AttemptBudget({ cap: Infinity, minuteCap: Infinity, hourCap: Infinity });
+
 const SRC = path.join(__dirname, '..', 'src');
 const log = require(path.join(SRC, 'redact.js'));
 const { TikTokConnector } = require(path.join(SRC, 'connector.js'));
@@ -106,6 +112,7 @@ async function main() {
     backendWsUrl: BASE_URL,
     ingestToken: TOKEN,
     reconnectIntervalMs: 60000,
+    attemptBudget: unlimitedBudget(),
   });
   wsConnector.initWebSocket();
   await sleep(300);
@@ -139,6 +146,7 @@ async function main() {
     backendWsUrl: AUTH_URL,
     reconnectIntervalMs: 30,
     WebcastPushConnection: FailingConnection,
+    attemptBudget: unlimitedBudget(),
   });
   tikTokConnector.initTikTokConnection();
   await sleep(400); // long enough for at least one scheduled reconnect

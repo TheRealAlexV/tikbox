@@ -41,10 +41,12 @@ const file = path.join(tmpDir, 'nested', 'budget.json');
 let clock = 1_760_000_000_000;
 const now = () => clock;
 
-check('the default cap is 1200, leaving headroom under the vendor 1500', () => {
-  assert.strictEqual(DEFAULT_CAP, 1200);
-  assert.ok(DEFAULT_CAP < 1500);
-  assert.strictEqual(new AttemptBudget({}).cap, 1200);
+check('the default day cap is the measured 100, not the vendor 1500', () => {
+  // Euler's anonymous sign server allows 100 sign requests/day per IP; the old
+  // 1200 only ever postponed the outage.
+  assert.strictEqual(DEFAULT_CAP, 100);
+  assert.ok(DEFAULT_CAP <= 1500);
+  assert.strictEqual(new AttemptBudget({}).cap, 100);
 });
 
 check('the persisted file lives under data/, never inside node_modules', () => {
@@ -58,7 +60,9 @@ check('the persisted file lives under data/, never inside node_modules', () => {
 });
 
 check('attempt cap+1 is refused, with a clear reason and a retry estimate', () => {
-  const budget = new AttemptBudget({ filePath: file, cap: 3, now });
+  // This case isolates the day window; the minute/hour gates are covered by
+  // rate_limit_budget.test.js.
+  const budget = new AttemptBudget({ filePath: file, cap: 3, now, minuteCap: Infinity, hourCap: Infinity });
   const allowed = [];
   for (let i = 0; i < 3; i += 1) allowed.push(budget.tryConsume());
   assert.deepStrictEqual(
@@ -79,7 +83,7 @@ check('attempt cap+1 is refused, with a clear reason and a retry estimate', () =
 });
 
 check('a restart reloads the spent budget instead of resetting it', () => {
-  const reopened = new AttemptBudget({ filePath: file, cap: 3, now });
+  const reopened = new AttemptBudget({ filePath: file, cap: 3, now, minuteCap: Infinity, hourCap: Infinity });
   assert.strictEqual(reopened.status().used, 3);
   const again = reopened.tryConsume();
   assert.strictEqual(again.allowed, false, 'restart handed back a fresh budget');

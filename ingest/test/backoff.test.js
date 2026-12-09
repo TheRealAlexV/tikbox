@@ -49,22 +49,57 @@ async function checkAsync(name, fn) {
   }
 }
 
-function makeConnector(connectImpl) {
+// A budget whose clock only moves when a test says so: the ladder's waits are
+// persisted on the budget, so a rapid-fire loop must step past them.
+const budgetClock = { t: 1_760_000_000_000 };
+
+function makeConnector(connectImpl, options = {}) {
   const connector = new TikTokConnector({
     streamerHandle: 'someone',
     backendWsUrl: 'ws://127.0.0.1:8980/ingest',
-    attemptBudget: new AttemptBudget({ cap: 100 }), // in memory, no file
+    // in memory, no file
+    attemptBudget: new AttemptBudget({ cap: 100, now: () => budgetClock.t }),
+    ...options,
   });
+  const listeners = new Map();
   connector.WebcastPushConnection = class {
     constructor() {}
-    on() {}
+    on(event, handler) {
+      listeners.set(event, handler);
+    }
     connect() {
       return connectImpl();
     }
   };
   const delays = [];
-  connector._scheduleReconnect = (ms) => delays.push(ms);
-  return { connector, delays };
+  // Recorder for the ladder-only paths. Timer tests opt out so the real
+  // _scheduleReconnect (and its override-vs-floor policy) runs.
+  if (options.recordSchedule !== false) {
+    connector._scheduleReconnect = (ms) => delays.push(ms);
+  }
+  // Fire a registered connector event, as the library would.
+  const emit = (event, ...args) => {
+    const handler = listeners.get(event);
+    assert.ok(handler, `no listener registered for ${event}`);
+    handler(...args);
+  };
+  return { connector, delays, emit };
+}
+
+// Capture the delay handed to the real setTimeout without waiting on it.
+async function withCapturedTimeout(fn) {
+  const realSetTimeout = global.setTimeout;
+  const delays = [];
+  global.setTimeout = (cb, ms) => {
+    delays.push(ms);
+    return { unref() {} };
+  };
+  try {
+    await fn();
+  } finally {
+    global.setTimeout = realSetTimeout;
+  }
+  return delays;
 }
 
 function settle() {
@@ -73,24 +108,24 @@ function settle() {
 }
 
 async function main() {
-  check('the first four failures use 15s, 30s, 60s, 120s', () => {
+  check('the first four failures use 60s, 5min, 15min, 60min', () => {
     const seq = [1, 2, 3, 4].map((n) => computeBackoffDelayMs(n, 'not_live'));
-    assert.deepStrictEqual(seq, [15_000, 30_000, 60_000, 120_000]);
+    assert.deepStrictEqual(seq, [60_000, 300_000, 900_000, 3_600_000]);
     assert.deepStrictEqual(seq, BACKOFF_STEPS_MS);
   });
 
-  check('an offline room settles at a 10 minute recheck, not a 5s hammer', () => {
+  check('an offline room settles at a 60 minute recheck, not a 5s hammer', () => {
     const seq = [5, 6, 7, 50].map((n) => computeBackoffDelayMs(n, 'not_live'));
-    assert.deepStrictEqual(seq, [600_000, 600_000, 600_000, 600_000]);
-    assert.strictEqual(NOT_LIVE_RECHECK_MS, 600_000);
-    // 5s flat would be 17,280/day. 10 min once settled is at most 144/day.
+    assert.deepStrictEqual(seq, [3_600_000, 3_600_000, 3_600_000, 3_600_000]);
+    assert.strictEqual(NOT_LIVE_RECHECK_MS, 3_600_000);
+    // 5s flat would be 17,280/day against a measured 100/day signing budget.
     assert.ok(86_400_000 / NOT_LIVE_RECHECK_MS <= 144);
   });
 
   check('an unknown failure follows the same ladder', () => {
     assert.deepStrictEqual(
       [1, 2, 3, 4, 5].map((n) => computeBackoffDelayMs(n)),
-      [15_000, 30_000, 60_000, 120_000, 600_000]
+      [60_000, 300_000, 900_000, 3_600_000, 3_600_000]
     );
   });
 
@@ -124,8 +159,10 @@ async function main() {
     for (let i = 0; i < 5; i += 1) {
       connector.initTikTokConnection();
       await settle();
+      const last = delays[delays.length - 1];
+      if (last) budgetClock.t += last + 1_000;
     }
-    assert.deepStrictEqual(delays, [15_000, 30_000, 60_000, 120_000, 600_000]);
+    assert.deepStrictEqual(delays, [60_000, 300_000, 900_000, 3_600_000, 3_600_000]);
     assert.strictEqual(connector.getAttemptBudgetStatus().used, 5);
   });
 
@@ -137,6 +174,8 @@ async function main() {
     for (let i = 0; i < 3; i += 1) {
       connector.initTikTokConnection();
       await settle();
+      const last = delays[delays.length - 1];
+      if (last) budgetClock.t += last + 1_000;
     }
     assert.strictEqual(connector._consecutiveFailures, 3);
 
@@ -149,7 +188,7 @@ async function main() {
     fail = true;
     connector.initTikTokConnection();
     await settle();
-    assert.deepStrictEqual(delays, [15_000, 30_000, 60_000, 15_000]);
+    assert.deepStrictEqual(delays, [60_000, 300_000, 900_000, 60_000]);
   });
 
   await checkAsync('a rate-limited failure jumps straight to the 15 minute floor', async () => {
@@ -186,8 +225,65 @@ async function main() {
     await settle();
 
     assert.strictEqual(connects, 1, 'the capped connector still hit TikTok');
-    assert.deepStrictEqual(delays, [NOT_LIVE_RECHECK_MS]);
+    // The refusal waits for the spent day window to roll, not a guessed constant.
+    assert.ok(delays[0] > 23 * 60 * 60 * 1000, `expected the day window, saw ${delays[0]}`);
     assert.deepStrictEqual(connector.getAttemptBudgetStatus().remaining, 0);
+  });
+
+  await checkAsync('a disconnected carrying a rate-limit reason waits >= 15 min', async () => {
+    const { connector, delays, emit } = makeConnector(() => Promise.resolve({ roomId: '1' }));
+    connector.initTikTokConnection();
+    await settle();
+    emit('disconnected', { code: 1006, reason: 'rate limit exceeded' });
+    assert.deepStrictEqual(delays, [RATE_LIMITED_MIN_MS]);
+    assert.ok(delays[0] >= RATE_LIMITED_MIN_MS, `waited ${delays[0]}ms`);
+  });
+
+  await checkAsync('a disconnected with a generic reason keeps the normal ladder', async () => {
+    const { connector, delays, emit } = makeConnector(() => Promise.resolve({ roomId: '1' }));
+    connector.initTikTokConnection();
+    await settle();
+    emit('disconnected', { code: 1000, reason: 'socket closed' });
+    assert.deepStrictEqual(delays, [BACKOFF_STEPS_MS[0]]);
+  });
+
+  await checkAsync('a reason-less disconnected inherits the last connect rejection class', async () => {
+    const { connector, delays, emit } = makeConnector(() =>
+      Promise.reject(new Error('rate limit exceeded'))
+    );
+    connector.initTikTokConnection();
+    await settle();
+    assert.deepStrictEqual(delays, [RATE_LIMITED_MIN_MS], 'connect rejection must hit the floor');
+    emit('disconnected'); // no reason: must not fall back to the 15s ladder
+    assert.deepStrictEqual(delays, [RATE_LIMITED_MIN_MS, RATE_LIMITED_MIN_MS]);
+  });
+
+  await checkAsync('a 5s override with a rate-limited rejection still waits >= 15 min', async () => {
+    const { connector } = makeConnector(
+      () => Promise.reject(new Error('429 too many requests')),
+      { reconnectIntervalMs: 5_000, recordSchedule: false }
+    );
+    const delays = await withCapturedTimeout(async () => {
+      connector.initTikTokConnection();
+      await settle();
+    });
+    assert.strictEqual(delays.length, 1);
+    assert.ok(
+      delays[0] >= RATE_LIMITED_MIN_MS,
+      `waited ${delays[0]}ms, expected >= ${RATE_LIMITED_MIN_MS}ms`
+    );
+  });
+
+  await checkAsync('a 5s override is honoured for a non-rate-limited class', async () => {
+    const { connector } = makeConnector(
+      () => Promise.reject(new Error('room is offline')),
+      { reconnectIntervalMs: 5_000, recordSchedule: false }
+    );
+    const delays = await withCapturedTimeout(async () => {
+      connector.initTikTokConnection();
+      await settle();
+    });
+    assert.deepStrictEqual(delays, [5_000]);
   });
 
   const failed = results.filter((r) => !r.ok);

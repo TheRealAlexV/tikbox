@@ -1,6 +1,16 @@
 require('dotenv').config();
 const log = require('./redact');
+const { crashGuard } = require('./crash_guard');
 const { StreamReconciler } = require('./reconciler');
+
+// tiktok-live-connector 2.5.0 throws out of its own message handler on a
+// WebcastRoomUserSeqMessage with no `ranksList` (dist/legacy.js:140). Left
+// uncaught that exits node; systemd restarts it, and every restart is a signed
+// connect against a 5/minute signer budget, so one schema defect becomes a
+// connect storm and a parked signer. Install the absorber before any library
+// code can run. Non-library throws still exit; the unit's StartLimit stops a
+// crash storm. See src/crash_guard.js.
+crashGuard.install(process);
 
 // The daemon no longer owns a handle. The backend's stream table does, and the
 // reconciler polls `/api/ingest/streams` for it: one process, one WebSocket,
@@ -39,6 +49,13 @@ const reconciler = new StreamReconciler({
   eulerApiKey: process.env.EULER_API_KEY || '',
   pollIntervalMs: Number(process.env.TIKBOX_CONFIG_POLL_MS) || 15000,
 });
+
+// An absorbed throw says the library's message processing died, not that the
+// socket did. Each connector starts a bounded silence watch and reconnects
+// through its attempt budget only if events stop. Attribution is impossible
+// from a process-level error, so every connected connector watches; the ones
+// still receiving events clear the watch immediately.
+crashGuard.onAbsorbed(() => reconciler.noteLibraryCrash());
 
 reconciler.start();
 log.info(

@@ -4,6 +4,15 @@
 # compose service.
 Description=TikBox TikTok Ingest Daemon (node)
 Documentation=file:///home/alex/TikBox/deploy/DEPLOYMENT.md
+# A restart is not free: every start is a fresh signed TikTok connect against
+# Euler's 5 requests/minute sign budget as well as the daemon's own 1200/day
+# attempt budget. RestartSec=5 turned one message-handler crash into a connect
+# storm that tripped the sign limit and parked the signer for 900s, which is
+# what made the stream look frozen. 30s keeps a transient failure invisible and
+# the burst limit below stops a persistent crash instead of hammering the
+# signer. /lib/systemd/systemd --version must be >= 229 for these [Unit] keys.
+StartLimitIntervalSec=300
+StartLimitBurst=5
 After=network-online.target tikbox.service
 Wants=network-online.target tikbox.service
 # Deliberately Wants=, not Requires=: this daemon retries the /ingest WebSocket
@@ -22,7 +31,7 @@ WorkingDirectory=/home/alex/TikBox/ingest
 EnvironmentFile=-/home/alex/TikBox/.env
 ExecStart=/usr/bin/node src/index.js
 Restart=always
-RestartSec=5
+RestartSec=30
 # Hardening. The daemon connects out to TikTok and to the API and writes exactly
 # one kind of file: the persisted daily connect-attempt budget,
 # data/ingest-attempts-*.json (ingest/src/attempt_budget.js; the path comes from

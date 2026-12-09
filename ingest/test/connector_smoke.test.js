@@ -14,6 +14,12 @@
 const assert = require('node:assert');
 const path = require('node:path');
 
+const { AttemptBudget } = require(path.join(__dirname, '..', 'src', 'attempt_budget.js'));
+// In memory and unlimited: a smoke test must never spend or read the daemon's
+// real, persisted signing budget.
+const unlimitedBudget = () =>
+  new AttemptBudget({ cap: Infinity, minuteCap: Infinity, hourCap: Infinity });
+
 const results = [];
 function check(name, fn) {
   try {
@@ -43,7 +49,7 @@ check('the /legacy entry exports WebcastPushConnection as a function', () => {
 });
 
 check('the connector resolves the connection constructor', () => {
-  const connector = new TikTokConnector({ streamerHandle: 'someone', backendWsUrl: 'ws://127.0.0.1:8980/ingest' });
+  const connector = new TikTokConnector({ streamerHandle: 'someone', backendWsUrl: 'ws://127.0.0.1:8980/ingest', attemptBudget: unlimitedBudget() });
   assert.strictEqual(
     typeof connector.WebcastPushConnection,
     'function',
@@ -52,7 +58,7 @@ check('the connector resolves the connection constructor', () => {
 });
 
 check('the connection object can actually be constructed', () => {
-  const connector = new TikTokConnector({ streamerHandle: 'someone', backendWsUrl: 'ws://127.0.0.1:8980/ingest' });
+  const connector = new TikTokConnector({ streamerHandle: 'someone', backendWsUrl: 'ws://127.0.0.1:8980/ingest', attemptBudget: unlimitedBudget() });
   const live = new connector.WebcastPushConnection('someone', { processInitialData: false });
   assert.ok(live, 'constructor returned nothing');
   assert.strictEqual(typeof live.connect, 'function');
@@ -61,7 +67,7 @@ check('the connection object can actually be constructed', () => {
 });
 
 check('instantiating through initTikTokConnection does not throw', () => {
-  const connector = new TikTokConnector({ streamerHandle: 'someone', backendWsUrl: 'ws://127.0.0.1:8980/ingest' });
+  const connector = new TikTokConnector({ streamerHandle: 'someone', backendWsUrl: 'ws://127.0.0.1:8980/ingest', attemptBudget: unlimitedBudget() });
   // Stub connect() so this stays a constructor test, not a network test.
   connector.WebcastPushConnection = class {
     constructor(handle) { this.handle = handle; }

@@ -97,6 +97,8 @@ function harness(initialRows) {
     ingestToken: 'tok',
     pollIntervalMs: 15000,
     sharedSocket: socket,
+    // No network in tests; the daemon seeds budgets, the harness never does.
+    seedBudgets: false,
     createConnector: (config) => {
       const connector = new FakeConnector(config);
       created.push(connector);
@@ -486,6 +488,7 @@ async function main() {
       ingestToken: 'tok',
       pollIntervalMs: 15000,
       sharedSocket: socket,
+      seedBudgets: false,
       createConnector: (config) => {
         const connector = new FakeConnector(config);
         if (config.streamId === 'second' && failSecondStart) {

@@ -69,8 +69,8 @@ check('the pre-fix counter double-counts: a second connector on a spent key is a
 
   // Same credential => same file. Both constructors load an empty file, and
   // pre-fix nothing re-read it, so each instance kept its own fresh allowance.
-  const connectorA = new AttemptBudget({ filePath: pathFor, cap: 3, now });
-  const connectorB = new AttemptBudget({ filePath: pathFor, cap: 3, now });
+  const connectorA = new AttemptBudget({ filePath: pathFor, cap: 3, now, minuteCap: Infinity, hourCap: Infinity });
+  const connectorB = new AttemptBudget({ filePath: pathFor, cap: 3, now, minuteCap: Infinity, hourCap: Infinity });
   assert.strictEqual(connectorA.filePath, connectorB.filePath, 'one credential, one file');
 
   for (let i = 0; i < 3; i += 1) {
@@ -96,8 +96,8 @@ check('the fix refuses the second connector immediately with the shared used cou
   const sharedKey = 'shared-fallback-key-fixed';
   const pathFor = attemptBudgetPathForCredential(sharedKey, tmpDir);
 
-  const a = new AttemptBudget({ filePath: pathFor, cap: 3, now });
-  const b = new AttemptBudget({ filePath: pathFor, cap: 3, now });
+  const a = new AttemptBudget({ filePath: pathFor, cap: 3, now, minuteCap: Infinity, hourCap: Infinity });
+  const b = new AttemptBudget({ filePath: pathFor, cap: 3, now, minuteCap: Infinity, hourCap: Infinity });
 
   const first = a.tryConsume();
   const second = a.tryConsume();
@@ -126,7 +126,7 @@ check('three connectors on one key share one allowance end to end', () => {
   clock = 1_760_000_000_000;
   const pathFor = attemptBudgetPathForCredential('three-stream-one-key', tmpDir);
   const budgets = ['s1', 's2', 's3'].map(
-    () => new AttemptBudget({ filePath: pathFor, cap: 2, now })
+    () => new AttemptBudget({ filePath: pathFor, cap: 2, now, minuteCap: Infinity, hourCap: Infinity })
   );
 
   assert.strictEqual(budgets[0].tryConsume().allowed, true);
@@ -147,8 +147,8 @@ check('distinct credentials keep independent allowances', () => {
   const pathTwo = attemptBudgetPathForCredential('distinct-key-two', tmpDir);
   assert.notStrictEqual(pathOne, pathTwo);
 
-  const one = new AttemptBudget({ filePath: pathOne, cap: 1, now });
-  const two = new AttemptBudget({ filePath: pathTwo, cap: 1, now });
+  const one = new AttemptBudget({ filePath: pathOne, cap: 1, now, minuteCap: Infinity, hourCap: Infinity });
+  const two = new AttemptBudget({ filePath: pathTwo, cap: 1, now, minuteCap: Infinity, hourCap: Infinity });
 
   assert.strictEqual(one.tryConsume().allowed, true);
   assert.strictEqual(one.tryConsume().allowed, false, 'key one is spent');
@@ -158,8 +158,8 @@ check('distinct credentials keep independent allowances', () => {
 check('a budget status also reflects the shared file, for health output', () => {
   clock = 1_760_000_000_000;
   const pathFor = attemptBudgetPathForCredential('status-shared', tmpDir);
-  const writer = new AttemptBudget({ filePath: pathFor, cap: 5, now });
-  const reader = new AttemptBudget({ filePath: pathFor, cap: 5, now });
+  const writer = new AttemptBudget({ filePath: pathFor, cap: 5, now, minuteCap: Infinity, hourCap: Infinity });
+  const reader = new AttemptBudget({ filePath: pathFor, cap: 5, now, minuteCap: Infinity, hourCap: Infinity });
 
   writer.tryConsume();
   writer.tryConsume();
@@ -171,7 +171,7 @@ check('interleaved connectors in one process never overshoot the shared cap', ()
   clock = 1_760_000_000_000;
   const cap = 7;
   const pathFor = attemptBudgetPathForCredential('no-overshoot', tmpDir);
-  const budgets = Array.from({ length: 5 }, () => new AttemptBudget({ filePath: pathFor, cap, now }));
+  const budgets = Array.from({ length: 5 }, () => new AttemptBudget({ filePath: pathFor, cap, now, minuteCap: Infinity, hourCap: Infinity }));
 
   let allowed = 0;
   // Round-robin every instance for far more rounds than the cap allows.

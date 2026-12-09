@@ -109,6 +109,8 @@ class StreamReconciler {
       options.sharedSocket || new BackendSocket({ url: backendWsUrl, token: this.ingestToken });
     this.fetchImpl = options.fetch || globalThis.fetch;
     this.createConnector = options.createConnector || ((config) => new TikTokConnector(config));
+    // Seeding hits the network once per connector start; tests turn it off.
+    this.seedBudgets = options.seedBudgets !== undefined ? Boolean(options.seedBudgets) : true;
     this.log = options.logger || log;
 
     this.connectors = new Map(); // id -> {connector, streamerHandle, has_key, key_fingerprint}
@@ -235,6 +237,10 @@ class StreamReconciler {
       );
     }
     const eulerApiKey = perStreamKey || this.globalEulerKey;
+    const budget = new AttemptBudget({
+      filePath: attemptBudgetPathForCredential(eulerApiKey),
+      cap: process.env.TIKBOX_ATTEMPT_CAP,
+    });
 
     const connector = this.createConnector({
       streamId,
@@ -243,18 +249,35 @@ class StreamReconciler {
       ingestToken: this.ingestToken,
       eulerApiKey,
       sharedSocket: this.sharedSocket,
-      attemptBudget: new AttemptBudget({
-        filePath: attemptBudgetPathForCredential(eulerApiKey),
-        cap: process.env.TIKBOX_ATTEMPT_CAP,
-      }),
+      attemptBudget: budget,
     });
-    connector.start();
-    this.connectors.set(streamId, {
+    const entry = {
       connector,
       streamerHandle: want.streamer_handle,
       has_key: want.has_key,
       key_fingerprint: want.key_fingerprint ?? null,
-    });
+    };
+    if (this.seedBudgets && budget.filePath) {
+      // Ask the sign server what is left before the first attempt: a deleted or
+      // stale local file must not look like a fresh allowance. Registered first
+      // so a stop during the seed cannot be lost, then started.
+      this.connectors.set(streamId, entry);
+      budget
+        .seedFromRateLimits(this.fetchImpl)
+        .catch((err) => this.log.warn(`[Ingest] rate_limits seed failed: ${err.message}`))
+        .then(() => {
+          if (this.connectors.get(streamId) !== entry) return; // stopped meanwhile
+          try {
+            connector.start();
+          } catch (err) {
+            this.connectors.delete(streamId);
+            this.log.error(`[Ingest] Stream ${streamId} failed to start: ${err.message}`);
+          }
+        });
+    } else {
+      connector.start();
+      this.connectors.set(streamId, entry);
+    }
     // Never log the key, only which source supplied one.
     const keySource = perStreamKey ? 'per-stream' : this.globalEulerKey ? 'global' : 'none';
     this.log.info(`[Ingest] Stream ${streamId} started for @${want.streamer_handle} (key: ${keySource})`);
@@ -306,6 +329,17 @@ class StreamReconciler {
         attempts_used_today: null,
       }));
     return [...stopped, ...live];
+  }
+
+  // A tiktok-live-connector throw reached the process-level CrashGuard. Mark
+  // every live connector suspect; each one clears itself on its next event and
+  // otherwise reconnects through its own attempt budget after the quiet window.
+  noteLibraryCrash() {
+    for (const { connector } of this.connectors.values()) {
+      if (connector && typeof connector.noteCaughtLibraryError === 'function') {
+        connector.noteCaughtLibraryError();
+      }
+    }
   }
 
   reportStatus() {
