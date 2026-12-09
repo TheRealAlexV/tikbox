@@ -528,13 +528,16 @@
     }
 
     function loadStreams() {
-      fetch('/api/streams', { cache: 'no-store' })
+      /* Public read-only list: id + enabled only. The operator route
+         (/api/streams) is 404 on this listener, and returning nothing here
+         would make the picker decorative. */
+      fetch('/api/overlay/streams', { cache: 'no-store' })
         .then(function (res) {
           if (!res.ok) throw new Error('HTTP ' + res.status);
           return res.json();
         })
         .then(function (data) {
-          var rows = (data && data.streams) || [];
+          var rows = Array.isArray(data) ? data : [];
           ensureOption(stream);
           for (var i = 0; i < rows.length; i++) {
             if (rows[i] && rows[i].id) ensureOption(rows[i].id);
@@ -542,8 +545,8 @@
           selectEl.value = stream;
         })
         .catch(function () {
-          /* The list route needs an operator session. On a box where that is
-             not configured, the page still works for the stream in the URL. */
+          /* Even the public list can fail on a cold box. Keep the page usable
+             for the stream in the URL instead of dying. */
           ensureOption(stream);
           selectEl.value = stream;
         });

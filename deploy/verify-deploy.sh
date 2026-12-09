@@ -533,7 +533,61 @@ else
       echo "   ok   $label (200 JSON)"
     fi
   }
+  hslist() { # label url -- JSON array whose rows carry exactly id+enabled
+    local label=$1 url=$2 body rc=0
+    body=$(curl -sS --max-time 10 "$url" 2>"$CURL_ERR") || rc=$?
+    if [ "$rc" -ne 0 ]; then
+      cat "$CURL_ERR" >&2
+      fail "$label: request did not complete (curl exit $rc)"
+      return 0
+    fi
+    if printf '%s' "$body" | python3 -c '
+import json, sys
+data = json.load(sys.stdin)
+assert isinstance(data, list), "body is not a JSON array"
+for row in data:
+    assert isinstance(row, dict), "row is not an object"
+    assert set(row) == {"id", "enabled"}, "fields %r, want id+enabled" % sorted(row)
+    assert isinstance(row["id"], str) and row["id"], "id is not a non-empty string"
+    assert isinstance(row["enabled"], bool), "enabled is not a boolean"
+' 2>/dev/null; then
+      echo "   ok   $label"
+    else
+      fail "$label: body is not a list of {id, enabled} rows"
+    fi
+  }
+  hws() { # label url -- expect the HTTP upgrade to be answered, never 404
+    local label=$1 url=$2 hdr rc=0 code
+    hdr=$(mktemp) || { fail "$label: mktemp failed"; return 0; }
+    curl -sS --max-time 5 -D "$hdr" \
+      -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+      -H 'Sec-WebSocket-Version: 13' \
+      -H "Sec-WebSocket-Key: $(head -c 16 /dev/urandom | base64)" \
+      "$url" >/dev/null 2>"$CURL_ERR" || rc=$?
+    # A 101 leaves the socket open, so curl exits non-zero; the status line in
+    # the header dump is the evidence, not the exit code.
+    code=$(awk 'NR==1 {print $2; exit}' "$hdr" 2>/dev/null)
+    rm -f "$hdr"
+    if [ "$code" = 101 ]; then
+      echo "   ok   $label (101 Switching Protocols)"
+    elif [ -z "$code" ]; then
+      cat "$CURL_ERR" >&2
+      fail "$label: no HTTP status line (curl exit $rc)"
+    else
+      fail "$label: expected 101, got $code"
+    fi
+  }
   hjson "plaintext events API" "$HTTP_BASE/api/events?limit=1"
+  # The event log's stream picker. Public and read-only: id + enabled only, so
+  # the second check is the contract -- a handle or a setting appearing here
+  # would mean the list left its read-only audience.
+  hjson "plaintext overlay stream list" "$HTTP_BASE/api/overlay/streams"
+  hslist "plaintext stream list carries only id+enabled" "$HTTP_BASE/api/overlay/streams"
+  # Live push for the log. Without this route the page renders history and then
+  # stays disconnected; 101 is the pass, and any other code is named in the
+  # failure so a 404 (route missing) is distinguishable from a 400/502 (headers
+  # missing in the proxy).
+  hws "plaintext /ws upgrades" "$HTTP_BASE/ws"
   hexpect 403 "plaintext refuses POST /events" -X POST "$HTTP_BASE/events"
   hexpect 403 "plaintext refuses POST /api/events" -X POST "$HTTP_BASE/api/events"
   hexpect 404 "plaintext refuses /events/log (exact match only)" "$HTTP_BASE/events/log"
@@ -548,6 +602,9 @@ else
     -X POST "$HTTP_BASE/api/overlay/leaderboard/reset"
   hexpect 403 "plaintext refuses POST /api/overlay/visibility" \
     -X POST "$HTTP_BASE/api/overlay/visibility"
+  hexpect 403 "plaintext refuses POST /api/overlay/streams" \
+    -X POST "$HTTP_BASE/api/overlay/streams"
+  hexpect 403 "plaintext refuses POST /ws" -X POST "$HTTP_BASE/ws"
   hexpect 403 "plaintext refuses POST to an overlay page" \
     -X POST "$HTTP_BASE/overlays/mostlikes"
 fi

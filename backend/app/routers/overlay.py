@@ -113,6 +113,27 @@ async def get_overlay_visibility():
         conn.close()
 
 
+@router.get("/api/overlay/streams")
+async def list_overlay_streams():
+    """Public, read-only stream list for the event log's stream picker.
+
+    Exactly ``id`` and ``enabled`` per stream, nothing else: no handles, no
+    settings, no counts. Stream ids are already returned by
+    ``/api/overlay/leaderboard``, so this exposes nothing a public overlay
+    reader cannot already see; the full records stay on the operator-gated
+    ``/api/streams``. Ordered the way the rest of the app orders streams, so
+    the picker and the settings page agree.
+    """
+    conn = get_connection()
+    try:
+        rows = conn.execute(
+            "SELECT id, enabled FROM streams ORDER BY sort_order, id"
+        ).fetchall()
+        return [{"id": row["id"], "enabled": bool(row["enabled"])} for row in rows]
+    finally:
+        conn.close()
+
+
 @router.post("/api/overlay/visibility", dependencies=[Depends(require_admin)])
 async def set_overlay_visibility(req: OverlayVisibilityRequest):
     conn = get_connection()
