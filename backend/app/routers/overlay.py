@@ -103,7 +103,12 @@ def _read_visibility(conn) -> bool:
 async def get_overlay_visibility():
     conn = get_connection()
     try:
-        return {"visible": _read_visibility(conn)}
+        # The flag itself is global, but the response names the stream an
+        # unscoped overlay read serves (same rule as the leaderboard), so a
+        # widget can tell which row its data comes from. Never raises: the
+        # show/hide bit must not depend on stream data.
+        stream_id = _first_enabled_stream(conn) or "default"
+        return {"visible": _read_visibility(conn), "stream_id": stream_id}
     finally:
         conn.close()
 
@@ -177,10 +182,12 @@ async def overlay_wheel_spin(stream: str = Query("default")):
 
 
 def _require_stream(stream_id: str) -> str:
-    """Map an absent id to 'default' and 404 an id the streams table lacks.
+    """Map an empty id to 'default' and 404 an id the streams table lacks.
 
     Same message as the simulator's guard: an unknown stream is a caller
-    mistake, and it must not silently read an empty board.
+    mistake, and it must not silently read an empty board. An explicit id is
+    honoured exactly -- ``?stream=default`` means the row named ``default``
+    even when the operator has disabled it.
     """
     sid = stream_id or "default"
     with get_connection() as conn:
@@ -192,18 +199,48 @@ def _require_stream(stream_id: str) -> str:
     return sid
 
 
+def _first_enabled_stream(conn) -> str | None:
+    """The stream an unscoped read follows: first enabled by sort_order."""
+    row = conn.execute(
+        "SELECT id FROM streams WHERE enabled = 1 ORDER BY sort_order, id LIMIT 1"
+    ).fetchone()
+    return row["id"] if row else None
+
+
+def _resolve_stream(stream_id: str | None) -> str:
+    """Pick the stream a public overlay read serves.
+
+    This is the one place the "no ?stream= in the scene URL" trap is closed.
+    An explicit id is honoured exactly (``_require_stream``, 404 included).
+    Only an ABSENT id is resolved -- to the first ENABLED stream by
+    ``sort_order``, so a disabled empty row can never be served by accident.
+    When the operator has disabled every stream, the literal ``default`` keeps
+    its old meaning rather than 500ing, and a genuinely empty stream still
+    returns an empty board.
+    """
+    sid = (stream_id or "").strip()
+    if sid:
+        return _require_stream(sid)
+    with get_connection() as conn:
+        sid = _first_enabled_stream(conn) or "default"
+    return _require_stream(sid)
+
+
 @router.get("/api/overlay/leaderboard")
 async def overlay_leaderboard(
     metric: str = Query("likes", pattern="^(likes|comments)$"),
-    stream: str = Query("default"),
+    stream: str | None = Query(None),
     limit: int = Query(5, ge=1, le=20),
 ):
     """Viewer leaderboard for the current stream. Public, like /api/points.
 
+    An absent ``stream`` resolves to the first enabled stream (see
+    ``_resolve_stream``); an explicit id is served exactly as asked.
+
     Counters are maintained by record_event_in_db, so this is one indexed
     lookup and never a scan of the events table.
     """
-    sid = _require_stream(stream)
+    sid = _resolve_stream(stream)
     column = metric  # constrained by the Query pattern above
     with get_connection() as conn:
         rows = conn.execute(

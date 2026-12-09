@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Event log</title>
+  <style>
+    /* An operator page, not an overlay: the same paper-and-ink register as the
+       index at "/", sized for dense reading rather than broadcast legibility. */
+    :root {
+      --ink: #17161b;
+      --soft: #55525c;
+      --paper: #fbfaf7;
+      --rule: #dedad2;
+      --hover: #f2f0ea;
+      --accent: #0b5466;
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      padding: 2.25rem 1.5rem 4rem;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 0.9375rem;
+      line-height: 1.45;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    main { max-width: 62rem; margin: 0 auto; }
+
+    h1 {
+      margin: 0;
+      font-size: 1.375rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .tagline { margin: 0.2rem 0 0; color: var(--soft); font-size: 0.875rem; }
+    .top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+    .picker { display: flex; align-items: center; gap: 0.5rem; }
+    .picker label {
+      font-size: 0.6875rem;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--soft);
+    }
+    select {
+      font: inherit;
+      font-size: 0.875rem;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      padding: 0.3rem 0.45rem;
+    }
+    select:focus-visible, .jump:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Sticky so the four numbers that say whether ingest is alive stay on
+       screen while the log scrolls. */
+    .stats {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 0;
+      margin: 1.5rem 0 0;
+      background: var(--paper);
+      border-top: 1px solid var(--rule);
+      border-bottom: 1px solid var(--rule);
+    }
+    .stats > div { min-width: 0; padding: 0.65rem 0 0.7rem; }
+    .stats > div + div { border-left: 1px solid var(--rule); padding-left: 1rem; }
+    .stats dt {
+      margin: 0 0 0.15rem;
+      font-size: 0.6875rem;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--soft);
+    }
+    .stats dd { margin: 0; font-size: 0.9375rem; overflow-wrap: anywhere; }
+
+    .pill {
+      display: inline-block;
+      padding: 0.05rem 0.4rem 0.1rem;
+      border: 1px solid currentColor;
+      border-radius: 999px;
+      font-size: 0.8125rem;
+      line-height: 1.35;
+    }
+    .pill[data-state="live"] { color: var(--accent); }
+    .pill[data-state="reconnecting"] { color: #8a5a00; }
+    .pill[data-state="disconnected"] { color: #a3123a; }
+
+    .log {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .log:empty { display: none; }
+
+    .row {
+      display: grid;
+      grid-template-columns: 5.5rem 6.5rem 11rem minmax(0, 1fr);
+      gap: 0.85rem;
+      align-items: baseline;
+      padding: 0.4rem 0 0.45rem 0.6rem;
+      border-bottom: 1px solid var(--rule);
+      border-left: 2px solid var(--rule);
+    }
+    /* Two weights of left rule, not a colour per event type: a gift or a
+       subscribe is the only thing that reads louder than chatter. */
+    .row.loud { border-left: 3px solid var(--accent); }
+    .row.live { animation: arrive 1.4s ease-out; }
+    .row .time { color: var(--soft); font-size: 0.8125rem; }
+    .row .type {
+      font-size: 0.6875rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--soft);
+    }
+    .row.loud .type { color: var(--accent); }
+    .row .user { font-weight: 600; overflow-wrap: anywhere; }
+    .row .user:empty::before { content: "\2014"; font-weight: 400; color: var(--soft); }
+    .row .summary { min-width: 0; overflow-wrap: anywhere; }
+
+    @keyframes arrive {
+      from { background: var(--hover); }
+      to { background: transparent; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .row.live { animation: none; }
+    }
+
+    .empty {
+      margin: 1.25rem 0 0;
+      padding: 1.1rem 1.25rem;
+      border: 1px dashed var(--rule);
+      border-radius: 4px;
+      color: var(--soft);
+      max-width: 44rem;
+    }
+    .empty strong { display: block; color: var(--ink); font-weight: 600; margin-bottom: 0.2rem; }
+    .empty[hidden] { display: none; }
+
+    .foot {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.4rem 1.25rem;
+      margin: 1rem 0 0;
+      font-size: 0.8125rem;
+      color: var(--soft);
+    }
+    .foot .mono { color: var(--soft); }
+
+    .jump {
+      position: fixed;
+      right: 1.25rem;
+      bottom: 1.25rem;
+      z-index: 3;
+      font: inherit;
+      font-size: 0.8125rem;
+      padding: 0.4rem 0.75rem;
+      color: var(--paper);
+      background: var(--accent);
+      border: 0;
+      border-radius: 999px;
+      cursor: pointer;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+    }
+    .jump[hidden] { display: none; }
+
+    @media (max-width: 700px) {
+      body { padding: 1.5rem 1rem 4rem; }
+      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .stats > div { padding-left: 0; }
+      .stats > div + div { padding-left: 0.9rem; }
+      .row {
+        grid-template-columns: 4.75rem 1fr;
+        gap: 0.15rem 0.75rem;
+      }
+      .row .type { grid-column: 2; }
+      .row .summary { grid-column: 1 / -1; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <div class="top">
+    <div>
+      <h1>Event log</h1>
+      <p class="tagline">Every frame the ingest daemon delivers, for one stream.</p>
+    </div>
+    <div class="picker">
+      <label for="stream">stream</label>
+      <select id="stream"></select>
+    </div>
+  </div>
+
+  <dl class="stats">
+    <div><dt>stream</dt><dd class="mono" id="stat-stream">—</dd></div>
+    <div><dt>connection</dt><dd><span class="pill" id="conn" data-state="disconnected">connecting</span></dd></div>
+    <div><dt>events this session</dt><dd class="mono" id="stat-count">0</dd></div>
+    <div><dt>events / min · last 60 s</dt><dd class="mono" id="stat-rate">0</dd></div>
+  </dl>
+
+  <p class="empty" id="empty"><strong>No events yet.</strong><span id="empty-why"></span></p>
+
+  <ol class="log" id="log" aria-live="polite" aria-label="events, oldest first"></ol>
+
+  <div class="foot">
+    <span>history: <span class="mono" id="stat-backfill">0</span> from <span class="mono">/api/events</span></span>
+    <span>kept: <span class="mono" id="stat-kept">0</span> / 500 rows</span>
+  </div>
+
+  <button class="jump" id="jump" hidden>↓ newest</button>
+</main>
+
+<script src="/overlays/overlay-client.js"></script>
+<script>
+  (function () {
+    'use strict';
+
+    /* This page is a diagnostic surface: it shows what actually arrived, so
+       every value rendered here is viewer-supplied text and goes in through
+       textContent. Nothing on this page ever touches innerHTML. */
+
+    var MAX_ROWS = 500;
+    var BACKFILL = 200;
+    /* Same ladder the tunnel uses; a laptop lid closing for an hour must not
+       turn into a socket reconnect every second. */
+    var BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000];
+    /* Operator control frames are not events: they carry no viewer and no
+       happening, and would otherwise flood the log during a scene change. */
+    var CONTROL = {
+      ping: 1, pong: 1, state: 1, status: 1,
+      overlay_visibility: 1, alerts_mute: 1, alerts_volume: 1,
+      clear_overlays: 1, eventfeed_clear: 1, eventfeed_pause: 1
+    };
+
+    var params = new URLSearchParams(window.location.search);
+    /* No ?stream= means no stream parameter at all: /api/events then reads
+       every stream, which is the log's honest unfiltered view. A named stream
+       is still honoured and still scopes the live socket. */
+    var stream = (params.get('stream') || '').trim() || 'all';
+
+    var logEl = document.getElementById('log');
+    var emptyEl = document.getElementById('empty');
+    var emptyWhy = document.getElementById('empty-why');
+    var selectEl = document.getElementById('stream');
+    var connEl = document.getElementById('conn');
+    var countEl = document.getElementById('stat-count');
+    var rateEl = document.getElementById('stat-rate');
+    var streamEl = document.getElementById('stat-stream');
+    var backfillEl = document.getElementById('stat-backfill');
+    var keptEl = document.getElementById('stat-kept');
+    var jumpEl = document.getElementById('jump');
+
+    var model = [];      // { id, ts, type, user, summary } oldest first
+    var seen = new Set(); // ids already shown, so a reconnect cannot duplicate
+    var liveAt = [];     // ms timestamps of live rows, for events/min
+    var sessionCount = 0;
+    var backfillCount = 0;
+
+    var socket = null;
+    var attempts = 0;
+    var opened = 0;
+    var connState = 'disconnected';
+
+    /* ---------------------------------------------------------------- text */
+
+    function clip(value, max) {
+      var s = (value === null || value === undefined ? '' : String(value))
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (s.length <= max) return s;
+      return s.slice(0, max - 1) + '\u2026';
+    }
+
+    function num(value) {
+      var n = Number(value);
+      if (!isFinite(n) || n <= 0) return 0;
+      return Math.trunc(n);
+    }
+
+    /* One readable line per event type. Anything unknown still gets a row with
+       its type and whatever text field it carries, which is what "anything
+       else that arrives" means for a diagnostic page. */
+    function summarize(type, data) {
+      var d = data || {};
+      if (type === 'chat') {
+        var body = d.comment || d.message || d.text || '';
+        return body ? clip(body, 90) : 'chat frame with no text';
+      }
+      if (type === 'like') {
+        var n = num(d.like_count) || num(d.count);
+        return n ? '\u00d7' + n.toLocaleString('en-US') + ' likes' : 'like';
+      }
+      if (type === 'gift') {
+        var name = clip(d.gift_name || 'gift', 40);
+        var count = num(d.repeat_count) || 1;
+        var diamonds = 0;
+        if (typeof window.giftDiamonds === 'function') {
+          diamonds = num(window.giftDiamonds(d)) * count;
+        }
+        return name + ' \u00d7' + count +
+          (diamonds ? ' \u00b7 ' + diamonds.toLocaleString('en-US') + ' diamonds' : '');
+      }
+      if (type === 'follow') return 'followed';
+      if (type === 'share') return 'shared the stream';
+      if (type === 'subscribe') return 'subscribed';
+      if (type === 'join') return 'joined';
+      var guess = d.comment || d.message || d.text || d.gift_name;
+      return guess ? clip(guess, 90) : '';
+    }
+
+    function clock(ts) {
+      var ms = Number(ts);
+      if (!isFinite(ms) || ms <= 0) ms = Date.now();
+      else if (ms < 1e11) ms = ms * 1000; // seconds from the API, ms from a clock
+      var d = new Date(ms);
+      function two(v) { return v < 10 ? '0' + v : String(v); }
+      return two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+    }
+
+    function viewerOf(event) {
+      return clip(event.display_name || event.username || '', 40);
+    }
+
+    function isLoud(type) {
+      return type === 'gift' || type === 'subscribe';
+    }
+
+    /* --------------------------------------------------------------- render */
+
+    function rowFor(entry, animate) {
+      var li = document.createElement('li');
+      li.className = 'row' + (isLoud(entry.type) ? ' loud' : '') + (animate ? ' live' : '');
+
+      var time = document.createElement('span');
+      time.className = 'time mono';
+      time.textContent = clock(entry.ts);
+
+      var type = document.createElement('span');
+      type.className = 'type mono';
+      type.textContent = clip(entry.type || 'event', 14);
+
+      var user = document.createElement('span');
+      user.className = 'user';
+      user.textContent = entry.user;
+
+      var summary = document.createElement('span');
+      summary.className = 'summary';
+      summary.textContent = entry.summary;
+
+      li.appendChild(time);
+      li.appendChild(type);
+      li.appendChild(user);
+      li.appendChild(summary);
+      return li;
+    }
+
+    /* The page scrolls, not the list: this is a document you read top to
+       bottom, so "at the bottom" is a window question. */
+    function nearBottom() {
+      return document.body.scrollHeight - window.scrollY - window.innerHeight < 64;
+    }
+
+    function follow() {
+      window.scrollTo(0, document.body.scrollHeight);
+    }
+
+    function paintEmpty() {
+      var empty = model.length === 0;
+      emptyEl.hidden = !empty;
+      if (!empty) return;
+      var why;
+      if (connState === 'live') {
+        why = 'The event socket is connected, so anything TikTok sends for this ' +
+          'stream will appear here. Either the stream is not live yet, or ' +
+          'nothing has happened since this page opened.';
+      } else if (connState === 'reconnecting') {
+        why = 'The event socket is reconnecting. Until it is back, this page can ' +
+          'only show what the backend has already stored.';
+      } else {
+        why = 'The event socket is down and no history came back from the API. ' +
+          'If that lasts, check that the backend is up and that the ingest ' +
+          'daemon is connected.';
+      }
+      emptyWhy.textContent = why;
+    }
+
+    function setConn(state, detail) {
+      connState = state;
+      connEl.dataset.state = state;
+      connEl.textContent = detail || state;
+      paintEmpty();
+    }
+
+    function counters() {
+      countEl.textContent = String(sessionCount);
+      keptEl.textContent = String(model.length);
+      backfillEl.textContent = String(backfillCount);
+      var cutoff = Date.now() - 60000;
+      var recent = 0;
+      for (var i = liveAt.length - 1; i >= 0; i--) {
+        if (liveAt[i] < cutoff) break;
+        recent += 1;
+      }
+      rateEl.textContent = String(recent);
+    }
+
+    /* --------------------------------------------------------------- append */
+
+    function trim() {
+      while (model.length > MAX_ROWS) {
+        model.shift();
+        if (logEl.firstChild) logEl.removeChild(logEl.firstChild);
+      }
+    }
+
+    function rebuild() {
+      var top = window.scrollY;
+      var atBottom = nearBottom();
+      logEl.replaceChildren();
+      for (var i = 0; i < model.length; i++) logEl.appendChild(rowFor(model[i], false));
+      window.scrollTo(0, top);
+      if (atBottom) follow();
+      counters();
+    }
+
+    /* Merge without duplicating: the live socket and the backfill overlap by
+       design, and a reconnect must fill the gap without doubling rows.
+       Returns how many rows were actually added. */
+    function merge(events, animate) {
+      if (!events || !events.length) return 0;
+      var added = 0;
+      var needsSort = false;
+      var lastTs = model.length ? Number(model[model.length - 1].ts) : 0;
+      for (var i = 0; i < events.length; i++) {
+        var ev = events[i];
+        if (!ev || typeof ev !== 'object') continue;
+        var type = ev.event_type || ev.type || 'event';
+        var id = ev.id || (type + ':' + ev.timestamp + ':' + (ev.username || ''));
+        if (seen.has(id)) continue;
+        seen.add(id);
+        var entry = {
+          id: id,
+          ts: ev.timestamp,
+          type: type,
+          user: viewerOf(ev),
+          summary: summarize(type, ev.raw_payload || ev.data)
+        };
+        if (lastTs && Number(entry.ts) < lastTs) needsSort = true;
+        lastTs = Number(entry.ts) || lastTs;
+        model.push(entry);
+        added += 1;
+        if (animate) {
+          sessionCount += 1;
+          liveAt.push(Date.now());
+        }
+      }
+      if (!added) return 0;
+      if (needsSort) {
+        model.sort(function (a, b) { return Number(a.ts) - Number(b.ts); });
+        rebuild();
+        return added;
+      }
+      var atBottom = nearBottom();
+      for (var j = model.length - added; j < model.length; j++) {
+        logEl.appendChild(rowFor(model[j], animate));
+      }
+      trim();
+      if (animate && atBottom) follow();
+      counters();
+      return added;
+    }
+
+    /* -------------------------------------------------------------- history */
+
+    var backfillToken = 0;
+    function backfill() {
+      var token = ++backfillToken;
+      var url = '/api/events?limit=' + BACKFILL +
+        (stream === 'all' || !stream ? '' : '&stream=' + encodeURIComponent(stream));
+      return fetch(url, { cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(function (rows) {
+          if (token !== backfillToken) return; // a newer stream was chosen
+          var list = Array.isArray(rows) ? rows.slice() : [];
+          list.reverse(); // the API answers newest-first; a log reads oldest-first
+          backfillCount += merge(list, false) || 0;
+          paintEmpty();
+        })
+        .catch(function (err) {
+          if (token !== backfillToken) return;
+          console.warn('[events] backfill failed:', err);
+          paintEmpty();
+        });
+    }
+
+    /* -------------------------------------------------------------- streams */
+
+    function ensureOption(id) {
+      for (var i = 0; i < selectEl.options.length; i++) {
+        if (selectEl.options[i].value === id) return;
+      }
+      var opt = document.createElement('option');
+      opt.value = id;
+      opt.textContent = id;
+      selectEl.appendChild(opt);
+    }
+
+    function loadStreams() {
+      fetch('/api/streams', { cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          var rows = (data && data.streams) || [];
+          ensureOption(stream);
+          for (var i = 0; i < rows.length; i++) {
+            if (rows[i] && rows[i].id) ensureOption(rows[i].id);
+          }
+          selectEl.value = stream;
+        })
+        .catch(function () {
+          /* The list route needs an operator session. On a box where that is
+             not configured, the page still works for the stream in the URL. */
+          ensureOption(stream);
+          selectEl.value = stream;
+        });
+    }
+
+    function switchTo(next) {
+      stream = next || 'all';
+      streamEl.textContent = stream;
+      try {
+        var url = new URL(window.location.href);
+        url.searchParams.set('stream', stream);
+        window.history.replaceState(null, '', url);
+      } catch (e) { /* replaceState is a nicety, not a requirement */ }
+
+      model = [];
+      seen = new Set();
+      liveAt = [];
+      sessionCount = 0;
+      backfillCount = 0;
+      logEl.replaceChildren();
+      paintEmpty();
+      counters();
+      backfill();
+    }
+
+    selectEl.addEventListener('change', function () {
+      switchTo(selectEl.value);
+    });
+
+    /* -------------------------------------------------------------- socket */
+
+    function url() {
+      /* Same derivation every overlay uses: same origin, wss on an https page,
+         ws on plain http, the page's own port. Never hardcoded, so the log
+         works at http://10.100.0.46:8980 and behind the TLS proxy alike. */
+      if (typeof window.resolveWsUrl !== 'function') {
+        throw new Error('resolveWsUrl missing: /overlays/overlay-client.js did not load');
+      }
+      return window.resolveWsUrl(undefined, window.location);
+    }
+
+    function accepts(msg) {
+      if (stream === 'all') return true;
+      var sid = msg.stream_id === undefined || msg.stream_id === null
+        ? 'default'
+        : String(msg.stream_id);
+      return sid === stream;
+    }
+
+    function connect() {
+      var target;
+      try {
+        target = url();
+      } catch (err) {
+        setConn('disconnected', 'no socket');
+        console.warn('[events] cannot derive a socket URL:', err);
+        return;
+      }
+      var ws;
+      try {
+        ws = new WebSocket(target);
+      } catch (err) {
+        retry();
+        return;
+      }
+      socket = ws;
+      setConn(opened ? 'reconnecting' : 'disconnected', 'connecting');
+
+      ws.onopen = function () {
+        attempts = 0;
+        var first = opened === 0;
+        opened += 1;
+        setConn('live', 'live');
+        /* Catch up on anything that landed while the socket was down. */
+        if (!first) backfill();
+      };
+
+      ws.onmessage = function (ev) {
+        var msg;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch (err) {
+          return;
+        }
+        if (!msg || typeof msg !== 'object') return;
+        var type = msg.event_type || msg.type;
+        if (!type || CONTROL[type]) return;
+        if (!accepts(msg)) return;
+        merge([{
+          id: msg.id,
+          timestamp: msg.timestamp,
+          event_type: type,
+          username: msg.username,
+          display_name: msg.display_name,
+          data: msg.data
+        }], true);
+      };
+
+      ws.onclose = function () {
+        if (socket === ws) socket = null;
+        setConn('reconnecting', 'reconnecting');
+        retry();
+      };
+
+      ws.onerror = function () {
+        try { ws.close(); } catch (e) { /* onclose does the retry */ }
+      };
+    }
+
+    /* 1 s, 2 s, 4 s, 8 s, 15 s, then every 30 s; reset on every open. After a
+       few failed rounds the pill says "disconnected" rather than pretending a
+       retry is about to land, but the 30 s attempts continue. */
+    function retry() {
+      var wait = BACKOFF_MS[Math.min(attempts, BACKOFF_MS.length - 1)];
+      attempts += 1;
+      if (attempts > 4) setConn('disconnected', 'disconnected');
+      window.setTimeout(connect, wait);
+    }
+
+    /* --------------------------------------------------------------- wiring */
+
+    window.addEventListener('scroll', function () {
+      jumpEl.hidden = nearBottom();
+    }, { passive: true });
+
+    jumpEl.addEventListener('click', function () {
+      follow();
+      jumpEl.hidden = true;
+    });
+
+    window.setInterval(function () {
+      /* One pass a second keeps the rate honest and drops aged timestamps. */
+      var cutoff = Date.now() - 60000;
+      var keep = 0;
+      for (var i = 0; i < liveAt.length; i++) {
+        if (liveAt[i] >= cutoff) liveAt[keep++] = liveAt[i];
+      }
+      liveAt.length = keep;
+      rateEl.textContent = String(keep);
+      jumpEl.hidden = nearBottom();
+    }, 1000);
+
+    streamEl.textContent = stream;
+    ensureOption(stream);
+    selectEl.value = stream;
+    loadStreams();
+    paintEmpty();
+    counters();
+    backfill();
+    connect();
+  })();
+</script>
+</body>
+</html>

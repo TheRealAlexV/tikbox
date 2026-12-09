@@ -67,6 +67,19 @@ class StreamStatusRegistry:
             entry["last_error"] = str(row["last_error"])[:300] if row.get("last_error") else None
             used = row.get("attempts_used_today")
             entry["attempts_used_today"] = int(used) if isinstance(used, (int, float)) else None
+            # The daemon knows the sign-server budget per window; the operator
+            # needs the same numbers the daemon used to decide to back off.
+            for name in ("remaining_minute", "remaining_hour", "remaining_day"):
+                value = row.get(name)
+                entry[name] = int(value) if isinstance(value, (int, float)) else None
+            allowed_at = row.get("next_allowed_at")
+            entry["next_allowed_at"] = (
+                float(allowed_at) / 1000.0 if isinstance(allowed_at, (int, float)) and allowed_at else None
+            )
+            entry["last_failure_class"] = (
+                str(row["last_failure_class"])[:32] if row.get("last_failure_class") else None
+            )
+            entry["budget_exhausted"] = bool(row.get("budget_exhausted"))
             entry["reported_at"] = time.time()
             # A row the daemon marked ``stopped=True`` is one it has just taken
             # down: disabled, deleted, or backed out of. Keeping its old state
@@ -84,6 +97,12 @@ class StreamStatusRegistry:
             "last_event_at": row.get("last_event_at"),
             "last_error": row.get("last_error"),
             "attempts_used_today": row.get("attempts_used_today"),
+            "remaining_minute": row.get("remaining_minute"),
+            "remaining_hour": row.get("remaining_hour"),
+            "remaining_day": row.get("remaining_day"),
+            "next_allowed_at": row.get("next_allowed_at"),
+            "last_failure_class": row.get("last_failure_class"),
+            "budget_exhausted": row.get("budget_exhausted", False),
         }
 
     def snapshot_all(self) -> list:

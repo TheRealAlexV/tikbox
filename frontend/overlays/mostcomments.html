@@ -337,7 +337,10 @@
       const SLOTS = 5;
 
       const params = new URLSearchParams(window.location.search);
-      const stream = (params.get('stream') || '').trim() || 'default';
+      /* No ?stream= means no stream parameter: the server resolves the first
+         enabled stream, so a disabled row can never be served by accident.
+         The resolved id comes back in the response and scopes live frames. */
+      let stream = (params.get('stream') || '').trim();
 
       /* Neutral fallback: a dark disc with a low-contrast person glyph, so an
          avatar-less viewer reads as a choice rather than a broken image. */
@@ -373,6 +376,13 @@
           '</svg>';
       }
 
+      /* Static markup arrives as a parsed node: an HTML-parser sink is a sink
+         even for a constant, so the SVG is parsed as SVG instead. */
+      function svgNode(markup) {
+        var doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
+        return document.importNode(doc.documentElement, true);
+      }
+
       const slots = [];
       for (let i = 0; i < SLOTS; i++) {
         const row = document.createElement('div');
@@ -382,7 +392,7 @@
 
         const medal = document.createElement('div');
         medal.className = 'medal' + (i > 2 ? ' num' : '');
-        if (i < 3) medal.innerHTML = medalSvg(i);
+        if (i < 3) medal.appendChild(svgNode(medalSvg(i)));
         else medal.textContent = RANK_TEXT[i];
 
         const av = document.createElement('div');
@@ -400,7 +410,7 @@
         const icon = document.createElement('span');
         icon.className = 'icon';
         icon.setAttribute('aria-hidden', 'true');
-        icon.innerHTML = COUNT_ICON;
+        icon.appendChild(svgNode(COUNT_ICON));
         const count = document.createElement('span');
         count.className = 'count';
         meta.appendChild(icon);
@@ -491,19 +501,64 @@
         lastFirstKey = firstKey;
       }
 
+      /* -------------------------------------------------------------- live --
+         Push first. /ws already carries every ingested frame, so the board
+         re-reads its own endpoint when a like or a chat lands and renders in
+         the frame it arrives in. The 60 s timer is only the fallback for a
+         dropped socket: the old 2 s timer hit this box's own API, which has
+         nothing to do with TikTok's rate limit -- the ingest daemon is the
+         only thing that talks to TikTok. */
+      const POLL_MS = 60000;        // fallback poll, only while the socket is down
+      const MIN_FETCH_MS = 1000;    // at most one read a second, however busy chat is
+      const STALE_MS = 180000;      // older than this -> data-stale on the board
+      /* 1 s, 2 s, 4 s, 8 s, 15 s, then every 30 s. Reset on every open. */
+      const BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000];
+      /* Both of these move the counts; a gift does not, so it costs no read. */
+      const TRIGGERS = new Set(['like', 'chat']);
+
+      const board = document.querySelector('.board');
+      const startedAt = Date.now();
       let busy = false;
       let fetchFailed = false;
-      async function tick() {
-        if (busy) return;
+      let fetchQueued = false;
+      let fetchTimer = null;
+      let pollTimer = null;
+      let socket = null;
+      let attempts = 0;
+      let lastFetchAt = 0;
+      let lastGoodAt = 0;
+
+      /* Data older than 3 minutes is worth an inspectable flag, but never a
+         visible notice: this page is on air. A board that never loaded counts
+         from page load, so a dead ingest cannot pass as an empty board. */
+      function markStale() {
+        const age = Date.now() - (lastGoodAt || startedAt);
+        if (age > STALE_MS) board.dataset.stale = String(Math.round(age / 1000));
+        else if (board.hasAttribute('data-stale')) board.removeAttribute('data-stale');
+      }
+      setInterval(markStale, 15000);
+
+      async function load() {
+        if (busy) { fetchQueued = true; return; }
         busy = true;
+        fetchQueued = false;
+        lastFetchAt = Date.now();
         try {
           const url = '/api/overlay/leaderboard?metric=' + METRIC +
-            '&stream=' + encodeURIComponent(stream) + '&limit=' + SLOTS;
+            (stream ? '&stream=' + encodeURIComponent(stream) : '') +
+            '&limit=' + SLOTS;
           const res = await fetch(url, { cache: 'no-store' });
           if (res.ok) {
             const data = await res.json();
+            /* Unscoped page: adopt the id the server resolved, so live
+               frames keep scoping to the board on screen. */
+            if (!stream && data && data.stream_id) {
+              stream = String(data.stream_id);
+            }
             if (data && Array.isArray(data.entries)) render(data.entries);
             fetchFailed = false;
+            lastGoodAt = Date.now();
+            markStale();
           } else if (!fetchFailed) {
             /* The overlay looks the same on a failed fetch and an empty board:
                header only. Warn once per outage so devtools can tell them
@@ -512,15 +567,85 @@
             console.warn('[mostcomments] leaderboard fetch failed:', res.status, url);
           }
         } catch (err) {
-          /* network error: keep the last good board and retry next tick */
+          /* network error: keep the last good board; data-stale marks it once
+             the data ages past three minutes */
           if (!fetchFailed) {
             fetchFailed = true;
             console.warn('[mostcomments] leaderboard fetch failed:', err);
           }
         } finally {
           busy = false;
+          if (fetchQueued) scheduleFetch();
         }
       }
+
+      /* One read per second at most, coalescing everything inside that second:
+         a storm pushes many frames but needs one read. */
+      function scheduleFetch() {
+        if (fetchTimer !== null) return;
+        const wait = Math.max(0, MIN_FETCH_MS - (Date.now() - lastFetchAt));
+        if (wait === 0) { load(); return; }
+        fetchTimer = setTimeout(() => { fetchTimer = null; load(); }, wait);
+      }
+
+      function startPoll() {
+        if (pollTimer === null) pollTimer = setInterval(load, POLL_MS);
+      }
+      function stopPoll() {
+        if (pollTimer !== null) { clearInterval(pollTimer); pollTimer = null; }
+      }
+
+      function connect() {
+        let wsUrl;
+        try {
+          /* Same derivation every overlay uses; never hardcoded, so this works
+             on plain HTTP and behind the TLS proxy alike. */
+          wsUrl = resolveWsUrl(undefined, window.location);
+        } catch (err) {
+          console.warn('[mostcomments] socket URL not derivable, polling only:', err);
+          startPoll();
+          return;
+        }
+        try {
+          socket = new WebSocket(wsUrl);
+        } catch (err) {
+          reconnect();
+          return;
+        }
+        socket.onopen = () => {
+          attempts = 0;
+          stopPoll();   // socket healthy: the fallback timer is not needed
+          load();       // catch up on anything that landed while we were down
+        };
+        socket.onmessage = (ev) => {
+          let msg;
+          try { msg = JSON.parse(ev.data); } catch (e) { return; }
+          const type = msg && (msg.event_type || msg.type);
+          if (!TRIGGERS.has(type)) return;
+          if (msg.stream_id && msg.stream_id !== stream) return;
+          scheduleFetch();
+        };
+        socket.onclose = () => {
+          socket = null;
+          startPoll();  // the fallback resumes the moment the socket drops
+          reconnect();
+        };
+        socket.onerror = () => {
+          try { socket.close(); } catch (e) { /* onclose already queued a retry */ }
+        };
+      }
+
+      function reconnect() {
+        const wait = BACKOFF_MS[Math.min(attempts, BACKOFF_MS.length - 1)];
+        attempts += 1;
+        setTimeout(connect, wait);
+      }
+
+      /* The poll starts first so a board on a box with no socket still fills;
+         the first successful open clears it. */
+      startPoll();
+      load();
+      connect();
 
       /* The ink facts are measured from the DOM by rasterising the glyphs
          using Canvas 2D fillText / strokeText at the element's own computed font
@@ -641,7 +766,7 @@
         const changed = roundsEl.textContent !== next;
         roundsEl.textContent = next;
         corner.classList.remove('is-off');
-        /* A repeated value from the 2s poll must not re-hide the lockup. */
+        /* A repeated value from a re-read must not re-hide the lockup. */
         if (changed || !calibratedLockup) calibrateLockup();
       };
 
@@ -653,8 +778,7 @@
       const initialRounds = params.get('rounds');
       if (initialRounds !== null && initialRounds !== '') window.setRoundsLeft(initialRounds);
 
-      tick();
-      setInterval(tick, 2000);
+      /* Live updates start above (push + 60 s fallback); nothing to start here. */
     })();
   </script>
 </body>

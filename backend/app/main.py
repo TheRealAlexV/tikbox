@@ -127,6 +127,7 @@ def create_app() -> FastAPI:
     application.include_router(index.router)  # front door at "/" - operator index
     application.include_router(health.router)
     application.include_router(events.router)
+    application.include_router(events.page_router)  # operator event log at /events
     application.include_router(simulator.router)
     application.include_router(auth.router)
     application.include_router(points.router)

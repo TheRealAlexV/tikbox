@@ -78,7 +78,18 @@ def test_list_includes_default_and_never_returns_a_key(client):
     row = next(r for r in data["streams"] if r["id"] == "default")
     assert row["has_key"] is False
     assert row["key_last4"] is None
-    assert set(row["status"]) == {"state", "last_event_at", "last_error", "attempts_used_today"}
+    assert set(row["status"]) == {
+        "state",
+        "last_event_at",
+        "last_error",
+        "attempts_used_today",
+        "remaining_minute",
+        "remaining_hour",
+        "remaining_day",
+        "next_allowed_at",
+        "last_failure_class",
+        "budget_exhausted",
+    }
     assert "euler_api_key" not in _public_text(response)
 
 

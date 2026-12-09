@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse, HTMLResponse
+from pathlib import Path
 from typing import List, Optional
 import json
 from ..db import get_connection
@@ -8,6 +10,22 @@ from ..models import TikTokEvent
 # row older than the column reads back as 'default' rather than NULL. No null branch.
 
 router = APIRouter(prefix="/api/events", tags=["events"])
+
+#: The operator event log at ``GET /events``. It is a diagnostic page, not an OBS
+#: widget, so it lives beside ``frontend/overlays/`` rather than inside it:
+#: ``overlay.py`` serves only widgets and their asset suffixes from that
+#: directory, and its directory-walk test fails for any file it would refuse.
+EVENTS_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "events.html"
+
+page_router = APIRouter(tags=["events"])
+
+
+@page_router.get("/events", response_class=HTMLResponse, include_in_schema=False)
+async def event_log_page():
+    """Serve the log page; the data it shows comes from /api/events and /ws."""
+    if not EVENTS_PAGE.is_file():
+        raise HTTPException(status_code=404, detail="event log page is missing")
+    return FileResponse(EVENTS_PAGE, headers={"Cache-Control": "no-store"})
 
 # NOTE: this GET is intentionally unauthenticated. It is read-only, exposes no
 # control surface, and the overlay/Stream Deck clients that poll it cannot attach

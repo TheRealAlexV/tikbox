@@ -108,6 +108,21 @@ def test_simulate_subscribe(client):
     assert data["data"]["tier"] == 2
 
 def test_events_list_and_points_accumulation(client):
+    # Seed this test's own event instead of trusting rows written by earlier
+    # tests in the file: alone, the DB holds no events and this asserted 0 > 0.
+    seeded = client.post(
+        "/api/simulator/gift",
+        json={
+            "username": "BigSpender",
+            "user_id": "user_lion_99",
+            "display_name": "Lion King",
+            "gift_name": "Lion",
+            "combo_count": 1,
+            "is_streak": False,
+        },
+    )
+    assert seeded.status_code == 200
+
     # Check that events list returns events
     resp = client.get("/api/events?limit=10")
     assert resp.status_code == 200
