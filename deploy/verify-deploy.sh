@@ -464,14 +464,24 @@ fi
 echo "11. plaintext overlay origin (port 80: overlays and read-only API only)"
 # The :80 listener is firewalled to two sources, so assert it only from a host
 # that can reach it: the CT itself (loopback is accepted by the ruleset) or the
-# rig (10.100.0.200). Anywhere else a timeout is the firewall doing its job and
-# says nothing about the config, so skip rather than fail. Read-only.
+# rig (10.100.0.200). The decision is about where this script *runs from*, not
+# about ORIGIN_ADDR: from the rig the target is the CT (10.100.0.46), which is
+# not itself in the allow-list, so testing the target would skip the check on
+# the one host that can exercise it. Anywhere else a timeout is the firewall
+# doing its job and says nothing about the config, so skip rather than fail.
+HOST_IPS=" $( { ip -4 -o addr show scope global 2>/dev/null |
+                awk '{print $4}' | cut -d/ -f1; hostname -I 2>/dev/null; } |
+              tr '\n' ' ') "
 case "$ORIGIN_ADDR" in
-  127.0.0.1|localhost|::1|10.100.0.200) HTTP_CHECK=1 ;;
-  *) HTTP_CHECK=0 ;;
+  127.0.0.1|localhost|::1) HTTP_CHECK=1 ;;
+  *)
+    case "$HOST_IPS" in
+      *" 10.100.0.200 "*|*" 10.200.4.12 "*) HTTP_CHECK=1 ;;
+      *) HTTP_CHECK=0 ;;
+    esac ;;
 esac
 if [ "$HTTP_CHECK" != 1 ]; then
-  skip "plaintext overlay origin: $ORIGIN_ADDR is outside the firewall scope (run on the CT or the rig)"
+  skip "plaintext overlay origin: $HOST_IPS is outside the firewall scope (run on the CT or the rig)"
 else
   HTTP_BASE="http://$ORIGIN_ADDR"
   # No --resolve and no TLS here on purpose: the subject is the plain listener.
