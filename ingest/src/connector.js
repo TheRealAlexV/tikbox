@@ -296,11 +296,16 @@ class TikTokConnector {
     // Chat event
     this.tiktokLive.on('chat', (data) => {
       this._noteEvent();
-      const isCmd = data.comment && data.comment.startsWith('!');
+      // tiktok-live-connector@2.5.0 decodes proto v3, where the chat text is
+      // `WebcastChatMessage.content` (field 3). `comment` is the v1 name and
+      // does not exist on a v3 message, so reading it here drops every line.
+      // Keep `comment` as a fallback for any path that still emits v1 shapes.
+      const text = data.content !== undefined ? data.content : data.comment;
+      const isCmd = typeof text === 'string' && text.startsWith('!');
       let command = null;
       let commandArgs = null;
       if (isCmd) {
-        const parts = data.comment.slice(1).split(' ');
+        const parts = text.slice(1).split(' ');
         command = parts[0].toLowerCase();
         commandArgs = parts.slice(1).join(' ');
       }
@@ -313,7 +318,7 @@ class TikTokConnector {
         display_name: data.nickname || data.uniqueId,
         profile_picture_url: data.profilePictureUrl || null,
         data: {
-          comment: data.comment,
+          comment: text,
           is_command: isCmd,
           command: command,
           command_args: commandArgs,
