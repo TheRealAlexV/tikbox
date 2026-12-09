@@ -296,6 +296,21 @@
       return Math.trunc(n);
     }
 
+    /* The event body one level below whatever container it arrived in. A live
+       frame carries it at `data`; /api/events returns the stored envelope as
+       `raw_payload`, whose body sits at `raw_payload.data`. Passing the
+       envelope itself made `d.gift_name` and `d.comment` undefined, which is
+       why gifts read `gift ×1` and chat lines were blank. */
+    function payloadOf(ev) {
+      if (ev.data && typeof ev.data === 'object') return ev.data;
+      var raw = ev.raw_payload;
+      if (raw && typeof raw === 'object') {
+        if (raw.data && typeof raw.data === 'object') return raw.data;
+        return raw;
+      }
+      return {};
+    }
+
     /* One readable line per event type. Anything unknown still gets a row with
        its type and whatever text field it carries, which is what "anything
        else that arrives" means for a diagnostic page. */
@@ -375,12 +390,22 @@
 
     /* The page scrolls, not the list: this is a document you read top to
        bottom, so "at the bottom" is a window question. */
+    /* "At the bottom" must answer the same on every event at the same position.
+       All three terms come from the same scrolling box: mixing body.scrollHeight
+       with window.innerHeight compares two different boxes, so a position could
+       read inside on one event and outside on the next and the "↓ newest"
+       button flickered at the exact bottom. */
     function nearBottom() {
-      return document.body.scrollHeight - window.scrollY - window.innerHeight < 64;
+      var el = document.scrollingElement || document.documentElement;
+      if (!el) return true;
+      var max = Math.max(0, el.scrollHeight - el.clientHeight);
+      var top = Math.max(0, el.scrollTop || window.scrollY || 0);
+      return max - top < 64;
     }
 
     function follow() {
-      window.scrollTo(0, document.body.scrollHeight);
+      var el = document.scrollingElement || document.documentElement;
+      window.scrollTo(0, el ? el.scrollHeight : document.body.scrollHeight);
     }
 
     function paintEmpty() {
@@ -462,7 +487,7 @@
           ts: ev.timestamp,
           type: type,
           user: viewerOf(ev),
-          summary: summarize(type, ev.raw_payload || ev.data)
+          summary: summarize(type, payloadOf(ev))
         };
         if (lastTs && Number(entry.ts) < lastTs) needsSort = true;
         lastTs = Number(entry.ts) || lastTs;
@@ -505,7 +530,19 @@
           if (token !== backfillToken) return; // a newer stream was chosen
           var list = Array.isArray(rows) ? rows.slice() : [];
           list.reverse(); // the API answers newest-first; a log reads oldest-first
-          backfillCount += merge(list, false) || 0;
+          // Sample the position BEFORE rows land: on the first load the page is
+          // short, so this is true and the log opens on the newest row below.
+          // A reconnect backfill while the operator is reading history leaves
+          // their scroll alone.
+          var stickToBottom = nearBottom();
+          var added = merge(list, false) || 0;
+          if (added) {
+            // merge() already recomputed the counters, but this increment lands
+            // after it: refresh so `history` is not stuck on its old value.
+            backfillCount += added;
+            counters();
+            if (stickToBottom) follow();
+          }
           paintEmpty();
         })
         .catch(function (err) {
