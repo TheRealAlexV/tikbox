@@ -13,12 +13,16 @@ const BACKOFF_STEPS_MS = [60_000, 300_000, 900_000, 3_600_000];
 const NOT_LIVE_RECHECK_MS = 3_600_000; // top ladder step: a room can wait an hour
 const RATE_LIMITED_MIN_MS = 900_000; // 15 min: never poke a throttled API faster
 const AUTH_FAILURE_MS = 3_600_000; // 1 h: a bad key or signature will not fix itself
-// How long a connection may stay silent after the library threw inside its own
-// message handler before we stop trusting its internal state. A live room
-// produces messages well inside this window (room stats, likes, chat); a
-// thrown-then-silent connection is the signature of the library's handler
-// having died while the socket stayed open.
-const QUIET_WINDOW_MS = 30_000;
+// Silence must never reconnect. A live room sends nothing for minutes at a
+// time, and the library emits `disconnected`/`disconnecting` when the socket
+// actually dies -- that path is already gated by the persisted attempt budget.
+// So an absorbed library throw is a log line and a status note, nothing more.
+//
+// The only reconnect this file initiates without the library reporting a dead
+// socket is the explicit teardown escape hatch below. It is floored at 15
+// minutes per stream so even a buggy caller cannot turn into a connect storm
+// against the paid signer.
+const TEARDOWN_RECONNECT_FLOOR_MS = 900_000;
 const ACCOUNT_IN_USE_RECHECK_MS = 60_000; // another stream on this account holds the socket
 
 // Classifies a connect failure into the states the retry policy treats
@@ -164,11 +168,16 @@ class TikTokConnector {
     // Clock is injectable so the silence-after-throw test does not sleep.
     this._clock = typeof options.now === 'function' ? options.now : Date.now;
     // Mirrors the backend's `last_event_at`: the last moment a TikTok event
-    // reached any handler. The quiet watch compares against it.
+    // reached any handler.
     this.lastEventAt = 0;
-    this._suspectSince = null;
-    this._quietTimer = null;
-    this.quietWindowMs = options.quietWindowMs || QUIET_WINDOW_MS;
+    // Set by an absorbed library throw, cleared by the next event. Reported as
+    // `state: suspect` in the status frame; it never triggers a teardown, a
+    // reconnect, or a timer of any kind.
+    this._suspect = false;
+    this.absorbedThrows = 0;
+    // Floor for the teardown escape hatch: one teardown-triggered reconnect per
+    // 15 minutes per stream, whatever reason a future caller gives.
+    this._lastTeardownReconnectAt = null;
   }
 
   start() {
@@ -535,66 +544,64 @@ class TikTokConnector {
     });
   }
 
-  // Every TikTok event touches this. It is also what proves the connection was
-  // not left dead by a throw the process-level CrashGuard absorbed.
+  // Every TikTok event touches this. The last event time is published in the
+  // status frame, and an event is the only thing that clears a suspect note
+  // left by an absorbed library throw.
   _noteEvent() {
     this.lastEventAt = this._clock();
-    if (this._suspectSince !== null && this.lastEventAt > this._suspectSince) {
-      this._clearQuietWatch();
-      this._suspectSince = null;
+    if (this._suspect) {
+      this._suspect = false;
       log.info(
-        '[Ingest] TikTok events resumed after an absorbed library throw; keeping the connection.'
+        '[Ingest] An event arrived after an absorbed library throw; the connection is no longer suspect.'
       );
     }
   }
 
-  // Called by the CrashGuard subscription for every throw it absorbed. The
-  // socket may still be open with a dead message handler, so start a bounded
-  // silence watch instead of assuming health.
+  // Called by the CrashGuard subscription for every throw it absorbed. This is
+  // accounting only: a counter plus a suspect note in the status frame. Silence
+  // after a throw is NOT evidence of a dead socket -- a live room can send
+  // nothing for minutes -- and reconnecting on a timer spent 48 of 100 paid
+  // sign attempts by 04:12 on a real stream. The library's own `disconnected`
+  // event is the authoritative dead-socket signal, and that path is already
+  // budget-gated.
   noteCaughtLibraryError() {
     if (this._stopped || !this.tiktokLive) return;
-    this._suspectSince = this._clock();
-    if (this._quietTimer) return; // one window per burst of throws
-    this._quietTimer = setTimeout(() => {
-      this._quietTimer = null;
-      this._onQuietWindowExpired();
-    }, this.quietWindowMs);
-    // A pending watch must not be the reason the daemon cannot exit on SIGTERM.
-    if (this._quietTimer && typeof this._quietTimer.unref === 'function') this._quietTimer.unref();
+    this.absorbedThrows += 1;
+    this._suspect = true;
     log.warn(
-      `[Ingest] Absorbed a library throw; watching for events for ` +
-        `${Math.round(this.quietWindowMs / 1000)}s before trusting the connection.`
+      `[Ingest] Absorbed a library throw on stream ${this.streamId} ` +
+        `(${this.absorbedThrows} absorbed); connection kept, no reconnect scheduled.`
     );
   }
 
-  _clearQuietWatch() {
-    if (this._quietTimer) {
-      clearTimeout(this._quietTimer);
-      this._quietTimer = null;
+  // The teardown escape hatch: the only reconnect this connector initiates
+  // without the library reporting a dead socket. It is never called on a timer.
+  // Floored at one per 15 minutes per stream, and the reconnect re-enters
+  // initTikTokConnection, where the persisted AttemptBudget.tryConsume is the
+  // hard gate -- so even a future buggy caller cannot spend the signer.
+  // Returns true only when a teardown actually happened.
+  requestTeardownReconnect(reason = 'teardown') {
+    if (this._stopped) return false;
+    const at = this._clock();
+    if (
+      this._lastTeardownReconnectAt !== null &&
+      at - this._lastTeardownReconnectAt < TEARDOWN_RECONNECT_FLOOR_MS
+    ) {
+      const waitMin = Math.ceil(
+        (TEARDOWN_RECONNECT_FLOOR_MS - (at - this._lastTeardownReconnectAt)) / 60_000
+      );
+      log.warn(
+        `[Ingest] Refusing teardown reconnect (${reason}) on stream ${this.streamId}: ` +
+          `one per ${Math.round(TEARDOWN_RECONNECT_FLOOR_MS / 60_000)} min per stream, ` +
+          `~${waitMin} min left.`
+      );
+      return false;
     }
-  }
-
-  _onQuietWindowExpired() {
-    const suspect = this._suspectSince;
-    this._suspectSince = null;
-    if (this._stopped || suspect === null) return;
-    if (this.lastEventAt > suspect) return; // _noteEvent would have cleared this
-
-    log.warn(
-      `[Ingest] No TikTok events in ${Math.round(this.quietWindowMs / 1000)}s after an ` +
-        'absorbed library throw; tearing down the suspect connection.'
-    );
-    this._teardownSuspectConnection();
-  }
-
-  // Tear down without assuming the library's disconnect is safe, then take the
-  // normal reconnect path. The timer re-enters initTikTokConnection, which is
-  // where AttemptBudget.tryConsume lives, so a pathological loop is still
-  // capped by the signer budget instead of becoming a connect storm here.
-  _teardownSuspectConnection() {
+    if (!this.tiktokLive || !this.isConnectedToTiktok) return false;
+    this._lastTeardownReconnectAt = at;
     this.isConnectedToTiktok = false;
-    this._lastError = 'library-throw-no-events';
-    if (this.tiktokLive && typeof this.tiktokLive.disconnect === 'function') {
+    this._suspect = false;
+    if (typeof this.tiktokLive.disconnect === 'function') {
       try {
         this.tiktokLive.disconnect();
       } catch (err) {
@@ -606,6 +613,7 @@ class TikTokConnector {
     this._lastFailureClass = 'unknown';
     const delayMs = computeBackoffDelayMs(this._consecutiveFailures, 'unknown');
     this._scheduleReconnect(delayMs, 'unknown');
+    return true;
   }
 
   _scheduleReconnect(delayMs = this.reconnectIntervalMs, classification = 'unknown') {
@@ -646,11 +654,7 @@ class TikTokConnector {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
     }
-    if (this._quietTimer) {
-      clearTimeout(this._quietTimer);
-      this._quietTimer = null;
-    }
-    this._suspectSince = null;
+    this._suspect = false;
     if (this._wsRetryTimer) {
       clearTimeout(this._wsRetryTimer);
       this._wsRetryTimer = null;
@@ -683,6 +687,7 @@ class TikTokConnector {
     const budget = this.attemptBudget.status();
     let state = 'connecting';
     if (this._stopped) state = 'stopped';
+    else if (this.isConnectedToTiktok && this._suspect) state = 'suspect';
     else if (this.isConnectedToTiktok) state = 'connected';
     else if (this._accountInUse) state = 'account_in_use';
     else if (this._budgetExhausted) state = 'budget_exhausted';
@@ -690,6 +695,8 @@ class TikTokConnector {
     return {
       id: this.streamId,
       state,
+      suspect: Boolean(this._suspect),
+      absorbed_library_throws: this.absorbedThrows,
       last_error: this._lastError,
       attempts_used_today: budget.used,
       attempts_cap: budget.cap,
@@ -715,5 +722,5 @@ module.exports = {
   NOT_LIVE_RECHECK_MS,
   RATE_LIMITED_MIN_MS,
   AUTH_FAILURE_MS,
-  QUIET_WINDOW_MS,
+  TEARDOWN_RECONNECT_FLOOR_MS,
 };

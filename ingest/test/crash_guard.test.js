@@ -12,8 +12,12 @@
 //   1. an uncaught throw from a fake library emitter is absorbed by the
 //      process-level handler, counted, and schedules no exit;
 //   2. signatures are bounded and only the first occurrence logs at warn;
-//   3. after an absorbed throw, events going quiet tears the suspect
-//      connection down and reconnects through the normal attempt-budget path.
+//   3. an absorbed throw is a log line and a status note only: 60s of silence
+//      after it neither reconnects nor touches the persisted budget;
+//   4. an event after an absorbed throw clears the suspect note;
+//   5. a genuine library `disconnected` DOES reconnect, through the budget;
+//   6. the 15-minute teardown-reconnect floor holds when two teardowns are
+//      requested back to back.
 //
 //   node ingest/test/crash_guard.test.js
 
@@ -21,10 +25,15 @@
 
 const assert = require('node:assert');
 const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
 const { EventEmitter } = require('node:events');
 
 const { CrashGuard, MAX_SIGNATURES } = require(path.join(__dirname, '..', 'src', 'crash_guard.js'));
-const { TikTokConnector, QUIET_WINDOW_MS } = require(path.join(__dirname, '..', 'src', 'connector.js'));
+const {
+  TikTokConnector,
+  TEARDOWN_RECONNECT_FLOOR_MS,
+} = require(path.join(__dirname, '..', 'src', 'connector.js'));
 const { AttemptBudget } = require(path.join(__dirname, '..', 'src', 'attempt_budget.js'));
 
 const results = [];
@@ -170,141 +179,220 @@ function testSignatureCap() {
   assert.deepStrictEqual(exits, []);
 }
 
-// ---------------------------------------------------------------- test 3 ----
-async function testQuietReconnectThroughBudget() {
-  const delays = [];
-  const realSetTimeout = global.setTimeout;
-  global.setTimeout = (fn, ms) => {
-    delays.push({ fn, ms });
-    return delays.length;
-  };
+// ------------------------------------------------------- connector harness ---
+function tmpBudgetPath() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikbox-budget-'));
+  return path.join(dir, 'attempts.json');
+}
 
-  try {
-    let now = 1_000_000;
-    const instances = [];
-    class FakeConnection {
-      constructor() {
-        instances.push(this);
-        this.handlers = {};
-        this.disconnected = false;
-      }
-      on(event, handler) {
-        this.handlers[event] = handler;
-      }
-      connect() {
-        return Promise.resolve({ roomId: '123' });
-      }
-      disconnect() {
-        this.disconnected = true;
-      }
+function makeHarness(budgetPath) {
+  const instances = [];
+  const clock = { now: 1_000_000 };
+  class FakeConnection {
+    constructor() {
+      instances.push(this);
+      this.handlers = {};
+      this.disconnected = false;
     }
+    on(event, handler) {
+      this.handlers[event] = handler;
+    }
+    connect() {
+      return Promise.resolve({ roomId: '123' });
+    }
+    disconnect() {
+      this.disconnected = true;
+    }
+  }
+  const connector = new TikTokConnector({
+    streamerHandle: 'someone',
+    backendWsUrl: 'ws://127.0.0.1:8980/ingest',
+    attemptBudget: new AttemptBudget({ cap: 100, filePath: budgetPath, now: () => clock.now }),
+    reconnectIntervalMs: 5_000,
+    now: () => clock.now,
+    WebcastPushConnection: FakeConnection,
+    WebSocket: class {
+      on() {}
+      close() {}
+    },
+  });
+  return { connector, instances, clock };
+}
 
-    const connector = new TikTokConnector({
-      streamerHandle: 'someone',
-      backendWsUrl: 'ws://127.0.0.1:8980/ingest',
-      attemptBudget: new AttemptBudget({ cap: 100 }),
-      reconnectIntervalMs: 5_000,
-      now: () => now,
-      WebcastPushConnection: FakeConnection,
-      WebSocket: class {
-        on() {}
-        close() {}
-      },
-    });
-
-    connector.start();
-    await settle();
-    assert.strictEqual(connector.getAttemptBudgetStatus().used, 1);
-    assert.strictEqual(instances.length, 1);
-
-    // The library threw inside its message handler. The guard forwards it, and
-    // the connector starts a silence watch instead of assuming the socket is
-    // healthy.
-    connector.noteCaughtLibraryError();
-    assert.strictEqual(delays.length, 1, 'no quiet-window watch was scheduled');
-    assert.strictEqual(delays[0].ms, QUIET_WINDOW_MS);
-
-    // No event arrives. Time passes beyond the window; the watch fires.
-    now += QUIET_WINDOW_MS + 1;
-    delays.shift().fn();
-
-    assert.strictEqual(instances[0].disconnected, true, 'suspect connection was not torn down');
-    assert.strictEqual(delays.length, 1, 'no reconnect was scheduled through the budget path');
-    assert.strictEqual(delays[0].ms, 5_000, 'reconnect ignored the configured/backoff delay');
-
-    // The normal reconnect path is where tryConsume lives.
-    delays.shift().fn();
-    await settle();
-    assert.strictEqual(connector.getAttemptBudgetStatus().used, 2, 'reconnect skipped the attempt budget');
-    assert.strictEqual(instances.length, 2, 'a fresh connection was not created');
-
-    connector.stop();
+// Deterministic timers: nothing sleeps, and each scheduled callback is visible.
+async function withFakeTimers(fn) {
+  const realSetTimeout = global.setTimeout;
+  const realClearTimeout = global.clearTimeout;
+  const timers = [];
+  global.setTimeout = (cb, ms) => {
+    timers.push({ fn: cb, ms });
+    return timers.length;
+  };
+  global.clearTimeout = () => {};
+  try {
+    return await fn(timers);
   } finally {
     global.setTimeout = realSetTimeout;
+    global.clearTimeout = realClearTimeout;
   }
 }
 
+// ---------------------------------------------------------------- test 3 ----
+// An absorbed throw is not evidence that the socket died. A live room goes
+// quiet for minutes at a time; silence must never spend money.
+async function testSilenceAfterThrowDoesNotReconnect() {
+  await withFakeTimers(async (timers) => {
+    const budgetPath = tmpBudgetPath();
+    const { connector, instances, clock } = makeHarness(budgetPath);
+    connector.start();
+    await settle();
+    assert.strictEqual(connector.getAttemptBudgetStatus().used, 1);
+    const fileBefore = fs.readFileSync(budgetPath, 'utf8');
+
+    connector.noteCaughtLibraryError();
+    assert.strictEqual(timers.length, 0, 'an absorbed throw scheduled a timer');
+    assert.strictEqual(connector.getStatus().state, 'suspect', 'the throw was not reported as suspect');
+
+    // A full minute of silence. Fire anything that might have been scheduled.
+    clock.now += 60_000;
+    for (const timer of timers.slice()) timer.fn();
+    await settle();
+
+    assert.strictEqual(instances.length, 1, 'silence after an absorbed throw reconnected');
+    assert.strictEqual(instances[0].disconnected, false, 'silence tore the connection down');
+    assert.strictEqual(
+      connector.getAttemptBudgetStatus().used,
+      1,
+      'silence after an absorbed throw consumed budget'
+    );
+    assert.strictEqual(
+      fs.readFileSync(budgetPath, 'utf8'),
+      fileBefore,
+      'the persisted budget file was touched'
+    );
+
+    connector.stop();
+  });
+}
+
 // ---------------------------------------------------------------- test 4 ----
-async function testEventsResumedKeepsConnection() {
-  const delays = [];
-  const realSetTimeout = global.setTimeout;
-  global.setTimeout = (fn, ms) => {
-    delays.push({ fn, ms });
-    return delays.length;
-  };
-
-  try {
-    let now = 2_000_000;
-    class FakeConnection {
-      constructor() {
-        this.handlers = {};
-        this.disconnected = false;
-      }
-      on(event, handler) {
-        this.handlers[event] = handler;
-      }
-      connect() {
-        return Promise.resolve({ roomId: '123' });
-      }
-      disconnect() {
-        this.disconnected = true;
-      }
-    }
-
-    const connector = new TikTokConnector({
-      streamerHandle: 'someone',
-      backendWsUrl: 'ws://127.0.0.1:8980/ingest',
-      attemptBudget: new AttemptBudget({ cap: 100 }),
-      reconnectIntervalMs: 5_000,
-      now: () => now,
-      WebcastPushConnection: FakeConnection,
-      WebSocket: class {
-        on() {}
-        close() {}
-      },
-    });
+// A real event proves the connection is alive; the suspect note clears.
+async function testEventClearsSuspect() {
+  await withFakeTimers(async () => {
+    const { connector, clock } = makeHarness(tmpBudgetPath());
     connector.start();
     await settle();
 
     connector.noteCaughtLibraryError();
-    assert.strictEqual(delays.length, 1);
+    assert.strictEqual(connector.getStatus().state, 'suspect');
+    assert.strictEqual(connector.getStatus().suspect, true);
 
-    // A real event arrives after the throw: the connection recovered.
-    now += 2_000;
+    clock.now += 2_000;
     connector._noteEvent();
+
+    assert.strictEqual(connector.getStatus().state, 'connected', 'an event left the stream suspect');
+    assert.strictEqual(connector.getStatus().suspect, false);
     assert.strictEqual(connector.getAttemptBudgetStatus().used, 1, 'a recovered connection reconnected');
 
     connector.stop();
-  } finally {
-    global.setTimeout = realSetTimeout;
-  }
+  });
+}
+
+// ---------------------------------------------------------------- test 5 ----
+// The library reports a dead socket itself; that reconnect is the paid path
+// and must pass through the persisted attempt budget.
+async function testGenuineDisconnectReconnectsThroughBudget() {
+  await withFakeTimers(async (timers) => {
+    const budgetPath = tmpBudgetPath();
+    const { connector, instances, clock } = makeHarness(budgetPath);
+    connector.start();
+    await settle();
+    assert.strictEqual(connector.getAttemptBudgetStatus().used, 1);
+
+    clock.now += 1_000;
+    instances[0].handlers.disconnected({ code: 4000, reason: '' });
+    assert.strictEqual(timers.length, 1, 'a genuine disconnect scheduled no reconnect');
+
+    // Honour the wait the failure ladder persisted (first step: 60s) before
+    // the timer re-enters the budget gate.
+    clock.now += 60_001;
+    timers.shift().fn();
+    await settle();
+
+    assert.strictEqual(
+      connector.getAttemptBudgetStatus().used,
+      2,
+      'the reconnect skipped the attempt budget'
+    );
+    const persisted = JSON.parse(fs.readFileSync(budgetPath, 'utf8'));
+    assert.strictEqual(persisted.attempts.length, 2, 'the reconnect was not persisted');
+
+    connector.stop();
+  });
+}
+
+// ---------------------------------------------------------------- test 6 ----
+// The escape hatch: even if a future caller asks to tear down, at most one
+// teardown-triggered reconnect per 15 minutes per stream, through the budget.
+async function testTeardownReconnectFloor() {
+  await withFakeTimers(async (timers) => {
+    const budgetPath = tmpBudgetPath();
+    const { connector, instances, clock } = makeHarness(budgetPath);
+    connector.start();
+    await settle();
+
+    assert.strictEqual(
+      connector.requestTeardownReconnect('first'),
+      true,
+      'the first teardown was refused'
+    );
+    assert.strictEqual(timers.length, 1, 'the first teardown scheduled no reconnect');
+
+    // Back to back: the floor refuses the second before it reaches the budget.
+    assert.strictEqual(
+      connector.requestTeardownReconnect('second'),
+      false,
+      'a second teardown inside the 15-minute floor was allowed'
+    );
+    assert.strictEqual(timers.length, 1, 'the refused teardown scheduled another reconnect');
+
+    clock.now += timers[0].ms + 1;
+    timers.shift().fn();
+    await settle();
+    assert.strictEqual(connector.getAttemptBudgetStatus().used, 2);
+    const persisted = JSON.parse(fs.readFileSync(budgetPath, 'utf8'));
+    assert.strictEqual(
+      persisted.attempts.length,
+      2,
+      'the escape-hatch reconnect did not go through the persisted budget'
+    );
+
+    // Once the floor has elapsed, a later teardown is allowed again.
+    clock.now += TEARDOWN_RECONNECT_FLOOR_MS;
+    assert.strictEqual(
+      connector.requestTeardownReconnect('after the floor'),
+      true,
+      'the floor never expires'
+    );
+    assert.strictEqual(timers.length, 1);
+
+    connector.stop();
+  });
 }
 
 async function main() {
   check('uncaught throw from the library message path is absorbed and counted', testAbsorber);
   check('stored error signatures are capped', testSignatureCap);
-  await checkAsync('caught throw followed by silence reconnects through the budget path', testQuietReconnectThroughBudget);
-  await checkAsync('events resuming after a caught throw keep the connection', testEventsResumedKeepsConnection);
+  await checkAsync(
+    'absorbed throw + 60s silence does not reconnect or spend budget',
+    testSilenceAfterThrowDoesNotReconnect
+  );
+  await checkAsync('an event after an absorbed throw clears the suspect note', testEventClearsSuspect);
+  await checkAsync(
+    'genuine library disconnect reconnects through the budget',
+    testGenuineDisconnectReconnectsThroughBudget
+  );
+  await checkAsync('teardown reconnect is floored at 15 minutes per stream', testTeardownReconnectFloor);
 
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length} passed, ${failed.length} failed`);
