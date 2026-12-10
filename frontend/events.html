@@ -20,6 +20,10 @@
     body {
       margin: 0;
       padding: 2.25rem 1.5rem 4rem;
+      /* Rows are inserted above the reader on every arriving event. The script
+         measures and restores that shift itself, so the browser's own anchoring
+         is switched off: two compensations would double the correction. */
+      overflow-anchor: none;
       background: var(--paper);
       color: var(--ink);
       font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -253,9 +257,73 @@
     }
     .band[data-state="ready"] .band-msg { border-top: 1px solid var(--rule); }
 
+    /* Live strip: the two figures that are true of the room right now and do
+       not move with the window buttons -- the concurrent viewer count and the
+       room like total. Tinted, hairline-fenced and above the windowed grid, so
+       a number here cannot read as part of the selected window. */
+    .band-live {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.15rem 1.25rem;
+      padding: 0.32rem 0.8rem 0.36rem;
+      border-bottom: 1px solid var(--rule);
+      background: var(--hover);
+      font-size: 0.75rem;
+      color: var(--soft);
+    }
+
+    /* "watching now": one figure, its peak and its freshness on one line. The
+       dot is colour-coded like the last-event age and never animates, so a
+       reduced-motion reader sees exactly the same thing as anyone else. */
+    .now {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.1rem 0.45rem;
+      margin: 0;
+      min-width: 0;
+    }
+    .now .now-dot {
+      flex: none;
+      width: 0.45rem;
+      height: 0.45rem;
+      border-radius: 50%;
+      align-self: center;
+      background: currentColor;
+    }
+    .now .now-what {
+      letter-spacing: 0.02em;
+      color: var(--ink);
+      font-weight: 600;
+    }
+    .now .now-n {
+      font-size: 1.0625rem;
+      line-height: 1.15;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .now .now-n.unknown {
+      font-size: 0.8125rem;
+      font-weight: 400;
+      font-style: italic;
+      color: var(--soft);
+    }
+    .now .now-peak { color: var(--soft); }
+    .now .now-peak[hidden] { display: none; }
+    .now .now-age { font-variant-numeric: tabular-nums; }
+    .now[data-state="fresh"] { color: var(--accent); }
+    .now[data-state="fresh"] .now-age { color: var(--accent); font-weight: 600; }
+    .now[data-state="quiet"] .now-age { color: #8a5a00; }
+    .now[data-state="stale"] { color: #a3123a; }
+    .now[data-state="stale"] .now-n { color: #a3123a; font-weight: 500; }
+    .now[data-state="stale"] .now-age { font-weight: 600; }
+    .now[data-state="pending"] .now-dot { background: transparent; border: 1px solid currentColor; }
+    .now[data-state="unknown"] .now-dot { background: transparent; border: 1px solid currentColor; }
+
     /* The room like total is TikTok's cumulative figure for the room, so it is
-       not window-scoped. It gets its own line, its own caption and a hairline
-       under the window totals, so it cannot read as part of the selected window. */
+       not window-scoped either: same strip, its own caption. */
     .band-room {
       display: flex;
       flex-wrap: wrap;
@@ -263,8 +331,7 @@
       justify-content: flex-end;
       gap: 0.1rem 0.5rem;
       margin: 0;
-      padding: 0.3rem 0.8rem 0.35rem;
-      border-bottom: 1px solid var(--rule);
+      padding: 0;
       font-size: 0.75rem;
       color: var(--soft);
     }
@@ -414,7 +481,7 @@
         <span class="unit" id="sum-unit">events · last 24 h</span>
         <span class="sep" aria-hidden="true">|</span>
         <span class="unit"><span class="mono" id="sum-rate">—</span> <span id="sum-rate-label">events / min avg</span></span>
-        <span class="unit" id="sum-viewers-wrap" hidden><span class="mono" id="sum-viewers">—</span> viewers</span>
+        <span class="unit" id="sum-viewers-wrap" hidden><span class="mono" id="sum-viewers">—</span> <span id="sum-viewers-label">unique viewers</span></span>
       </div>
       <div class="window" id="window" role="group" aria-label="summary window">
         <button type="button" data-window="day" aria-pressed="true">24 h</button>
@@ -424,10 +491,19 @@
       </div>
     </div>
 
-    <p class="band-room">
-      <span class="room-what">likes · room total (not this window)</span>
-      <span class="room-n mono" id="sum-likes">—</span>
-    </p>
+    <div class="band-live">
+      <p class="now" id="now" data-state="pending">
+        <span class="now-dot" aria-hidden="true"></span>
+        <span class="now-what">watching now</span>
+        <span class="now-n mono" id="now-count">—</span>
+        <span class="now-peak" id="now-peak-wrap" hidden>peak <span class="mono" id="now-peak">—</span></span>
+        <span class="now-age" id="now-age">no count yet</span>
+      </p>
+      <p class="band-room">
+        <span class="room-what">likes · room total (not this window)</span>
+        <span class="room-n mono" id="sum-likes">—</span>
+      </p>
+    </div>
 
     <div class="band-grid">
       <ul class="types" id="sum-types" aria-label="events by type"></ul>
@@ -453,7 +529,7 @@
 
   <p class="empty" id="empty"><strong>No events yet.</strong><span id="empty-why"></span></p>
 
-  <ol class="log" id="log" aria-live="polite" aria-label="events, oldest first"></ol>
+  <ol class="log" id="log" aria-live="polite" aria-label="events, newest first"></ol>
 
   <div class="foot">
     <span>history: <span class="mono" id="stat-backfill">0</span> from <span class="mono">/api/events</span></span>
@@ -461,7 +537,8 @@
     <span>kept: <span class="mono" id="stat-kept">0</span> / 500 rows</span>
   </div>
 
-  <button class="jump" id="jump" hidden>↓ newest</button>
+  <button class="jump" id="jump" hidden aria-label="Jump to the newest event"
+          title="Jump to the newest event">↑ newest</button>
 </main>
 
 <script src="/overlays/overlay-client.js"></script>
@@ -546,13 +623,19 @@
     var sumRateLabelEl = document.getElementById('sum-rate-label');
     var sumViewersWrap = document.getElementById('sum-viewers-wrap');
     var sumViewersEl = document.getElementById('sum-viewers');
+    var sumViewersLabelEl = document.getElementById('sum-viewers-label');
+    var nowEl = document.getElementById('now');
+    var nowCountEl = document.getElementById('now-count');
+    var nowPeakWrap = document.getElementById('now-peak-wrap');
+    var nowPeakEl = document.getElementById('now-peak');
+    var nowAgeEl = document.getElementById('now-age');
     var sumTypesEl = document.getElementById('sum-types');
     var sumLikesEl = document.getElementById('sum-likes');
     var giftRowsEl = document.getElementById('gift-rows');
     var giftEmptyEl = document.getElementById('gift-empty');
     var giftMoreEl = document.getElementById('gift-more');
 
-    var model = [];      // { id, ts, type, user, summary } oldest first
+    var model = [];      // { id, ts, type, user, summary } newest first
     var seen = new Set(); // ids already shown, so a reconnect cannot duplicate
     var lastLiveAt = 0;   // ms a socket frame last arrived; covers frames with no timestamp
     var sessionCount = 0; // every row this page has taken in, backfill included
@@ -675,23 +758,32 @@
     }
 
     /* The page scrolls, not the list: this is a document you read top to
-       bottom, so "at the bottom" is a window question. */
-    /* "At the bottom" must answer the same on every event at the same position.
-       All three terms come from the same scrolling box: mixing body.scrollHeight
-       with window.innerHeight compares two different boxes, so a position could
-       read inside on one event and outside on the next and the "↓ newest"
-       button flickered at the exact bottom. */
-    function nearBottom() {
+       bottom, so "at the top" is a window question. */
+    /* "At the top" must answer the same on every event at the same position.
+       The offset and the threshold come from the same scrolling box, so a
+       position cannot read outside on one event and inside on the next and
+       make the "↑ newest" button flicker at the exact top. */
+    function nearTop() {
       var el = document.scrollingElement || document.documentElement;
       if (!el) return true;
-      var max = Math.max(0, el.scrollHeight - el.clientHeight);
       var top = Math.max(0, el.scrollTop || window.scrollY || 0);
-      return max - top < 64;
+      return top < 64;
     }
 
-    function follow() {
-      var el = document.scrollingElement || document.documentElement;
-      window.scrollTo(0, el ? el.scrollHeight : document.body.scrollHeight);
+    /* Newest is the first row and the first row is at scrollTop 0, so the jump
+       is one assignment, never a measurement of the document. */
+    function jumpToTop() {
+      window.scrollTo(0, 0);
+    }
+
+    /* The row the reader can actually see, used as the reference for height
+       compensation: the first one whose bottom edge is still below the fold. */
+    function firstVisibleRow() {
+      var rows = logEl.children;
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].getBoundingClientRect().bottom > 0) return rows[i];
+      }
+      return null;
     }
 
     function paintEmpty() {
@@ -731,21 +823,22 @@
 
     /* --------------------------------------------------------------- append */
 
+    /* The cap drops the oldest row, which in a newest-first list is the bottom
+       of the document, not the first child. */
     function trim() {
       while (model.length > MAX_ROWS) {
-        model.shift();
-        if (logEl.firstChild) logEl.removeChild(logEl.firstChild);
+        model.pop();
+        if (logEl.lastChild) logEl.removeChild(logEl.lastChild);
       }
     }
 
-    function rebuild() {
-      var top = window.scrollY;
-      var atBottom = nearBottom();
-      logEl.replaceChildren();
-      for (var i = 0; i < model.length; i++) logEl.appendChild(rowFor(model[i], false));
-      window.scrollTo(0, top);
-      if (atBottom) follow();
-      counters();
+    /* Where a row belongs: in front of the first row that is not newer than it.
+       A live frame answers 0 on the first compare and lands at the top, while a
+       frame that arrives late still lands at its own place in time. */
+    function slotFor(stamp) {
+      var k = 0;
+      while (k < model.length && msFromStamp(model[k].ts) >= stamp) k += 1;
+      return k;
     }
 
     /* Merge without duplicating: the live socket and the backfill overlap by
@@ -753,9 +846,17 @@
        Returns how many rows were actually added. */
     function merge(events, animate) {
       if (!events || !events.length) return 0;
+
+      /* Rows are inserted above whatever the reader is looking at, so one row
+         that is on screen is measured before the insertion and its distance
+         from the top of the viewport is restored after it. Anyone scrolled
+         down reading older rows keeps their place; at the top there is nothing
+         to preserve, because the new rows are what should be in view. */
+      var scroller = document.scrollingElement || document.documentElement;
+      var anchor = scroller && scroller.scrollTop > 0 ? firstVisibleRow() : null;
+      var anchorTop = anchor ? anchor.getBoundingClientRect().top : 0;
+
       var added = 0;
-      var needsSort = false;
-      var lastTs = model.length ? Number(model[model.length - 1].ts) : 0;
       for (var i = 0; i < events.length; i++) {
         var ev = events[i];
         if (!ev || typeof ev !== 'object') continue;
@@ -770,9 +871,10 @@
           user: viewerOf(ev),
           summary: summarize(type, payloadOf(ev))
         };
-        if (lastTs && Number(entry.ts) < lastTs) needsSort = true;
-        lastTs = Number(entry.ts) || lastTs;
-        model.push(entry);
+        /* No stamp reads as "now" in the row, so it sorts as now as well. */
+        var at = slotFor(msFromStamp(entry.ts) || Date.now());
+        model.splice(at, 0, entry);
+        logEl.insertBefore(rowFor(entry, animate), logEl.children[at] || null);
         added += 1;
         /* Backfill counts too. It is the same stored event either way, and the
            old counter only moved on socket frames, so a quiet minute with 200
@@ -781,17 +883,11 @@
         if (animate) lastLiveAt = Date.now();
       }
       if (!added) return 0;
-      if (needsSort) {
-        model.sort(function (a, b) { return Number(a.ts) - Number(b.ts); });
-        rebuild();
-        return added;
-      }
-      var atBottom = nearBottom();
-      for (var j = model.length - added; j < model.length; j++) {
-        logEl.appendChild(rowFor(model[j], animate));
+      if (anchor && anchor.parentNode) {
+        var shift = anchor.getBoundingClientRect().top - anchorTop;
+        if (shift) scroller.scrollTop += shift;
       }
       trim();
-      if (animate && atBottom) follow();
       counters();
       paintAge();
       return added;
@@ -800,7 +896,6 @@
     /* -------------------------------------------------------------- history */
 
     var backfillToken = 0;
-    var firstLoad = true;
     function backfill() {
       var token = ++backfillToken;
       var url = '/api/events?limit=' + BACKFILL +
@@ -813,21 +908,18 @@
         .then(function (rows) {
           if (token !== backfillToken) return; // a newer stream was chosen
           var list = Array.isArray(rows) ? rows.slice() : [];
-          list.reverse(); // the API answers newest-first; a log reads oldest-first
-          // Sample the position BEFORE rows land. A reconnect backfill while
-          // the operator is reading history leaves their scroll alone, and the
-          // first load stays where it started: at the top, on the summary band.
-          // The feed is a scroll away and the "↓ newest" button says so; the
-          // three questions this page exists to answer are all above it.
-          var stickToBottom = nearBottom() && !firstLoad;
-          firstLoad = false;
+          // The API answers newest-first and the log now reads the same way, so
+          // the rows go straight in, inserted at their timestamp position.
+          // merge() measures the row the reader can see and restores it, so a
+          // reconnect backfill landing above someone reading older rows does
+          // not move their view; on first load scrollTop is already 0, which is
+          // the newest row, so nothing has to scroll.
           var added = merge(list, false) || 0;
           if (added) {
             // merge() already recomputed the counters, but this increment lands
             // after it: refresh so `history` is not stuck on its old value.
             backfillCount += added;
             counters();
-            if (stickToBottom) follow();
           }
           paintEmpty();
         })
@@ -924,6 +1016,7 @@
       summaryAt = 0;
       summaryLastAt = 0;
       lastLiveAt = 0;
+      resetViewers();
       bandEl.dataset.state = 'loading';
       bandMsgEl.textContent = 'Loading the summary…';
       bandMsgEl.hidden = false;
@@ -964,7 +1057,7 @@
        With no event on record it says "last event unknown", not "0s ago": a
        page that has never seen a row must not look like a busy one. */
     function paintAge() {
-      var newestRow = model.length ? msFromStamp(model[model.length - 1].ts) : 0;
+      var newestRow = model.length ? msFromStamp(model[0].ts) : 0;
       var at = Math.max(summaryLastAt, newestRow, lastLiveAt);
       if (!at) {
         if (ageEl.dataset.state !== 'unknown') ageEl.dataset.state = 'unknown';
@@ -995,6 +1088,24 @@
     var summaryOk = false;  // a real answer is on screen for this stream+window
     var summaryAt = 0;      // ms of that answer
     var summaryLastAt = 0;  // ms of the newest event the endpoint reported
+
+    /* Watching now is the one live figure in the band: the room's concurrent
+       viewer count at this instant plus the highest it has reached this
+       session. It is not window-scoped, so it never sits with the window
+       totals and never changes with the window buttons. The socket's
+       `viewers` frame keeps it current; the summary read seeds it on load and
+       catches up after a dropped socket. Older data never overwrites newer,
+       and the age is read from the server's own updated_at -- so a feed that
+       stopped shows a number that is visibly old, not one that still looks
+       live. */
+    var VIEWERS_FRESH_MS = 15000;   // ~5 missed frames at one per 3 s
+    var VIEWERS_NOW_MS = 120000;    // 2 min: the count is history, and says so
+    var viewers = {
+      count: null,     // concurrent viewers, or null when there is no count
+      peak: null,      // session peak reported with it, or null
+      at: 0,           // ms the newest count is from (the server's clock)
+      missing: ''      // why there is no count, once something answered without one
+    };
 
     function fmtInt(value) {
       return Number(value).toLocaleString('en-US');
@@ -1109,6 +1220,112 @@
         : 'likes for the whole room, not just ' + WINDOWS[summaryWindow];
     }
 
+    /* One door for a viewer count: the summary answer and the socket frame both
+       come through here, so the two can never disagree about what is on screen.
+       A row with no usable number is not a measurement; a row older than the
+       one already shown is dropped, because a 30 s summary answer can land
+       after a frame that has already moved the number. */
+    function takeViewers(raw, fallbackAt) {
+      var row = raw && typeof raw === 'object' ? raw : null;
+      var n = row ? readCount(row.count) : null;
+      if (n === null) {
+        /* The endpoint answered and has no usable viewer row for this stream:
+           a dead ingest, not an empty room. Painted as "unavailable", never
+           as 0. A count already on screen is kept and keeps ageing. */
+        if (!viewers.at) {
+          viewers.count = null;
+          viewers.peak = null;
+          viewers.missing = 'no viewer count from the server';
+        }
+        paintViewers();
+        return;
+      }
+      var at = msFromStamp(row.updated_at) || fallbackAt || Date.now();
+      if (viewers.at && at < viewers.at) {
+        paintViewers();
+        return;
+      }
+      viewers.count = n;
+      viewers.peak = readCount(row.peak);
+      viewers.at = at;
+      viewers.missing = '';
+      paintViewers();
+    }
+
+    /* A `viewers` frame is this page's live source for the number. It carries
+       no event and must not reach the feed. */
+    function takeViewersFrame(msg) {
+      var n = readCount(msg.count);
+      if (n === null) return; // a frame with no number measures nothing
+      takeViewers({ count: n, peak: msg.peak, updated_at: msg.updated_at }, Date.now());
+    }
+
+    /* Recoloured and re-worded every second, with no transition or counting-up:
+       the number changes because the room changed, never because a timer ran.
+       Three honest states and two honest silences:
+           pending   never heard            —   no count yet
+           unknown   server has no row      unavailable / no viewer count reported
+           fresh     < 15 s                 live
+           quiet     15 s - 2 min           40s ago
+           stale     >= 2 min               3m ago · not updating */
+    function paintViewers() {
+      var state;
+      var countText;
+      var ageText;
+      var n = viewers.count;
+      if (n === null) {
+        if (viewers.missing) {
+          state = 'unknown';
+          countText = 'unavailable';
+          ageText = viewers.missing;
+        } else {
+          state = 'pending';
+          countText = '\u2014';
+          ageText = 'no count yet';
+        }
+      } else {
+        var age = Math.max(0, Date.now() - viewers.at);
+        state = age < VIEWERS_FRESH_MS
+          ? 'fresh'
+          : (age < VIEWERS_NOW_MS ? 'quiet' : 'stale');
+        countText = fmtInt(n);
+        ageText = state === 'fresh' ? 'live' : ageWords(age) + ' ago';
+        if (state === 'stale') ageText += ' \u00b7 not updating';
+      }
+      if (nowEl.dataset.state !== state) nowEl.dataset.state = state;
+      nowCountEl.classList.toggle('unknown', n === null);
+      if (nowCountEl.textContent !== countText) nowCountEl.textContent = countText;
+      if (nowAgeEl.textContent !== ageText) nowAgeEl.textContent = ageText;
+      nowEl.title = n === null
+        ? 'the concurrent viewer count the room has right now, not a window total'
+        : 'concurrent viewers in the room right now \u2014 not a window total';
+      if (viewers.peak === null) {
+        nowPeakWrap.hidden = true;
+      } else {
+        var peakText = fmtInt(viewers.peak);
+        nowPeakWrap.hidden = false;
+        if (nowPeakEl.textContent !== peakText) nowPeakEl.textContent = peakText;
+      }
+    }
+
+    /* A different stream is a different room: the previous count says nothing
+       about it, and it must not survive under the new name. */
+    function resetViewers() {
+      viewers.count = null;
+      viewers.peak = null;
+      viewers.at = 0;
+      viewers.missing = '';
+      paintViewers();
+    }
+
+    /* The summary endpoint did not answer: with no count and no socket frame
+       yet, that is "unavailable" -- the page does not know the room is empty. */
+    function viewersSummaryFailed() {
+      if (viewers.at) return; // a count is on screen and keeps ageing honestly
+      viewers.missing = 'summary did not answer';
+      paintViewers();
+    }
+
     function renderSummary(data) {
       var total = readCount(data.total);
       if (total === null) throw new Error('summary has no total');
@@ -1133,9 +1350,14 @@
         sumRateLabelEl.textContent = 'events / min, window unknown';
       }
 
-      var viewers = readCount(data.unique_viewers);
-      sumViewersWrap.hidden = viewers === null;
-      if (viewers !== null) sumViewersEl.textContent = fmtInt(viewers);
+      var unique = readCount(data.unique_viewers);
+      sumViewersWrap.hidden = unique === null;
+      sumViewersLabelEl.textContent = 'unique viewers \u00b7 ' + WINDOWS[summaryWindow];
+      if (unique !== null) sumViewersEl.textContent = fmtInt(unique);
+
+      /* The live count rides in the same answer but is not a window figure:
+         it seeds the "watching now" strip and is aged by its own timestamp. */
+      takeViewers(data.viewers);
 
       renderTypes(data.by_type);
       renderGifts(data.gifts);
@@ -1164,6 +1386,7 @@
         .catch(function (err) {
           if (token !== summaryToken) return;
           console.warn('[events] summary failed:', target, errText(err));
+          viewersSummaryFailed();
           /* No fake zeros. Before the first answer the band says it has
              nothing; after one, it keeps that answer and dates it. */
           if (!summaryOk) {
@@ -1260,6 +1483,12 @@
           return;
         }
         if (!msg || typeof msg !== 'object') return;
+        /* The viewer count is not an event: it updates the live figure in the
+           band and returns, so it can never become a row in the feed. */
+        if (msg.type === 'viewers') {
+          if (accepts(msg)) takeViewersFrame(msg);
+          return;
+        }
         var type = msg.event_type || msg.type;
         if (!type || CONTROL[type]) return;
         if (!accepts(msg)) return;
@@ -1296,18 +1525,21 @@
 
     /* --------------------------------------------------------------- wiring */
 
+    /* The jump points up at the newest row, which is the top of the page, and
+       it appears only once the reader has scrolled away from that row. */
     window.addEventListener('scroll', function () {
-      jumpEl.hidden = nearBottom();
+      jumpEl.hidden = nearTop();
     }, { passive: true });
 
     jumpEl.addEventListener('click', function () {
-      follow();
+      jumpToTop();
       jumpEl.hidden = true;
     });
 
     window.setInterval(function () {
       paintAge();
-      jumpEl.hidden = nearBottom();
+      paintViewers();
+      jumpEl.hidden = nearTop();
     }, 1000);
 
     /* Every 30 s, and only while someone can see it: a hidden tab asking for
@@ -1324,6 +1556,7 @@
     paintEmpty();
     counters();
     paintAge();
+    paintViewers();
     /* The stream is settled before the first read: with no ?stream= the picker
        decides which enabled stream to follow, and asking for history or a
        socket before that would scope them to the wrong thing. */
