@@ -40,6 +40,23 @@ if (!ingestToken) {
 const backendWsUrl =
   process.env.TIKBOX_BACKEND_INGEST_WS || 'ws://127.0.0.1:8980/ingest';
 
+// The library bug: tiktok-live-connector@2.5.0's legacy shim reads `ranksList`
+// (proto v2) off a v3 WebcastRoomUserSeqMessage, maps `undefined`, and throws
+// out of the middle of its per-batch message loop -- so likes and chats in the
+// same fetch batch are silently dropped, every few seconds on a live room. The
+// crash guard only keeps the process alive; it cannot recover those events.
+// vendor/ holds a patched copy of dist/legacy.js (guard on getTopViewerAttributes
+// plus the v3 `ranks` fallback) and its provenance. We inject its
+// WebcastPushConnection here, at the composition root, through the seam
+// TikTokConnector already exposes (options.WebcastPushConnection). This covers
+// every connector the reconciler starts, including the legacy single-handle
+// fallback, and survives `npm ci` because the copy lives in the repo, not
+// node_modules.
+const { TikTokConnector } = require('./connector');
+const {
+  WebcastPushConnection: PatchedWebcastPushConnection,
+} = require('../vendor/tiktok-live-connector-legacy.mjs');
+
 const reconciler = new StreamReconciler({
   backendWsUrl,
   // TIKBOX_CONFIG_URL wins when set (the backend may not be on the same origin
@@ -48,6 +65,11 @@ const reconciler = new StreamReconciler({
   ingestToken,
   eulerApiKey: process.env.EULER_API_KEY || '',
   pollIntervalMs: Number(process.env.TIKBOX_CONFIG_POLL_MS) || 15000,
+  createConnector: (options) =>
+    new TikTokConnector({
+      ...options,
+      WebcastPushConnection: PatchedWebcastPushConnection,
+    }),
 });
 
 // An absorbed throw says the library's message processing died, not that the

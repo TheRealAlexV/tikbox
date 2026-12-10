@@ -115,6 +115,30 @@ const { WebcastPushConnection } = require('tiktok-live-connector/legacy');
 // initTikTokConnection). Same package, same proto version the library decodes
 // with: tiktok-live-proto/v3, not v1/v2 where `giftDetails` lived.
 const { WebcastGiftMessage } = require('tiktok-live-connector');
+// The vendored shim's per-message drop counter. Module-level in the vendor (one
+// process, one counter), so requiring it here and in the composition root
+// returns the same object. Reported in getStatus so an operator can see frames
+// lost to a defect without tailing the journal.
+const { messageDropStats } = require('../vendor/tiktok-live-connector-legacy.mjs');
+
+// A like frame's increment and the room's cumulative total, read from the field
+// names proto v3 actually delivers (`count`, `total`) with the library README's
+// `likeCount` / `totalLikeCount` as fallbacks. `total` arrives as a string, and
+// `count` can be a string too, so both go through Number(). A non-finite or
+// negative value is not a count: the increment falls back to 1 (the pre-fix
+// "one like per frame", the conservative default) and the total to 0 ("no
+// cumulative total known"). A real 0 is kept as 0: the wire is saying this
+// message added nothing, and the backend already reads a non-positive
+// like_count as a no-op, so SUM(like_count) stays exact.
+function likeIncrement(data) {
+  const count = Number(data.count ?? data.likeCount);
+  return Number.isFinite(count) && count >= 0 ? count : 1;
+}
+
+function likeRoomTotal(data) {
+  const total = Number(data.total ?? data.totalLikeCount);
+  return Number.isFinite(total) && total >= 0 ? total : 0;
+}
 
 class TikTokConnector {
   constructor(options = {}) {
@@ -425,8 +449,14 @@ class TikTokConnector {
         display_name: data.nickname || data.uniqueId,
         profile_picture_url: data.profilePictureUrl || null,
         data: {
-          like_count: data.likeCount || 1,
-          total_likes: data.totalLikeCount || 0,
+          // tiktok-live-connector@2.5.0 decodes proto v3, where the increment
+          // is `WebcastLikeMessage.count` (int32) and the cumulative room total
+          // is `WebcastLikeMessage.total` (int64, string on the wire). The
+          // README names `likeCount` / `totalLikeCount` come from a later
+          // simplifier that has no `like` case in this build, so reading only
+          // them stored 1 and 0 on every frame. Old names stay as fallbacks.
+          like_count: likeIncrement(data),
+          total_likes: likeRoomTotal(data),
           follow_role: data.followRole ?? 0,
           follow_status: (data.followInfo && data.followInfo.followStatus) ?? 0
         },
@@ -709,6 +739,12 @@ class TikTokConnector {
       last_failure_class: this._lastFailureClass,
       account_owner: this._accountInUse || null,
       last_event_at: this.lastEventAt || null,
+      // Frames the vendored legacy shim could not parse and dropped, and the
+      // per-method split of that count. Process-wide (the vendor counter is
+      // module-level), surfaced per stream so the operator sees it in the same
+      // status row rather than in the journal.
+      dropped_messages: messageDropStats.dropped,
+      dropped_by_method: { ...messageDropStats.byMethod },
     };
   }
 }
