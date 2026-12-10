@@ -178,6 +178,8 @@
     }
     .band[data-state="loading"] .band-grid,
     .band[data-state="error"] .band-grid { display: none; }
+    .band[data-state="loading"] .band-room,
+    .band[data-state="error"] .band-room { display: none; }
 
     .types {
       list-style: none;
@@ -250,6 +252,32 @@
       color: var(--soft);
     }
     .band[data-state="ready"] .band-msg { border-top: 1px solid var(--rule); }
+
+    /* The room like total is TikTok's cumulative figure for the room, so it is
+       not window-scoped. It gets its own line, its own caption and a hairline
+       under the window totals, so it cannot read as part of the selected window. */
+    .band-room {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: flex-end;
+      gap: 0.1rem 0.5rem;
+      margin: 0;
+      padding: 0.3rem 0.8rem 0.35rem;
+      border-bottom: 1px solid var(--rule);
+      font-size: 0.75rem;
+      color: var(--soft);
+    }
+    .band-room .room-n {
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .band-room .room-n.unknown {
+      font-weight: 400;
+      color: var(--soft);
+      font-style: italic;
+    }
     .band[data-state="error"] .band-msg { color: #a3123a; }
     .band-msg[hidden] { display: none; }
 
@@ -396,10 +424,15 @@
       </div>
     </div>
 
+    <p class="band-room">
+      <span class="room-what">likes · room total (not this window)</span>
+      <span class="room-n mono" id="sum-likes">—</span>
+    </p>
+
     <div class="band-grid">
       <ul class="types" id="sum-types" aria-label="events by type"></ul>
       <div class="gifts">
-        <h2 id="gift-title">gifts by diamonds</h2>
+        <h2 id="gift-title">gifts · Heart Me first, then by diamonds</h2>
         <table class="gift" aria-labelledby="gift-title">
           <thead>
             <tr>
@@ -455,9 +488,11 @@
       session: 'this session'
     };
     /* [by_type key, plural label] -- every type is shown, so a row that reads
-       zero is a measurement, not a gap. */
+       zero is a measurement, not a gap. "like events" is the count of like
+       events in the window; the room's own like total is a different number
+       and is labelled separately above the grid. */
     var TYPES = [
-      ['like', 'likes'],
+      ['like', 'like events'],
       ['chat', 'chat'],
       ['gift', 'gifts'],
       ['follow', 'follows'],
@@ -512,6 +547,7 @@
     var sumViewersWrap = document.getElementById('sum-viewers-wrap');
     var sumViewersEl = document.getElementById('sum-viewers');
     var sumTypesEl = document.getElementById('sum-types');
+    var sumLikesEl = document.getElementById('sum-likes');
     var giftRowsEl = document.getElementById('gift-rows');
     var giftEmptyEl = document.getElementById('gift-empty');
     var giftMoreEl = document.getElementById('gift-more');
@@ -1059,10 +1095,25 @@
       }
     }
 
+    /* The room like total is TikTok's own cumulative counter for the room: it
+       does not move with the window buttons and it is not by_type.like, which
+       counts like events in the window. When the endpoint has no total (rows
+       from before the total was stored, or no like data at all) it says so;
+       the event count is never put here under the word "likes". */
+    function renderRoomLikes(value) {
+      var total = readCount(value);
+      sumLikesEl.classList.toggle('unknown', total === null);
+      sumLikesEl.textContent = total === null ? 'unavailable' : fmtInt(total);
+      sumLikesEl.title = total === null
+        ? 'the summary reported no room like total for this stream'
+        : 'likes for the whole room, not just ' + WINDOWS[summaryWindow];
+    }
+
     function renderSummary(data) {
       var total = readCount(data.total);
       if (total === null) throw new Error('summary has no total');
 
+      renderRoomLikes(data.likes_total);
       sumTotalEl.textContent = fmtInt(total);
       sumUnitEl.textContent = 'events \u00b7 ' + WINDOWS[summaryWindow];
       sumRateEl.title = 'average events per minute across ' + WINDOWS[summaryWindow];
