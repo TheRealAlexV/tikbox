@@ -1161,10 +1161,13 @@
        those two cadences, so a page that is only hearing the summary calls a
        healthy count stale for the half of every 30 s cycle after the 15 s mark
        -- "watching now 43 · live", then "18s ago", then "live" again. 15 s is
-       the floor, 2.5 missed updates is the rule, and a minute is the ceiling
-       so a feed that has actually stopped cannot read live for long. */
+       the floor, so a 3 s frame feed (7.5 s window) never flickers; 2.5 missed
+       updates is the rule; and 20 s is the ceiling, so a feed that has actually
+       stopped says so within one poll instead of reading healthy for a minute.
+       The cost is that a summary-only page goes stale for the last third of
+       each 30 s cycle: a stalled figure is worse than an uneven one. */
     var VIEWERS_FRESH_MS = 15000;    // floor: 3 s frames, five missed
-    var VIEWERS_FRESH_MAX_MS = 60000; // ceiling: a dead feed still goes stale
+    var VIEWERS_FRESH_MAX_MS = 20000; // ceiling: one missed summary poll, not a minute
     var VIEWERS_NOW_MS = 120000;    // 2 min: the count is history, and says so
     var viewers = {
       count: null,     // concurrent viewers, or null when there is no count
@@ -1381,9 +1384,10 @@
            fresh     inside one cadence     live
            quiet     past it, < 2 min       40s ago
            stale     >= 2 min               3m ago · not updating
-       "One cadence" is 2.5 x the observed gap between counts (15 s floor, 60 s
-       ceiling), so a 30 s summary-only feed stops being called live twice a
-       minute and a 3 s socket feed is still called stale five frames late. */
+       "One cadence" is 2.5 x the observed gap between counts (15 s floor, 20 s
+       ceiling), so a dead feed admits it after 20 s -- one missed summary poll
+       -- and a 3 s socket feed is still called stale five frames late. A
+       summary-only feed therefore reads "20s ago" for the tail of each cycle. */
     function paintViewers() {
       var state;
       var countText;
