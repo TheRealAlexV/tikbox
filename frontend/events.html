@@ -31,6 +31,9 @@
       font-variant-numeric: tabular-nums;
     }
     main { max-width: 62rem; margin: 0 auto; }
+    /* The admin nav draws its own strip outside <main>, so it needs the same
+       measure to line up with the page below it. */
+    #admin-nav { --an-width: 62rem; }
 
     h1 {
       margin: 0;
@@ -67,30 +70,188 @@
       outline-offset: 2px;
     }
 
-    /* Sticky so the four numbers that say whether ingest is alive stay on
-       screen while the log scrolls. */
-    .stats {
+    /* Sticky: "is data arriving" is the one question that must never need a
+       scroll. Everything else on this page is a view over a chosen window and
+       can scroll away. */
+    .status {
       position: sticky;
       top: 0;
       z-index: 2;
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 0;
-      margin: 1.5rem 0 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.3rem 1.1rem;
+      margin: 1.1rem 0 0;
+      padding: 0.45rem 0;
       background: var(--paper);
       border-top: 1px solid var(--rule);
       border-bottom: 1px solid var(--rule);
+      font-size: 0.8125rem;
     }
-    .stats > div { min-width: 0; padding: 0.65rem 0 0.7rem; }
-    .stats > div + div { border-left: 1px solid var(--rule); padding-left: 1rem; }
-    .stats dt {
-      margin: 0 0 0.15rem;
+    .status .who { color: var(--soft); }
+    .status .who .mono { color: var(--ink); }
+
+    /* Last-event age: the health signal. Three named states, colour and a
+       stamped dot only -- nothing here animates, because a pulsing corner on a
+       page you watch while streaming pulls the eye away from the stream. */
+    .age {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      white-space: nowrap;
+      color: var(--soft);
+    }
+    .age::before {
+      content: "";
+      flex: none;
+      width: 0.45rem;
+      height: 0.45rem;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .age[data-state="fresh"] { color: var(--accent); }
+    .age[data-state="quiet"] { color: #8a5a00; }
+    .age[data-state="stale"] { color: #a3123a; font-weight: 600; }
+    .age[data-state="unknown"] { color: var(--soft); }
+    .age[data-state="unknown"]::before { background: transparent; border: 1px solid currentColor; }
+
+    /* Summary band: totals, per-type counts and the gift table, above the feed.
+       Sized so 900 x 700 still shows a dozen feed rows below it. */
+    .band {
+      margin: 1rem 0 0.35rem;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+    }
+    .band-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.4rem 1rem;
+      padding: 0.55rem 0.8rem 0.5rem;
+      border-bottom: 1px solid var(--rule);
+    }
+    .totals {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.1rem 0.55rem;
+      min-width: 0;
+    }
+    .totals .big {
+      font-size: 1.6rem;
+      line-height: 1;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .totals .unit { color: var(--soft); font-size: 0.8125rem; }
+    .totals .sep { color: var(--rule); }
+
+    .window { display: flex; gap: 0.3rem; }
+    .window button {
+      font: inherit;
+      font-size: 0.75rem;
+      line-height: 1.5;
+      color: var(--ink);
+      background: transparent;
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      padding: 0.1rem 0.45rem;
+      cursor: pointer;
+    }
+    .window button:hover { background: var(--hover); }
+    .window button[aria-pressed="true"] {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: var(--paper);
+    }
+    .window button[aria-pressed="true"]:hover { background: var(--ink); }
+    .window button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .band-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+    }
+    .band[data-state="loading"] .band-grid,
+    .band[data-state="error"] .band-grid { display: none; }
+
+    .types {
+      list-style: none;
+      margin: 0;
+      padding: 0.5rem 0.8rem 0.55rem;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 0.05rem 0.8rem;
+      align-content: start;
+    }
+    .types li {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.4rem;
+      font-size: 0.8125rem;
+    }
+    .types .t { color: var(--soft); }
+    .types .n { font-weight: 600; }
+
+    .gifts {
+      border-left: 1px solid var(--rule);
+      padding: 0.5rem 0.8rem 0.55rem;
+      min-width: 0;
+    }
+    .gifts h2 {
+      margin: 0 0 0.2rem;
       font-size: 0.6875rem;
+      font-weight: 600;
       letter-spacing: 0.09em;
       text-transform: uppercase;
       color: var(--soft);
     }
-    .stats dd { margin: 0; font-size: 0.9375rem; overflow-wrap: anywhere; }
+    table.gift {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.8125rem;
+    }
+    table.gift th {
+      text-align: right;
+      font-weight: 400;
+      font-size: 0.6875rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--soft);
+      padding: 0 0 0.15rem;
+    }
+    table.gift th:first-child { text-align: left; }
+    table.gift td {
+      padding: 0.1rem 0 0.12rem;
+      border-top: 1px solid var(--rule);
+      vertical-align: baseline;
+    }
+    table.gift tr:first-child td { border-top: 0; }
+    table.gift td.name { overflow-wrap: anywhere; padding-right: 0.6rem; }
+    table.gift td.num { text-align: right; white-space: nowrap; padding-left: 0.6rem; }
+
+    .ghost {
+      margin: 0.15rem 0 0;
+      font-size: 0.8125rem;
+      color: var(--soft);
+    }
+    .ghost[hidden] { display: none; }
+
+    .band-msg {
+      margin: 0;
+      padding: 0.55rem 0.8rem 0.6rem;
+      border-top: 1px solid var(--rule);
+      font-size: 0.8125rem;
+      color: var(--soft);
+    }
+    .band[data-state="ready"] .band-msg { border-top: 1px solid var(--rule); }
+    .band[data-state="error"] .band-msg { color: #a3123a; }
+    .band-msg[hidden] { display: none; }
 
     .pill {
       display: inline-block;
@@ -185,9 +346,10 @@
 
     @media (max-width: 700px) {
       body { padding: 1.5rem 1rem 4rem; }
-      .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-      .stats > div { padding-left: 0; }
-      .stats > div + div { padding-left: 0.9rem; }
+      .age { margin-left: 0; }
+      .band-grid { grid-template-columns: minmax(0, 1fr); }
+      .gifts { border-left: 0; border-top: 1px solid var(--rule); }
+      .types { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .row {
         grid-template-columns: 4.75rem 1fr;
         gap: 0.15rem 0.75rem;
@@ -198,6 +360,7 @@
   </style>
 </head>
 <body>
+<div id="admin-nav"></div>
 <main>
   <div class="top">
     <div>
@@ -210,12 +373,50 @@
     </div>
   </div>
 
-  <dl class="stats">
-    <div><dt>stream</dt><dd class="mono" id="stat-stream">—</dd></div>
-    <div><dt>connection</dt><dd><span class="pill" id="conn" data-state="disconnected">connecting</span></dd></div>
-    <div><dt>events this session</dt><dd class="mono" id="stat-count">0</dd></div>
-    <div><dt>events / min · last 60 s</dt><dd class="mono" id="stat-rate">0</dd></div>
-  </dl>
+  <div class="status">
+    <span><span class="pill" id="conn" data-state="disconnected">connecting</span></span>
+    <span class="who">stream <span class="mono" id="stat-stream">—</span></span>
+    <span class="age" id="last-age" data-state="unknown">last event unknown</span>
+  </div>
+
+  <section class="band" id="band" data-state="loading" aria-label="summary">
+    <div class="band-top">
+      <div class="totals">
+        <span class="big mono" id="sum-total">—</span>
+        <span class="unit" id="sum-unit">events · last 24 h</span>
+        <span class="sep" aria-hidden="true">|</span>
+        <span class="unit"><span class="mono" id="sum-rate">—</span> <span id="sum-rate-label">events / min avg</span></span>
+        <span class="unit" id="sum-viewers-wrap" hidden><span class="mono" id="sum-viewers">—</span> viewers</span>
+      </div>
+      <div class="window" id="window" role="group" aria-label="summary window">
+        <button type="button" data-window="day" aria-pressed="true">24 h</button>
+        <button type="button" data-window="hour" aria-pressed="false">hour</button>
+        <button type="button" data-window="session" aria-pressed="false">session</button>
+        <button type="button" id="refresh" title="ask the summary endpoint again now">↻ refresh</button>
+      </div>
+    </div>
+
+    <div class="band-grid">
+      <ul class="types" id="sum-types" aria-label="events by type"></ul>
+      <div class="gifts">
+        <h2 id="gift-title">gifts by diamonds</h2>
+        <table class="gift" aria-labelledby="gift-title">
+          <thead>
+            <tr>
+              <th scope="col">gift</th>
+              <th scope="col">count</th>
+              <th scope="col">diamonds</th>
+            </tr>
+          </thead>
+          <tbody id="gift-rows"></tbody>
+        </table>
+        <p class="ghost" id="gift-empty" hidden>No gifts in this window.</p>
+        <p class="ghost" id="gift-more" hidden></p>
+      </div>
+    </div>
+
+    <p class="band-msg" id="band-msg">Loading the summary…</p>
+  </section>
 
   <p class="empty" id="empty"><strong>No events yet.</strong><span id="empty-why"></span></p>
 
@@ -223,6 +424,7 @@
 
   <div class="foot">
     <span>history: <span class="mono" id="stat-backfill">0</span> from <span class="mono">/api/events</span></span>
+    <span>seen by this page: <span class="mono" id="stat-seen">0</span></span>
     <span>kept: <span class="mono" id="stat-kept">0</span> / 500 rows</span>
   </div>
 
@@ -243,6 +445,36 @@
     /* Same ladder the tunnel uses; a laptop lid closing for an hour must not
        turn into a socket reconnect every second. */
     var BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000];
+
+    /* Summary band. The window labels are said in full in the band header, so
+       "24 h" on the button and "last 24 h" beside the number are the same
+       window, spelled for a glance and for a read. */
+    var WINDOWS = {
+      day: 'last 24 h',
+      hour: 'last hour',
+      session: 'this session'
+    };
+    /* [by_type key, plural label] -- every type is shown, so a row that reads
+       zero is a measurement, not a gap. */
+    var TYPES = [
+      ['like', 'likes'],
+      ['chat', 'chat'],
+      ['gift', 'gifts'],
+      ['follow', 'follows'],
+      ['share', 'shares'],
+      ['subscribe', 'subscribes']
+    ];
+    var GIFT_ROWS = 5;      // keeps the band from pushing the feed off a 700px screen
+    /* Pinned gift. The operator watches Heart Me specifically, so it always
+       reads as the first row of the gifts table wherever diamonds would put it.
+       Exact string, as /api/summary returns it: change this one line to pin a
+       different gift, or to nothing. A window with no Heart Me gifts keeps the
+       table exactly as it was, with no placeholder row. */
+    var PINNED_GIFT = 'Heart Me';
+    var SUMMARY_MS = 30000; // a summary is a view over history, not a live feed
+    var QUIET_MS = 60000;   // 60 s of silence: worth a word
+    var STALE_MS = 300000;  // 5 min: ingest is not merely quiet
+    var SUMMARY_PATH = '/api/overlay/event-summary';
     /* Operator control frames are not events: they carry no viewer and no
        happening, and would otherwise flood the log during a scene change. */
     var CONTROL = {
@@ -262,17 +494,32 @@
     var emptyWhy = document.getElementById('empty-why');
     var selectEl = document.getElementById('stream');
     var connEl = document.getElementById('conn');
-    var countEl = document.getElementById('stat-count');
-    var rateEl = document.getElementById('stat-rate');
     var streamEl = document.getElementById('stat-stream');
+    var seenEl = document.getElementById('stat-seen');
     var backfillEl = document.getElementById('stat-backfill');
     var keptEl = document.getElementById('stat-kept');
     var jumpEl = document.getElementById('jump');
+    var ageEl = document.getElementById('last-age');
+
+    var bandEl = document.getElementById('band');
+    var windowEl = document.getElementById('window');
+    var refreshEl = document.getElementById('refresh');
+    var bandMsgEl = document.getElementById('band-msg');
+    var sumTotalEl = document.getElementById('sum-total');
+    var sumUnitEl = document.getElementById('sum-unit');
+    var sumRateEl = document.getElementById('sum-rate');
+    var sumRateLabelEl = document.getElementById('sum-rate-label');
+    var sumViewersWrap = document.getElementById('sum-viewers-wrap');
+    var sumViewersEl = document.getElementById('sum-viewers');
+    var sumTypesEl = document.getElementById('sum-types');
+    var giftRowsEl = document.getElementById('gift-rows');
+    var giftEmptyEl = document.getElementById('gift-empty');
+    var giftMoreEl = document.getElementById('gift-more');
 
     var model = [];      // { id, ts, type, user, summary } oldest first
     var seen = new Set(); // ids already shown, so a reconnect cannot duplicate
-    var liveAt = [];     // ms timestamps of live rows, for events/min
-    var sessionCount = 0;
+    var lastLiveAt = 0;   // ms a socket frame last arrived; covers frames with no timestamp
+    var sessionCount = 0; // every row this page has taken in, backfill included
     var backfillCount = 0;
 
     var socket = null;
@@ -331,8 +578,11 @@
         if (typeof window.giftDiamonds === 'function') {
           diamonds = num(window.giftDiamonds(d)) * count;
         }
+        /* "1 diamond", not "1 diamonds": a one-diamond gift is common (Heart
+           Me is one) and the plural on a single unit reads as a bug. */
         return name + ' \u00d7' + count +
-          (diamonds ? ' \u00b7 ' + diamonds.toLocaleString('en-US') + ' diamonds' : '');
+          (diamonds ? ' \u00b7 ' + diamonds.toLocaleString('en-US') +
+            (diamonds === 1 ? ' diamond' : ' diamonds') : '');
       }
       if (type === 'follow') return 'followed';
       if (type === 'share') return 'shared the stream';
@@ -435,17 +685,12 @@
       paintEmpty();
     }
 
+    /* Counts rows, not frames. Both of these describe the page itself; the
+       numbers that describe the stream are in the summary band. */
     function counters() {
-      countEl.textContent = String(sessionCount);
       keptEl.textContent = String(model.length);
+      seenEl.textContent = String(sessionCount);
       backfillEl.textContent = String(backfillCount);
-      var cutoff = Date.now() - 60000;
-      var recent = 0;
-      for (var i = liveAt.length - 1; i >= 0; i--) {
-        if (liveAt[i] < cutoff) break;
-        recent += 1;
-      }
-      rateEl.textContent = String(recent);
     }
 
     /* --------------------------------------------------------------- append */
@@ -493,10 +738,11 @@
         lastTs = Number(entry.ts) || lastTs;
         model.push(entry);
         added += 1;
-        if (animate) {
-          sessionCount += 1;
-          liveAt.push(Date.now());
-        }
+        /* Backfill counts too. It is the same stored event either way, and the
+           old counter only moved on socket frames, so a quiet minute with 200
+           rows on screen read as "0 events this session". */
+        sessionCount += 1;
+        if (animate) lastLiveAt = Date.now();
       }
       if (!added) return 0;
       if (needsSort) {
@@ -511,12 +757,14 @@
       trim();
       if (animate && atBottom) follow();
       counters();
+      paintAge();
       return added;
     }
 
     /* -------------------------------------------------------------- history */
 
     var backfillToken = 0;
+    var firstLoad = true;
     function backfill() {
       var token = ++backfillToken;
       var url = '/api/events?limit=' + BACKFILL +
@@ -530,11 +778,13 @@
           if (token !== backfillToken) return; // a newer stream was chosen
           var list = Array.isArray(rows) ? rows.slice() : [];
           list.reverse(); // the API answers newest-first; a log reads oldest-first
-          // Sample the position BEFORE rows land: on the first load the page is
-          // short, so this is true and the log opens on the newest row below.
-          // A reconnect backfill while the operator is reading history leaves
-          // their scroll alone.
-          var stickToBottom = nearBottom();
+          // Sample the position BEFORE rows land. A reconnect backfill while
+          // the operator is reading history leaves their scroll alone, and the
+          // first load stays where it started: at the top, on the summary band.
+          // The feed is a scroll away and the "↓ newest" button says so; the
+          // three questions this page exists to answer are all above it.
+          var stickToBottom = nearBottom() && !firstLoad;
+          firstLoad = false;
           var added = merge(list, false) || 0;
           if (added) {
             // merge() already recomputed the counters, but this increment lands
@@ -554,39 +804,70 @@
 
     /* -------------------------------------------------------------- streams */
 
-    function ensureOption(id) {
-      for (var i = 0; i < selectEl.options.length; i++) {
-        if (selectEl.options[i].value === id) return;
-      }
-      var opt = document.createElement('option');
-      opt.value = id;
-      opt.textContent = id;
-      selectEl.appendChild(opt);
-    }
-
     function loadStreams() {
       /* Public read-only list: id + enabled only. The operator route
          (/api/streams) is 404 on this listener, and returning nothing here
          would make the picker decorative. */
-      fetch('/api/overlay/streams', { cache: 'no-store' })
+      return fetch('/api/overlay/streams', { cache: 'no-store' })
         .then(function (res) {
           if (!res.ok) throw new Error('HTTP ' + res.status);
           return res.json();
         })
         .then(function (data) {
           var rows = Array.isArray(data) ? data : [];
-          ensureOption(stream);
+          var enabled = [];
           for (var i = 0; i < rows.length; i++) {
-            if (rows[i] && rows[i].id) ensureOption(rows[i].id);
+            if (rows[i] && rows[i].id && rows[i].enabled) enabled.push(rows[i].id);
           }
-          selectEl.value = stream;
+          return enabled;
         })
-        .catch(function () {
-          /* Even the public list can fail on a cold box. Keep the page usable
-             for the stream in the URL instead of dying. */
-          ensureOption(stream);
-          selectEl.value = stream;
+        .catch(function (err) {
+          /* Even the public list can fail on a cold box. The feed still works
+             unscoped; only the picker is poorer. */
+          console.warn('[events] stream list failed:', err);
+          return [];
         });
+    }
+
+    /* Only enabled streams, plus one explicit "all streams". The picker used to
+       list `default`, a disabled and empty row: an option with nothing behind
+       it is a dead end, not a choice. */
+    function applyStreams(enabled) {
+      selectEl.replaceChildren();
+      var all = document.createElement('option');
+      all.value = 'all';
+      all.textContent = 'all streams';
+      selectEl.appendChild(all);
+      for (var i = 0; i < enabled.length; i++) {
+        var opt = document.createElement('option');
+        opt.value = enabled[i];
+        opt.textContent = enabled[i];
+        selectEl.appendChild(opt);
+      }
+
+      if (params.get('stream')) {
+        /* An explicit ?stream= is honoured exactly, even when that stream is
+           disabled: the URL is the operator's instruction. Label it instead of
+           hiding it. */
+        if (stream !== 'all' && enabled.indexOf(stream) === -1) {
+          var extra = document.createElement('option');
+          extra.value = stream;
+          extra.textContent = stream + ' (disabled)';
+          selectEl.appendChild(extra);
+        }
+      } else {
+        /* No choice in the URL: follow the stream that is actually ingesting,
+           not the empty `default` row and not the whole table. */
+        stream = enabled.length ? enabled[0] : 'all';
+        try {
+          var url = new URL(window.location.href);
+          url.searchParams.set('stream', stream);
+          window.history.replaceState(null, '', url);
+        } catch (e) { /* replaceState is a nicety, not a requirement */ }
+      }
+
+      streamEl.textContent = stream;
+      selectEl.value = stream;
     }
 
     function switchTo(next) {
@@ -600,17 +881,276 @@
 
       model = [];
       seen = new Set();
-      liveAt = [];
       sessionCount = 0;
       backfillCount = 0;
       logEl.replaceChildren();
+      summaryOk = false;
+      summaryAt = 0;
+      summaryLastAt = 0;
+      lastLiveAt = 0;
+      bandEl.dataset.state = 'loading';
+      bandMsgEl.textContent = 'Loading the summary…';
+      bandMsgEl.hidden = false;
       paintEmpty();
       counters();
+      paintAge();
       backfill();
+      refreshSummary();
     }
 
     selectEl.addEventListener('change', function () {
       switchTo(selectEl.value);
+    });
+
+    /* ------------------------------------------------------------- liveness */
+
+    /* Stored timestamps come back as seconds from the API and milliseconds from
+       a browser clock, the same ambiguity clock() already resolves per row. */
+    function msFromStamp(stamp) {
+      var ms = Number(stamp);
+      if (!isFinite(ms) || ms <= 0) return 0;
+      return ms < 1e11 ? ms * 1000 : ms;
+    }
+
+    function ageWords(ms) {
+      var s = Math.floor(ms / 1000);
+      if (s < 1) return 'now';
+      if (s < 60) return s + 's';
+      if (s < 3600) return Math.floor(s / 60) + 'm';
+      if (s < 86400) return Math.floor(s / 3600) + 'h';
+      return Math.floor(s / 86400) + 'd';
+    }
+
+    /* One line, three states, recomputed every second:
+           fresh  (< 1 min)   last event 3s ago
+           quiet  (1-5 min)   last event 4m ago · quiet
+           stale  (>= 5 min)  last event 22m ago · nothing arriving
+       With no event on record it says "last event unknown", not "0s ago": a
+       page that has never seen a row must not look like a busy one. */
+    function paintAge() {
+      var newestRow = model.length ? msFromStamp(model[model.length - 1].ts) : 0;
+      var at = Math.max(summaryLastAt, newestRow, lastLiveAt);
+      if (!at) {
+        if (ageEl.dataset.state !== 'unknown') ageEl.dataset.state = 'unknown';
+        if (ageEl.textContent !== 'last event unknown') {
+          ageEl.textContent = 'last event unknown';
+        }
+        if (ageEl.title) ageEl.removeAttribute('title');
+        return;
+      }
+      var age = Math.max(0, Date.now() - at);
+      var state = age >= STALE_MS ? 'stale' : (age >= QUIET_MS ? 'quiet' : 'fresh');
+      var text = 'last event ' + ageWords(age) + ' ago';
+      if (state === 'quiet') text += ' \u00b7 quiet';
+      if (state === 'stale') text += ' \u00b7 nothing arriving';
+      if (ageEl.dataset.state !== state) ageEl.dataset.state = state;
+      if (ageEl.textContent !== text) ageEl.textContent = text;
+      var stamp = 'newest event on record at ' + clock(at);
+      if (ageEl.title !== stamp) ageEl.title = stamp;
+    }
+
+    /* -------------------------------------------------------------- summary */
+
+    /* The band is a view over stored history from one endpoint. It is asked
+       once on load, on every stream or window change, on demand, and every
+       30 s while the tab is visible -- never per event. */
+    var summaryWindow = 'day';
+    var summaryToken = 0;   // only the newest question may paint
+    var summaryOk = false;  // a real answer is on screen for this stream+window
+    var summaryAt = 0;      // ms of that answer
+    var summaryLastAt = 0;  // ms of the newest event the endpoint reported
+
+    function fmtInt(value) {
+      return Number(value).toLocaleString('en-US');
+    }
+
+    function errText(err) {
+      return (err && err.message) || 'request failed';
+    }
+
+    /* A count is a measurement only when it is a real, non-negative number.
+       Anything else is unknown, and unknown is never painted as 0. */
+    function readCount(value) {
+      if (typeof value !== 'number' || !isFinite(value) || value < 0) return null;
+      return Math.trunc(value);
+    }
+
+    /* All streams means no stream parameter, exactly as /api/events reads it. */
+    function summaryUrl() {
+      var query = SUMMARY_PATH + '?window=' + encodeURIComponent(summaryWindow);
+      if (stream && stream !== 'all') query += '&stream=' + encodeURIComponent(stream);
+      return query;
+    }
+
+    function renderTypes(byType) {
+      var map = byType && typeof byType === 'object' ? byType : null;
+      sumTypesEl.replaceChildren();
+      for (var i = 0; i < TYPES.length; i++) {
+        var li = document.createElement('li');
+        var label = document.createElement('span');
+        label.className = 't';
+        label.textContent = TYPES[i][1];
+        var count = document.createElement('span');
+        count.className = 'n mono';
+        var n = map ? readCount(map[TYPES[i][0]]) : null;
+        /* A type the endpoint did not mention counted zero; a missing by_type
+           block is unknown. The two must not look alike. */
+        count.textContent = n !== null ? fmtInt(n) : (map ? '0' : '\u2014');
+        li.appendChild(label);
+        li.appendChild(count);
+        sumTypesEl.appendChild(li);
+      }
+    }
+
+    /* Gift names are viewer-supplied: textContent only, never markup. */
+    function renderGifts(gifts) {
+      var list = [];
+      if (Array.isArray(gifts)) {
+        for (var i = 0; i < gifts.length; i++) {
+          var g = gifts[i];
+          if (!g || typeof g !== 'object') continue;
+          var name = clip(g.name, 40);
+          if (!name) continue;
+          list.push({
+            name: name,
+            count: readCount(g.count) || 0,
+            diamonds: readCount(g.diamonds) || 0
+          });
+        }
+      }
+      /* Heart Me is pinned first; everything else stays diamonds desc, then
+         count desc. The pin moves an existing entry, so it is never doubled:
+         inside the top five it just moves up, outside it takes slot one and the
+         fifth row falls through to "+ N more". */
+      list.sort(function (a, b) {
+        return (b.diamonds - a.diamonds) || (b.count - a.count) || 0;
+      });
+      for (var p = 0; p < list.length; p++) {
+        if (list[p].name === PINNED_GIFT) {
+          if (p > 0) list.unshift(list.splice(p, 1)[0]);
+          break;
+        }
+      }
+
+      giftRowsEl.replaceChildren();
+      var shown = Math.min(list.length, GIFT_ROWS);
+      for (var j = 0; j < shown; j++) {
+        var tr = document.createElement('tr');
+        var cells = [
+          { cls: 'name', text: list[j].name },
+          { cls: 'num mono', text: fmtInt(list[j].count) },
+          { cls: 'num mono', text: fmtInt(list[j].diamonds) }
+        ];
+        for (var k = 0; k < cells.length; k++) {
+          var td = document.createElement('td');
+          td.className = cells[k].cls;
+          td.textContent = cells[k].text;
+          tr.appendChild(td);
+        }
+        giftRowsEl.appendChild(tr);
+      }
+
+      giftEmptyEl.hidden = list.length > 0;
+      var more = list.length - shown;
+      giftMoreEl.hidden = more <= 0;
+      if (more > 0) {
+        giftMoreEl.textContent = '+ ' + more + ' more gift ' +
+          (more === 1 ? 'type' : 'types') + ' \u00b7 the feed has every row';
+      }
+    }
+
+    function renderSummary(data) {
+      var total = readCount(data.total);
+      if (total === null) throw new Error('summary has no total');
+
+      sumTotalEl.textContent = fmtInt(total);
+      sumUnitEl.textContent = 'events \u00b7 ' + WINDOWS[summaryWindow];
+      sumRateEl.title = 'average events per minute across ' + WINDOWS[summaryWindow];
+
+      /* Rate from the window the endpoint actually measured, never from frames
+         this page happened to catch. */
+      var since = msFromStamp(data.window && data.window.since);
+      var until = msFromStamp(data.window && data.window.until) || Date.now();
+      if (since && until > since) {
+        var rate = total / ((until - since) / 60000);
+        sumRateEl.textContent = rate >= 10
+          ? fmtInt(Math.round(rate))
+          : (Math.round(rate * 10) / 10).toFixed(1);
+        sumRateLabelEl.textContent = 'events / min avg';
+      } else {
+        sumRateEl.textContent = '\u2014';
+        sumRateLabelEl.textContent = 'events / min, window unknown';
+      }
+
+      var viewers = readCount(data.unique_viewers);
+      sumViewersWrap.hidden = viewers === null;
+      if (viewers !== null) sumViewersEl.textContent = fmtInt(viewers);
+
+      renderTypes(data.by_type);
+      renderGifts(data.gifts);
+
+      bandEl.dataset.state = 'ready';
+      bandMsgEl.hidden = true;
+    }
+
+    function refreshSummary() {
+      var token = ++summaryToken;
+      var target = summaryUrl();
+      return fetch(target, { cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          if (token !== summaryToken) return; // a newer question was asked
+          if (!data || typeof data !== 'object') throw new Error('not an object');
+          summaryLastAt = msFromStamp(data.last_event_at);
+          renderSummary(data);
+          summaryOk = true;
+          summaryAt = Date.now();
+          paintAge();
+        })
+        .catch(function (err) {
+          if (token !== summaryToken) return;
+          console.warn('[events] summary failed:', target, errText(err));
+          /* No fake zeros. Before the first answer the band says it has
+             nothing; after one, it keeps that answer and dates it. */
+          if (!summaryOk) {
+            bandEl.dataset.state = 'error';
+            bandMsgEl.textContent = 'Summary unavailable \u2014 ' + SUMMARY_PATH +
+              ' did not answer (' + errText(err) + '). The feed below is live.';
+          } else {
+            bandMsgEl.textContent = 'Summary refresh failed (' + errText(err) +
+              '). Showing the answer from ' + clock(summaryAt) + '.';
+          }
+          bandMsgEl.hidden = false;
+        });
+    }
+
+    windowEl.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest
+        ? ev.target.closest('button[data-window]')
+        : null;
+      if (!btn || !windowEl.contains(btn)) return;
+      var next = btn.getAttribute('data-window');
+      if (!WINDOWS[next] || next === summaryWindow) return;
+      summaryWindow = next;
+      var buttons = windowEl.querySelectorAll('button[data-window]');
+      for (var i = 0; i < buttons.length; i++) {
+        buttons[i].setAttribute('aria-pressed', buttons[i] === btn ? 'true' : 'false');
+      }
+      /* A new window is a different question; the previous numbers answered a
+         different one and must not sit under the new label. */
+      summaryOk = false;
+      summaryAt = 0;
+      bandEl.dataset.state = 'loading';
+      bandMsgEl.textContent = 'Loading the summary…';
+      bandMsgEl.hidden = false;
+      refreshSummary();
+    });
+
+    refreshEl.addEventListener('click', function () {
+      refreshSummary();
     });
 
     /* -------------------------------------------------------------- socket */
@@ -715,26 +1255,35 @@
     });
 
     window.setInterval(function () {
-      /* One pass a second keeps the rate honest and drops aged timestamps. */
-      var cutoff = Date.now() - 60000;
-      var keep = 0;
-      for (var i = 0; i < liveAt.length; i++) {
-        if (liveAt[i] >= cutoff) liveAt[keep++] = liveAt[i];
-      }
-      liveAt.length = keep;
-      rateEl.textContent = String(keep);
+      paintAge();
       jumpEl.hidden = nearBottom();
     }, 1000);
 
+    /* Every 30 s, and only while someone can see it: a hidden tab asking for
+       a summary nobody reads is load for nothing. Coming back refreshes at
+       once so the first thing seen is not a 20-minute-old answer. */
+    window.setInterval(function () {
+      if (!document.hidden) refreshSummary();
+    }, SUMMARY_MS);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden) refreshSummary();
+    });
+
     streamEl.textContent = stream;
-    ensureOption(stream);
-    selectEl.value = stream;
-    loadStreams();
     paintEmpty();
     counters();
-    backfill();
-    connect();
+    paintAge();
+    /* The stream is settled before the first read: with no ?stream= the picker
+       decides which enabled stream to follow, and asking for history or a
+       socket before that would scope them to the wrong thing. */
+    loadStreams().then(function (enabled) {
+      applyStreams(enabled);
+      backfill();
+      refreshSummary();
+      connect();
+    });
   })();
 </script>
+<script src="/overlays/admin-nav.js" defer></script>
 </body>
 </html>
