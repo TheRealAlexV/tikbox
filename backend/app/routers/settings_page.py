@@ -47,6 +47,10 @@ STATE_LABELS = {
     "connected": ("Live", "ok"),
     "connecting": ("Connecting", "wait"),
     "backoff": ("Retrying", "warn"),
+    # An absorbed library throw: the ingest daemon caught it and kept the
+    # connection, so this is a report, not an outage. The copy must not read
+    # as "down" — nothing was torn down or reconnected.
+    "suspect": ("Suspect (absorbed library error, connection kept)", "warn"),
     "budget_exhausted": ("Budget spent", "bad"),
     "stopped": ("Stopped", "off"),
     "unknown": ("No report yet", "off"),
@@ -659,6 +663,7 @@ def render_page(request, session: dict) -> str:
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+<div id="admin-nav"></div>
 <header class="masthead">
   <div>
     <p class="kicker">TikBox / operator</p>
@@ -737,6 +742,7 @@ def render_page(request, session: dict) -> str:
 
 <script type="application/json" id="boot">{boot_json}</script>
 <script>{_JS}</script>
+<script src="/overlays/admin-nav.js" defer></script>
 </body>
 </html>
 """
@@ -810,6 +816,9 @@ _CSS = """
     }
     .jump a:hover { border-bottom-color: currentColor; }
     main { max-width: 78rem; margin: 0 auto; }
+    /* The shared admin nav (frontend/overlays/admin-nav.js) aligns its links to
+       this page's own column instead of the window edge. */
+    #admin-nav { --an-width: 78rem; }
     section { padding: 2.4rem 0 0.4rem; }
     .sechead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.4rem 1rem; }
     .sechead h2 { margin: 0.2rem 0 0; font-size: clamp(1.25rem, 3vw, 1.5rem); letter-spacing: -0.015em; font-weight: 640; }

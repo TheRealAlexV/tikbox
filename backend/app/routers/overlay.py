@@ -293,6 +293,140 @@ async def overlay_leaderboard(
     }
 
 
+# -------------------------------------------------------------
+# Event log summary
+#
+# The event log page shows a feed. This answers the question the operator
+# actually reads it for: how much happened in a window, per type, per gift and
+# per chatter, without making them add rows up by eye.
+# -------------------------------------------------------------
+
+#: Rolling window length in seconds, measured back from the request instant.
+EVENT_SUMMARY_WINDOWS = {"hour": 3600.0, "session": 8 * 3600.0, "day": 24 * 3600.0}
+
+# A gift row's diamond count is JSON in raw_payload. Only a real JSON number is
+# a count: a missing value stays NULL (SUM ignores it), a text value is dropped
+# rather than coerced, and the nested CASE keeps json_type/json_extract off a
+# payload that is not valid JSON at all. Nothing here invents a number.
+_GIFT_DIAMONDS = (
+    "CASE WHEN json_valid(raw_payload) THEN "
+    "CASE WHEN json_type(raw_payload, '$.data.diamond_count') "
+    "IN ('integer', 'real') "
+    "THEN json_extract(raw_payload, '$.data.diamond_count') ELSE NULL END "
+    "END"
+)
+_GIFT_NAME = (
+    "CASE WHEN json_valid(raw_payload) "
+    "THEN json_extract(raw_payload, '$.data.gift_name') END"
+)
+
+# A like frame's cumulative room total (`total_likes` in raw_payload, fed by
+# `WebcastLikeMessage.total`). Same rule as the gift diamonds: only a real JSON
+# number counts, so a text value is dropped rather than coerced, and json_* stay
+# off a payload that is not valid JSON. MAX over the window is the true room
+# total at the end of it because the source total only grows; a 0 means "no
+# total on any frame" (every pre-fix row stored 0), not "the room had 0 likes".
+_LIKE_TOTAL = (
+    "CASE WHEN json_valid(raw_payload) THEN "
+    "CASE WHEN json_type(raw_payload, '$.data.total_likes') "
+    "IN ('integer', 'real') "
+    "THEN json_extract(raw_payload, '$.data.total_likes') ELSE NULL END "
+    "END"
+)
+
+
+@router.get("/api/overlay/event-summary")
+async def overlay_event_summary(
+    stream: str | None = Query(None),
+    window: str = Query("day", pattern="^(day|hour|session)$"),
+):
+    """Aggregate one stream's event log over a rolling window. Public read.
+
+    An absent ``stream`` resolves to the first enabled stream (see
+    ``_resolve_stream``); an unknown id 404s with the same message as every
+    other overlay read.
+
+    Every query below is bounded by ``stream_id`` and ``timestamp`` (and, for
+    the per-gift and per-chatter tables, ``event_type``), which the events
+    indexes in db.py cover -- the summary never scans the table per row.
+    """
+    sid = _resolve_stream(stream)
+    until = time.time()
+    since = until - EVENT_SUMMARY_WINDOWS[window]
+    bounds = (sid, since, until)
+
+    with get_connection() as conn:
+        by_type = {
+            row["event_type"]: int(row["count"])
+            for row in conn.execute(
+                "SELECT event_type, COUNT(*) AS count FROM events "
+                "WHERE stream_id = ? AND timestamp >= ? AND timestamp <= ? "
+                "GROUP BY event_type",
+                bounds,
+            )
+        }
+        last_event_at = conn.execute(
+            "SELECT MAX(timestamp) AS last FROM events "
+            "WHERE stream_id = ? AND timestamp >= ? AND timestamp <= ?",
+            bounds,
+        ).fetchone()["last"]
+        unique_viewers = conn.execute(
+            "SELECT COUNT(DISTINCT user_id) AS viewers FROM events "
+            "WHERE stream_id = ? AND timestamp >= ? AND timestamp <= ?",
+            bounds,
+        ).fetchone()["viewers"]
+        likes_total = conn.execute(
+            f"SELECT MAX({_LIKE_TOTAL}) AS max_total FROM events "
+            "WHERE stream_id = ? AND timestamp >= ? AND timestamp <= ? "
+            "AND event_type = 'like'",
+            bounds,
+        ).fetchone()["max_total"]
+        gift_rows = conn.execute(
+            f"SELECT {_GIFT_NAME} AS name, COUNT(*) AS count, "
+            f"COALESCE(SUM({_GIFT_DIAMONDS}), 0) AS diamonds FROM events "
+            "WHERE stream_id = ? AND timestamp >= ? AND timestamp <= ? "
+            "AND event_type = 'gift' "
+            "GROUP BY name "
+            "ORDER BY diamonds DESC, count DESC, name ASC LIMIT 25",
+            bounds,
+        ).fetchall()
+        chatter_rows = conn.execute(
+            "SELECT COALESCE(NULLIF(TRIM(username), ''), user_id, '') AS user, "
+            "COUNT(*) AS count FROM events "
+            "WHERE stream_id = ? AND timestamp >= ? AND timestamp <= ? "
+            "AND event_type = 'chat' "
+            "GROUP BY user ORDER BY count DESC, user ASC LIMIT 10",
+            bounds,
+        ).fetchall()
+
+    return {
+        "stream_id": sid,
+        "window": {"kind": window, "since": since, "until": until},
+        "total": sum(by_type.values()),
+        "last_event_at": last_event_at,
+        "by_type": by_type,
+        # Room-wide like total at the end of the window, from the frames'
+        # cumulative `total` — NOT a sum of increments and not a frame count
+        # (`by_type.like` stays the number of like FRAMES). None means no frame
+        # carried a usable total; pre-fix rows all carried 0, so they read as
+        # unknown rather than as a real 0.
+        "likes_total": int(likes_total) if likes_total else None,
+        "gifts": [
+            {
+                "name": row["name"],
+                "count": int(row["count"]),
+                "diamonds": int(row["diamonds"]),
+            }
+            for row in gift_rows
+        ],
+        "unique_viewers": int(unique_viewers),
+        "top_chatters": [
+            {"user": row["user"], "count": int(row["count"])}
+            for row in chatter_rows
+        ],
+    }
+
+
 @router.post("/api/overlay/leaderboard/reset", dependencies=[Depends(require_admin)])
 async def overlay_leaderboard_reset(
     stream: str = Query("default"),

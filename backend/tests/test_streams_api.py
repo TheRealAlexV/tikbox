@@ -89,6 +89,8 @@ def test_list_includes_default_and_never_returns_a_key(client):
         "next_allowed_at",
         "last_failure_class",
         "budget_exhausted",
+        "dropped_messages",
+        "dropped_by_method",
     }
     assert "euler_api_key" not in _public_text(response)
 

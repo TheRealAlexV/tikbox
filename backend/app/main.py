@@ -38,6 +38,7 @@ from .routers import (
     index,
     settings,
     streams,
+    admin_nav,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -125,6 +126,7 @@ def create_app() -> FastAPI:
 
     # Register routers
     application.include_router(index.router)  # front door at "/" - operator index
+    application.include_router(admin_nav.router)  # GET /admin-nav, the nav's source of truth
     application.include_router(health.router)
     application.include_router(events.router)
     application.include_router(events.page_router)  # operator event log at /events

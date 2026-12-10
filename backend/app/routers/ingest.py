@@ -80,6 +80,16 @@ class StreamStatusRegistry:
                 str(row["last_failure_class"])[:32] if row.get("last_failure_class") else None
             )
             entry["budget_exhausted"] = bool(row.get("budget_exhausted"))
+            # Frames the daemon's vendored library shim dropped, and the split by
+            # message method. Optional: a daemon older than this field simply
+            # reports None/empty, which the snapshot surfaces as zero.
+            dropped = row.get("dropped_messages")
+            entry["dropped_messages"] = int(dropped) if isinstance(dropped, (int, float)) else None
+            by_method = row.get("dropped_by_method")
+            entry["dropped_by_method"] = (
+                {str(k): int(v) for k, v in by_method.items() if isinstance(v, (int, float))}
+                if isinstance(by_method, dict) else {}
+            )
             entry["reported_at"] = time.time()
             # A row the daemon marked ``stopped=True`` is one it has just taken
             # down: disabled, deleted, or backed out of. Keeping its old state
@@ -103,6 +113,8 @@ class StreamStatusRegistry:
             "next_allowed_at": row.get("next_allowed_at"),
             "last_failure_class": row.get("last_failure_class"),
             "budget_exhausted": row.get("budget_exhausted", False),
+            "dropped_messages": row.get("dropped_messages"),
+            "dropped_by_method": row.get("dropped_by_method", {}),
         }
 
     def snapshot_all(self) -> list:

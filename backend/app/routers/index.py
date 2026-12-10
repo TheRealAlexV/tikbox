@@ -86,6 +86,9 @@ _STYLE = """
       line-height: 1.55;
     }
     main { max-width: 44rem; margin: 0 auto; }
+    /* The shared admin nav (frontend/overlays/admin-nav.js) aligns its links to
+       this page's own column instead of the window edge. */
+    #admin-nav { --an-width: 44rem; }
     h1 {
       margin: 0;
       font-size: clamp(2rem, 6vw, 2.5rem);
@@ -251,6 +254,7 @@ def _render_page(version: str, state: str, uptime: str, streams: list[tuple[str,
 <style>{_STYLE}</style>
 </head>
 <body>
+<div id="admin-nav"></div>
 <main>
   <h1>TikBox</h1>
   <p class="tagline">Live stream control for the TikTok rig.</p>
@@ -275,6 +279,7 @@ def _render_page(version: str, state: str, uptime: str, streams: list[tuple[str,
 {groups}
   <footer>Control lives on the Stream Deck. This page is read-only.</footer>
 </main>
+<script src="/overlays/admin-nav.js" defer></script>
 </body>
 </html>
 """

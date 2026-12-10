@@ -210,6 +210,21 @@ def init_db(db_path: str = DB_PATH) -> None:
                 "ALTER TABLE events ADD COLUMN stream_id TEXT NOT NULL DEFAULT 'default'"
             )
 
+        # events indexes for the windowed reads: /api/overlay/event-summary
+        # filters on (stream_id, timestamp) for totals and viewers, and on
+        # (stream_id, event_type, timestamp) for the gift and chatter tables.
+        # Without them each summary is a full scan of a table that grows with
+        # every like and comment. IF NOT EXISTS: created on the next start of
+        # an existing database without needing a schema-version bump.
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_events_stream_time "
+            "ON events (stream_id, timestamp)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_events_stream_type_time "
+            "ON events (stream_id, event_type, timestamp)"
+        )
+
         # Schema version, so the next migration can read where it is instead of
         # inferring it from column probes. Never downgrade a newer value.
         # A database created fresh at the current shape is already at 8, the
