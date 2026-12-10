@@ -133,7 +133,7 @@
       align-items: baseline;
       justify-content: space-between;
       gap: 0.4rem 1rem;
-      padding: 0.55rem 0.8rem 0.5rem;
+      padding: 0.38rem 0.8rem 0.34rem;
       border-bottom: 1px solid var(--rule);
     }
     .totals {
@@ -178,20 +178,25 @@
 
     .band-grid {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr);
+      /* The gift table is the wide one now that it holds two triplets a row;
+         the six counts are short and need the narrower side. */
+      grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr);
     }
     .band[data-state="loading"] .band-grid,
     .band[data-state="error"] .band-grid { display: none; }
     .band[data-state="loading"] .band-room,
     .band[data-state="error"] .band-room { display: none; }
 
+    /* Two columns of three, not three of two: beside a three-row gift table a
+       two-row list left a dead block of paper with nothing in it, and the six
+       counts now sit at the same height as the table they are read against. */
     .types {
       list-style: none;
       margin: 0;
-      padding: 0.5rem 0.8rem 0.55rem;
+      padding: 0;
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-      gap: 0.05rem 0.8rem;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.05rem 0.9rem;
       align-content: start;
     }
     .types li {
@@ -209,7 +214,8 @@
       padding: 0.5rem 0.8rem 0.55rem;
       min-width: 0;
     }
-    .gifts h2 {
+    .gifts h2,
+    .types-col h2 {
       margin: 0 0 0.2rem;
       font-size: 0.6875rem;
       font-weight: 600;
@@ -217,29 +223,58 @@
       text-transform: uppercase;
       color: var(--soft);
     }
+    /* The counts column carries its own caption, which is what fills the paper
+       under six short rows instead of leaving a blank block beside the table. */
+    .types-col { padding: 0.4rem 0.8rem 0.45rem; min-width: 0; }
+    /* Six columns, not three: two gift triplets share a row (see GIFT_COLS),
+       so every type the endpoint reported stays on screen in half the height.
+       Fixed layout plus an ellipsis on the name keeps a long gift name from
+       wrapping and turning one row into two. */
     table.gift {
       width: 100%;
+      table-layout: fixed;
       border-collapse: collapse;
       font-size: 0.8125rem;
     }
     table.gift th {
       text-align: right;
       font-weight: 400;
-      font-size: 0.6875rem;
+      font-size: 0.625rem;
       letter-spacing: 0.06em;
       text-transform: uppercase;
       color: var(--soft);
       padding: 0 0 0.15rem;
+      white-space: nowrap;
     }
-    table.gift th:first-child { text-align: left; }
+    table.gift th:nth-child(1),
+    table.gift th:nth-child(4) { text-align: left; }
+    /* The second triplet is indented like its own cells, so "diamonds" and the
+       next "gift" cannot run together. */
+    table.gift th:nth-child(4) { padding-left: 0.9rem; }
+    /* Wide enough for the widest label ("diamonds") at this size: a fixed
+       column narrower than its header ran the two triplets' labels together. */
+    table.gift th:nth-child(2),
+    table.gift th:nth-child(5),
+    table.gift td:nth-child(2),
+    table.gift td:nth-child(5) { width: 3.4rem; }
+    table.gift th:nth-child(3),
+    table.gift th:nth-child(6),
+    table.gift td:nth-child(3),
+    table.gift td:nth-child(6) { width: 4.4rem; }
     table.gift td {
-      padding: 0.1rem 0 0.12rem;
+      padding: 0.08rem 0 0.1rem;
       border-top: 1px solid var(--rule);
       vertical-align: baseline;
     }
     table.gift tr:first-child td { border-top: 0; }
-    table.gift td.name { overflow-wrap: anywhere; padding-right: 0.6rem; }
-    table.gift td.num { text-align: right; white-space: nowrap; padding-left: 0.6rem; }
+    table.gift td.name {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      padding-right: 0.5rem;
+    }
+    table.gift td.name.split { padding-left: 0.9rem; }
+    table.gift td.num { text-align: right; white-space: nowrap; padding-left: 0.35rem; }
 
     .ghost {
       margin: 0.15rem 0 0;
@@ -506,12 +541,18 @@
     </div>
 
     <div class="band-grid">
-      <ul class="types" id="sum-types" aria-label="events by type"></ul>
+      <div class="types-col">
+        <h2 id="types-title">events by type · this window</h2>
+        <ul class="types" id="sum-types" aria-labelledby="types-title"></ul>
+      </div>
       <div class="gifts">
         <h2 id="gift-title">gifts · Heart Me first, then by diamonds</h2>
         <table class="gift" aria-labelledby="gift-title">
           <thead>
             <tr>
+              <th scope="col">gift</th>
+              <th scope="col">count</th>
+              <th scope="col">diamonds</th>
               <th scope="col">gift</th>
               <th scope="col">count</th>
               <th scope="col">diamonds</th>
@@ -576,7 +617,13 @@
       ['share', 'shares'],
       ['subscribe', 'subscribes']
     ];
-    var GIFT_ROWS = 5;      // keeps the band from pushing the feed off a 700px screen
+    /* The gift table runs two triplets to a row (the header repeats), so six
+       gift types cost three rows instead of six. That keeps the band off the
+       feed at 900 x 700 and still shows more types than the five single rows
+       it replaces: nothing a six-or-fewer-gift window reports is hidden behind
+       a "+ N more" line any more. */
+    var GIFT_COLS = 2;
+    var GIFT_SLOTS = GIFT_COLS * 3;
     /* Pinned gift. The operator watches Heart Me specifically, so it always
        reads as the first row of the gifts table wherever diamonds would put it.
        Exact string, as /api/summary returns it: change this one line to pin a
@@ -1050,6 +1097,15 @@
       return Math.floor(s / 86400) + 'd';
     }
 
+    /* The whole phrase, so the < 1 s case is a phrase and not a unit: "now"
+       already means there is no gap to measure, and appending " ago" to it is
+       what rendered "last event now ago". Every caller that says when
+       something happened goes through here. */
+    function agePhrase(ms) {
+      if (Math.floor(ms / 1000) < 1) return 'just now';
+      return ageWords(ms) + ' ago';
+    }
+
     /* One line, three states, recomputed every second:
            fresh  (< 1 min)   last event 3s ago
            quiet  (1-5 min)   last event 4m ago · quiet
@@ -1069,7 +1125,7 @@
       }
       var age = Math.max(0, Date.now() - at);
       var state = age >= STALE_MS ? 'stale' : (age >= QUIET_MS ? 'quiet' : 'fresh');
-      var text = 'last event ' + ageWords(age) + ' ago';
+      var text = 'last event ' + agePhrase(age);
       if (state === 'quiet') text += ' \u00b7 quiet';
       if (state === 'stale') text += ' \u00b7 nothing arriving';
       if (ageEl.dataset.state !== state) ageEl.dataset.state = state;
@@ -1098,14 +1154,58 @@
        and the age is read from the server's own updated_at -- so a feed that
        stopped shows a number that is visibly old, not one that still looks
        live. */
-    var VIEWERS_FRESH_MS = 15000;   // ~5 missed frames at one per 3 s
+    /* How old a count may be and still read "live" is decided against the gap
+       this page actually sees between counts, not against a guess. Two feeds
+       carry the number: a `viewers` socket frame (the room emits one about
+       every 3 s) and the summary read (30 s). A fixed 15 s rule sits between
+       those two cadences, so a page that is only hearing the summary calls a
+       healthy count stale for the half of every 30 s cycle after the 15 s mark
+       -- "watching now 43 · live", then "18s ago", then "live" again. 15 s is
+       the floor, 2.5 missed updates is the rule, and a minute is the ceiling
+       so a feed that has actually stopped cannot read live for long. */
+    var VIEWERS_FRESH_MS = 15000;    // floor: 3 s frames, five missed
+    var VIEWERS_FRESH_MAX_MS = 60000; // ceiling: a dead feed still goes stale
     var VIEWERS_NOW_MS = 120000;    // 2 min: the count is history, and says so
     var viewers = {
       count: null,     // concurrent viewers, or null when there is no count
       peak: null,      // session peak reported with it, or null
       at: 0,           // ms the newest count is from (the server's clock)
+      gaps: [],        // the last few gaps between counts that moved, in ms
       missing: ''      // why there is no count, once something answered without one
     };
+
+    /* Only a count that moved counts as a cadence sample: a dead room keeps
+       answering the summary with the same updated_at, and treating those
+       repeats as a cadence would keep the badge green over a stopped feed. A
+       gap longer than the ceiling is a pause, not a cadence, so it is dropped
+       rather than letting one resume stretch the window for minutes. */
+    function noteViewersGap(gapMs) {
+      if (!(gapMs > 0) || gapMs > VIEWERS_FRESH_MAX_MS) return;
+      viewers.gaps.push(gapMs);
+      if (viewers.gaps.length > 5) viewers.gaps.shift();
+    }
+
+    /* Median rather than mean: one resume after a pause must not stretch the
+       window on its own. 0 until two counts have arrived, which is when the
+       first gap exists. */
+    function viewersCadenceMs() {
+      if (!viewers.gaps.length) return 0;
+      var sorted = viewers.gaps.slice().sort(function (a, b) { return a - b; });
+      return sorted[sorted.length >> 1];
+    }
+
+    /* No gap measured yet (first 30 s of a page, or a single count): there is
+       nothing to compare against, so the ceiling applies rather than the floor,
+       which is what stopped the first summary-only cycle from going stale at
+       15 s and then recovering. */
+    function viewersFreshMs() {
+      var cadence = viewersCadenceMs();
+      if (!cadence) return VIEWERS_FRESH_MAX_MS;
+      return Math.min(
+        VIEWERS_FRESH_MAX_MS,
+        Math.max(VIEWERS_FRESH_MS, cadence * 2.5)
+      );
+    }
 
     function fmtInt(value) {
       return Number(value).toLocaleString('en-US');
@@ -1167,8 +1267,8 @@
       }
       /* Heart Me is pinned first; everything else stays diamonds desc, then
          count desc. The pin moves an existing entry, so it is never doubled:
-         inside the top five it just moves up, outside it takes slot one and the
-         fifth row falls through to "+ N more". */
+         inside the six shown it just moves up, outside it takes slot one and
+         the sixth type falls through to "+ N more". */
       list.sort(function (a, b) {
         return (b.diamonds - a.diamonds) || (b.count - a.count) || 0;
       });
@@ -1180,19 +1280,29 @@
       }
 
       giftRowsEl.replaceChildren();
-      var shown = Math.min(list.length, GIFT_ROWS);
-      for (var j = 0; j < shown; j++) {
+      var shown = Math.min(list.length, GIFT_SLOTS);
+      /* GIFT_COLS triplets to a row. A short final row is padded with empty
+         cells, or its border stops partway across the table. */
+      for (var j = 0; j < shown; j += GIFT_COLS) {
         var tr = document.createElement('tr');
-        var cells = [
-          { cls: 'name', text: list[j].name },
-          { cls: 'num mono', text: fmtInt(list[j].count) },
-          { cls: 'num mono', text: fmtInt(list[j].diamonds) }
-        ];
-        for (var k = 0; k < cells.length; k++) {
-          var td = document.createElement('td');
-          td.className = cells[k].cls;
-          td.textContent = cells[k].text;
-          tr.appendChild(td);
+        for (var c = 0; c < GIFT_COLS; c++) {
+          var gift = j + c < shown ? list[j + c] : null;
+          var cells = gift
+            ? [
+              { cls: c ? 'name split' : 'name', text: gift.name, title: gift.name },
+              { cls: 'num mono', text: fmtInt(gift.count) },
+              { cls: 'num mono', text: fmtInt(gift.diamonds) }
+            ]
+            : [{ cls: 'name', text: '' }, { cls: 'num mono', text: '' }, { cls: 'num mono', text: '' }];
+          for (var k = 0; k < cells.length; k++) {
+            var td = document.createElement('td');
+            td.className = cells[k].cls;
+            td.textContent = cells[k].text;
+            /* The name is the only cell that can be ellipsised away; the title
+               carries it whole. viewer-supplied either way, never markup. */
+            if (cells[k].title) td.title = cells[k].title;
+            tr.appendChild(td);
+          }
         }
         giftRowsEl.appendChild(tr);
       }
@@ -1245,6 +1355,9 @@
         paintViewers();
         return;
       }
+      /* Both clocks here are the server's own stamps, so this gap carries no
+         skew from the browser clock. */
+      if (viewers.at && at > viewers.at) noteViewersGap(at - viewers.at);
       viewers.count = n;
       viewers.peak = readCount(row.peak);
       viewers.at = at;
@@ -1265,9 +1378,12 @@
        Three honest states and two honest silences:
            pending   never heard            —   no count yet
            unknown   server has no row      unavailable / no viewer count reported
-           fresh     < 15 s                 live
-           quiet     15 s - 2 min           40s ago
-           stale     >= 2 min               3m ago · not updating */
+           fresh     inside one cadence     live
+           quiet     past it, < 2 min       40s ago
+           stale     >= 2 min               3m ago · not updating
+       "One cadence" is 2.5 x the observed gap between counts (15 s floor, 60 s
+       ceiling), so a 30 s summary-only feed stops being called live twice a
+       minute and a 3 s socket feed is still called stale five frames late. */
     function paintViewers() {
       var state;
       var countText;
@@ -1285,20 +1401,24 @@
         }
       } else {
         var age = Math.max(0, Date.now() - viewers.at);
-        state = age < VIEWERS_FRESH_MS
+        state = age < viewersFreshMs()
           ? 'fresh'
           : (age < VIEWERS_NOW_MS ? 'quiet' : 'stale');
         countText = fmtInt(n);
-        ageText = state === 'fresh' ? 'live' : ageWords(age) + ' ago';
+        ageText = state === 'fresh' ? 'live' : agePhrase(age);
         if (state === 'stale') ageText += ' \u00b7 not updating';
       }
       if (nowEl.dataset.state !== state) nowEl.dataset.state = state;
       nowCountEl.classList.toggle('unknown', n === null);
       if (nowCountEl.textContent !== countText) nowCountEl.textContent = countText;
       if (nowAgeEl.textContent !== ageText) nowAgeEl.textContent = ageText;
+      /* The tooltip names the cadence the freshness rule was measured from, so
+         the badge's own timing is inspectable instead of implied. */
+      var cadence = viewersCadenceMs();
       nowEl.title = n === null
         ? 'the concurrent viewer count the room has right now, not a window total'
-        : 'concurrent viewers in the room right now \u2014 not a window total';
+        : 'concurrent viewers in the room right now \u2014 not a window total' +
+          (cadence ? ' \u00b7 a new count arrives about every ' + ageWords(cadence) : '');
       if (viewers.peak === null) {
         nowPeakWrap.hidden = true;
       } else {
@@ -1314,6 +1434,7 @@
       viewers.count = null;
       viewers.peak = null;
       viewers.at = 0;
+      viewers.gaps = [];
       viewers.missing = '';
       paintViewers();
     }
