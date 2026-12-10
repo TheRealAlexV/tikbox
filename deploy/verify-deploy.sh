@@ -533,6 +533,15 @@ else
       echo "   ok   $label (200 JSON)"
     fi
   }
+  # The admin nav manifest: one JSON body on both listeners, but the scheme the
+  # proxy reports selects the link set. On :80 that must be the short one --
+  # /settings 404s here, so a nav that offered it would be a dead link.
+  hjson "plaintext admin nav is JSON" "$HTTP_BASE/admin-nav"
+  if curl -fsS --max-time 10 "$HTTP_BASE/admin-nav" 2>/dev/null | grep -q '"/settings"'; then
+    fail "plaintext admin nav offers /settings, which this listener answers 404"
+  else
+    echo "   ok   plaintext admin nav keeps to the lan set"
+  fi
   hslist() { # label url -- JSON array whose rows carry exactly id+enabled
     local label=$1 url=$2 body rc=0
     body=$(curl -sS --max-time 10 "$url" 2>"$CURL_ERR") || rc=$?
@@ -583,6 +592,9 @@ for row in data:
   # would mean the list left its read-only audience.
   hjson "plaintext overlay stream list" "$HTTP_BASE/api/overlay/streams"
   hslist "plaintext stream list carries only id+enabled" "$HTTP_BASE/api/overlay/streams"
+  # Totals for the event log header. The body is a JSON object; 200 + valid
+  # JSON is the contract, and the POST refusal below proves the method gate.
+  hjson "plaintext event summary" "$HTTP_BASE/api/overlay/event-summary?window=day"
   # Live push for the log. Without this route the page renders history and then
   # stays disconnected; 101 is the pass, and any other code is named in the
   # failure so a 404 (route missing) is distinguishable from a 400/502 (headers
@@ -604,9 +616,12 @@ for row in data:
     -X POST "$HTTP_BASE/api/overlay/visibility"
   hexpect 403 "plaintext refuses POST /api/overlay/streams" \
     -X POST "$HTTP_BASE/api/overlay/streams"
+  hexpect 403 "plaintext refuses POST /api/overlay/event-summary" \
+    -X POST "$HTTP_BASE/api/overlay/event-summary"
   hexpect 403 "plaintext refuses POST /ws" -X POST "$HTTP_BASE/ws"
   hexpect 403 "plaintext refuses POST to an overlay page" \
     -X POST "$HTTP_BASE/overlays/mostlikes"
+  hexpect 403 "plaintext refuses POST /admin-nav" -X POST "$HTTP_BASE/admin-nav"
 fi
 
 if [ "$FAILS" -ne 0 ]; then
