@@ -381,6 +381,15 @@ async def overlay_event_summary(
             "AND event_type = 'like'",
             bounds,
         ).fetchone()["max_total"]
+        # The live count is the only summary field that is not an events
+        # aggregate: it is one row per stream, written by the ingest daemon's
+        # `viewers` frame. None means no frame has arrived in this process yet
+        # -- not a room with zero viewers.
+        viewer_row = conn.execute(
+            "SELECT viewers, peak, total_users, anonymous, updated_at "
+            "FROM stream_viewers WHERE stream_id = ?",
+            (sid,),
+        ).fetchone()
         gift_rows = conn.execute(
             f"SELECT {_GIFT_NAME} AS name, COUNT(*) AS count, "
             f"COALESCE(SUM({_GIFT_DIAMONDS}), 0) AS diamonds FROM events "
@@ -420,6 +429,20 @@ async def overlay_event_summary(
             for row in gift_rows
         ],
         "unique_viewers": int(unique_viewers),
+        # Concurrent viewers, kept out of `total`/`by_type` (it is not an event).
+        # `peak` is the highest count this process has stored for the stream, so
+        # it is window-ish and never reset by a rolling window.
+        "viewers": (
+            {
+                "count": viewer_row["viewers"],
+                "peak": viewer_row["peak"],
+                "total_users": viewer_row["total_users"],
+                "anonymous": viewer_row["anonymous"],
+                "updated_at": viewer_row["updated_at"],
+            }
+            if viewer_row is not None
+            else None
+        ),
         "top_chatters": [
             {"user": row["user"], "count": int(row["count"])}
             for row in chatter_rows

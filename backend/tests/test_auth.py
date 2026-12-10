@@ -499,6 +499,37 @@ def test_ingest_refuses_query_string_token(ingest_token, client):
     assert excinfo.value.code == 1008
 
 
+def test_viewers_frame_requires_the_ingest_token(ingest_token, client):
+    """The viewers path rides /ingest, so it inherits that gate exactly.
+
+    A public caller must not be able to write a viewer count, and the refusal is
+    the same pre-accept 1008 as an event frame -- not a per-frame check after
+    the socket is already open.
+    """
+    import json
+
+    frame = {
+        "type": "viewers",
+        "stream_id": "auth-viewers-probe",
+        "viewers": 99999,
+        "total_users": 1,
+        "anonymous": 0,
+        "timestamp": 1796876945.4,
+    }
+    for headers in ({}, {"Authorization": "Bearer " + ADMIN_TOKEN}):
+        with pytest.raises(WebSocketDisconnect) as excinfo:
+            with client.websocket_connect("/ingest", headers=headers) as ws:
+                ws.send_text(json.dumps(frame))
+        assert excinfo.value.code == 1008
+
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT viewers FROM stream_viewers WHERE stream_id = ?",
+            ("auth-viewers-probe",),
+        ).fetchone()
+    assert row is None
+
+
 # ---------------------------------------------------------------------------
 # Deliberately-open browser-source routes still serve without a token.
 # ---------------------------------------------------------------------------

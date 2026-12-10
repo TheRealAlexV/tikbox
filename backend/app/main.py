@@ -15,7 +15,7 @@ from .config import (
     warn_if_auth_tokens_missing,
 )
 from .auth import bearer_token, verify_ingest_token
-from .db import init_db
+from .db import init_db, record_viewers_in_db
 from .event_bus import event_bus
 from .ingest_monitor import ingest_monitor
 from .ingest_guard import dropped_frame_guard
@@ -217,6 +217,31 @@ def create_app() -> FastAPI:
                     # TikTokEvent (a status frame is not a gift).
                     if isinstance(data, dict) and data.get("type") == "stream_status":
                         ingest.stream_status.apply_report(data.get("streams"))
+                        continue
+                    # The live viewer count also rides this socket but is not an
+                    # event: it is one row per stream in stream_viewers, and it
+                    # is broadcast on /ws so the page updates without polling.
+                    if isinstance(data, dict) and data.get("type") == "viewers":
+                        try:
+                            row = record_viewers_in_db(data)
+                        except Exception as exc:
+                            # A bad frame or a locked database must not close the
+                            # ingest socket: every other stream shares it.
+                            logger.error(f"Could not record viewers frame: {exc}")
+                            continue
+                        if row is not None:
+                            ingest_monitor.on_event()
+                            await event_bus.broadcast(
+                                {
+                                    "type": "viewers",
+                                    "stream_id": data.get("stream_id") or "default",
+                                    "count": row["viewers"],
+                                    "peak": row["peak"],
+                                    "total_users": row["total_users"],
+                                    "anonymous": row["anonymous"],
+                                    "updated_at": row["updated_at"],
+                                }
+                            )
                         continue
                     # Parsing is the first operation that reads the frame's
                     # fields and it runs before any write, so a rejection here

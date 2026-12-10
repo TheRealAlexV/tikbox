@@ -2,6 +2,7 @@ import os
 import sqlite3
 import json
 import logging
+import math
 import shutil
 import time
 from typing import Any
@@ -357,6 +358,24 @@ def init_db(db_path: str = DB_PATH) -> None:
             "ON viewer_activity (stream_id, comments DESC)"
         )
 
+        # Live concurrent-viewer count. Another ephemeral signal that must not
+        # become an events row: the ingest daemon sends one `viewers` frame per
+        # ~3 s per stream, and at that rate the events table would grow ~29k
+        # rows/day of data no overlay aggregates. One row per stream is the
+        # whole history the operator needs (current + peak).
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stream_viewers (
+                stream_id TEXT PRIMARY KEY,
+                viewers INTEGER,
+                peak INTEGER,
+                total_users INTEGER,
+                anonymous INTEGER,
+                updated_at REAL
+            )
+            """
+        )
+
         # Song Requests
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS song_requests (
@@ -486,3 +505,85 @@ def get_connection(db_path: str = DB_PATH) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     return conn
+
+
+def _finite_count(value) -> int | None:
+    """An int from a frame field, or None when it is absent or not finite.
+
+    ``bool`` is an int subclass, so it is refused explicitly: a JSON ``true`` is
+    not a viewer count. A float is truncated (the proto encodes int64, but a
+    future shim may hand over a number) and a string like ``"1234"`` is parsed,
+    because the wire carries int64 as a string.
+    """
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num):
+        return None
+    return int(num)
+
+
+# One upsert per viewers frame. `peak` is MAX(peak, viewers) on every write, so
+# it is the highest count seen since the row was created -- per-process and
+# window-ish, not a per-session statistic: it is not reset when a stream
+# restarts, and two backend processes would each write this single row. It is
+# deliberately never lowered, because a peak that follows the current count is
+# just the count.
+_VIEWERS_UPSERT = """
+    INSERT INTO stream_viewers
+        (stream_id, viewers, peak, total_users, anonymous, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(stream_id) DO UPDATE SET
+        viewers = excluded.viewers,
+        total_users = COALESCE(excluded.total_users, stream_viewers.total_users),
+        anonymous = COALESCE(excluded.anonymous, stream_viewers.anonymous),
+        updated_at = excluded.updated_at,
+        peak = MAX(COALESCE(stream_viewers.peak, excluded.viewers), excluded.viewers)
+"""
+
+
+def record_viewers_in_db(frame: dict) -> dict | None:
+    """Store one ``viewers`` frame; return the stored row, or None if skipped.
+
+    A frame without a usable ``viewers`` count is skipped entirely rather than
+    written as 0: 0 claims an empty room, and the summary reports "no data" as
+    ``null``, which is the truth. ``total_users`` and ``anonymous`` may be
+    absent; the stored value keeps the last known one (COALESCE above).
+    """
+    if not isinstance(frame, dict):
+        return None
+    viewers = _finite_count(frame.get("viewers"))
+    if viewers is None or viewers < 0:
+        return None
+
+    stream_id = frame.get("stream_id") or "default"
+    updated_at = frame.get("timestamp")
+    try:
+        updated_at = float(updated_at)
+    except (TypeError, ValueError):
+        updated_at = time.time()
+    if not math.isfinite(updated_at):
+        updated_at = time.time()
+
+    with get_connection() as conn:
+        conn.execute(
+            _VIEWERS_UPSERT,
+            (
+                stream_id,
+                viewers,
+                viewers,
+                _finite_count(frame.get("total_users")),
+                _finite_count(frame.get("anonymous")),
+                updated_at,
+            ),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT viewers, peak, total_users, anonymous, updated_at "
+            "FROM stream_viewers WHERE stream_id = ?",
+            (stream_id,),
+        ).fetchone()
+    return dict(row) if row else None

@@ -140,6 +140,15 @@ function likeRoomTotal(data) {
   return Number.isFinite(total) && total >= 0 ? total : 0;
 }
 
+// A count off the room-user frame, or null when the value is absent or not a
+// finite number. Unlike the like helpers there is no safe fallback: storing 0
+// would claim an empty room, so the caller skips the frame instead.
+function finiteCount(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.trunc(num) : null;
+}
+
 class TikTokConnector {
   constructor(options = {}) {
     this.streamerHandle = options.streamerHandle || process.env.TIKBOX_STREAMER_HANDLE || 'therealalexv';
@@ -495,6 +504,28 @@ class TikTokConnector {
         is_simulated: false
       };
       this.sendToBackend(normalized);
+    });
+
+    // Concurrent viewer count. `WebcastRoomUserSeqMessage` arrives about every
+    // 3 s on a live room and carries `total` (proto v3; v2 called it
+    // viewerCount, same wire tag), `totalUser` (cumulative distinct users) and
+    // `anonymous` (guests). The frame already rides this socket, so forwarding
+    // it costs no connect budget -- but it is NOT an event: it goes out as its
+    // own frame type so the backend stores it in stream_viewers instead of
+    // writing one events row every 3 s forever.
+    this.tiktokLive.on('roomUser', (data) => {
+      const viewers = finiteCount(data && data.total);
+      if (viewers === null) return; // no usable total: skip, never claim 0
+      this._noteEvent();
+      this.sendToBackend({
+        type: 'viewers',
+        viewers,
+        // optional counts have no safe fallback either; the backend stores
+        // NULL and the summary reports it as null.
+        total_users: finiteCount(data && data.totalUser),
+        anonymous: finiteCount(data && data.anonymous),
+        timestamp: Date.now() / 1000,
+      });
     });
 
     // Connect
