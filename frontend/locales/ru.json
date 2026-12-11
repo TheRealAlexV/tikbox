@@ -625,6 +625,8 @@
     "events.tl_target": "переводить на",
     "events.tl_degraded": "машинный перевод — для этого языка он ненадёжен",
     "events.tl_unavailable": "перевод недоступен",
+    "events.tl_retrying": "пауза, повтор через {n} с",
+    "events.tl_skipped": "не переведено",
     "events.export": "экспорт",
     "events.export_csv": "таблица",
     "events.export_json": "сырые строки",

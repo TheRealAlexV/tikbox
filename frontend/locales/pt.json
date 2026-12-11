@@ -585,6 +585,8 @@
     "events.tl_target": "traduzir para",
     "events.tl_toggle": "traduzir o chat automaticamente",
     "events.tl_unavailable": "tradução indisponível",
+    "events.tl_retrying": "pausado, tentando de novo em {n} s",
+    "events.tl_skipped": "não traduzido",
     "events.toggle_title": "mostrar ou ocultar eventos de {type} · {n} combinam com os outros filtros",
     "events.toggle_title_unknown": "mostrar ou ocultar eventos de {type} · sem contagem do endpoint de estatísticas",
     "events.type_chat": "chat",

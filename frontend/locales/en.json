@@ -625,6 +625,8 @@
     "events.tl_target": "translate to",
     "events.tl_degraded": "machine translation — this language is unreliable",
     "events.tl_unavailable": "translation unavailable",
+    "events.tl_retrying": "paused, retrying in {n}s",
+    "events.tl_skipped": "not translated",
     "events.export": "export",
     "events.export_csv": "spreadsheet",
     "events.export_json": "raw rows",

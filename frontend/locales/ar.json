@@ -583,6 +583,8 @@
     "events.tl_target": "الترجمة إلى",
     "events.tl_toggle": "ترجمة الدردشة تلقائيًا",
     "events.tl_unavailable": "الترجمة غير متاحة",
+    "events.tl_retrying": "متوقف مؤقتًا، إعادة المحاولة خلال {n} ث",
+    "events.tl_skipped": "لم تُترجم",
     "events.toggle_title": "إظهار أحداث {type} أو إخفاؤها · {n} تطابق المرشحات الأخرى",
     "events.toggle_title_unknown": "إظهار أحداث {type} أو إخفاؤها · لا عدد من نقطة الإحصاءات",
     "events.type_chat": "دردشة",

@@ -24,10 +24,16 @@
       -webkit-font-smoothing: antialiased;
     }
 
-    /* ---- lockup: label and title on one baseline; the chip hangs off the title ---- */
+    /* ---- lockup: label, numeral plate and title on one baseline, read as one unit ---- */
+    /* No overlap anywhere. The plate used to hang off the title and print its
+       numeral under the M's ink, which put the chip on top of the title's text.
+       Now the three parts are simply in a row, separated by the same air, and
+       the unit's left edge is chosen so the label ends that air before the
+       plate. The title keeps its composition x (33.05vw); the label absorbs
+       the space the plate used to occupy. */
     .lockup {
       position: absolute;
-      left: 10.74vw;
+      left: 17.08vw;
       top: 11.98vw;
       display: flex;
       align-items: baseline;
@@ -35,29 +41,25 @@
       pointer-events: none;
 
       /* Ink facts, republished for the face in use by calibrateLockup(). A side
-         bearing belongs to the glyph, not to the CSS box, so the three numbers
-         that decide where the M lands have to be measured, not assumed. The
-         values here are Liberation Sans: the fallback until it runs. */
+         bearing belongs to the glyph, not to the CSS box, so these numbers are
+         measured, not assumed. The values here are Liberation Sans: the
+         fallback until it runs. Nothing below overlaps, so the M's own lead no
+         longer decides where anything sits. */
       --ink-em: 0.535;          /* numeral fill width, per numeral em */
       --num-trail-em: 0.022;    /* numeral advance past its fill, per em */
-      --lead-em: 0.064;         /* M's box edge to its fill, per title em */
-      --label-trail-em: 0.008;  /* label ink past its advance, per label em */
 
       --num-size: 4.68vw;
       --head-size: 4.35vw;
       --chip-w: 4.07vw;
-      --stroke-half: 0.175vw;   /* half the 0.35vw stroke, outside the M's fill */
-      --bite: 0.28vw;           /* 3px at 1080: numeral fill under the M's ink */
+      /* Air on each side of the plate: between the label's ink and the plate,
+         and between the plate and the title's box (the M's own lead adds to
+         that one, so the visible gaps match). 0.30vw = 3.2px at 1080. */
+      --chip-gap: 0.30vw;
       --num-y: 0px;             /* vertical optical centring, set by calibrateLockup() */
 
-      /* The one deliberate overlap: the numeral's fill runs 3px under the M's
-         ink (its black edge, not the white counter), while the plate stays
-         centred on the numeral's fill by its own width. */
+      /* The plate stays centred on the numeral's fill by its own width. */
       --num-pad: calc((var(--chip-w) - var(--num-size) * var(--ink-em)) / 2
                       - var(--num-size) * var(--num-trail-em));
-      --plate-bite: calc(var(--head-size) * var(--lead-em) - var(--stroke-half)
-                         + var(--bite)
-                         + (var(--chip-w) - var(--num-size) * var(--ink-em)) / 2);
     }
 
     /* Calibrate before the first paint: the lockup is hidden until the ink is
@@ -102,35 +104,23 @@
       display: inline-block;
       font-size: 4.35vw;   /* strut = title, so the slot is the title's line box */
       line-height: 1;
-      /* Reserve the chip's overhang, then the air, then the label's own ink
-         overshoot: the margin is spent on getting the plate clear of the last
-         stroke of "left", not on the label's advance box. */
       /* The title's x is a composition constant (33.05vw), not a function of
          how wide the label happens to render: the label is fixed-width and the
          slot's margin makes up the rest. The title does not drift when the
-         label's font changes, and the chip goes with it. */
-      margin-left: 10.83vw;
+         label's font changes, and the plate goes with it.
+         17.08 (label left) + 11.48 (label box) + 4.49 = 33.05. */
+      margin-left: 4.49vw;
     }
 
-    /* The badge rides on the title's left edge; its right edge is placed so
-       the plate is centred on the numeral. The numeral's fill then sits 30%
-       under the M's ink. It is painted behind the title, on the line box. */
+    /* The plate sits immediately left of the title, clear of it: its right edge
+       is --chip-gap to the left of the title's box, so the title's ink (which
+       starts its own 0.064em lead inside the box) always has air, at every
+       width. The plate is a flex child of the header, so it moves with the
+       title by construction, and nothing here is measured at runtime. */
     .chip {
       position: absolute;
-      /* Build-time fact, Segoe UI, 1080: 2px of the numeral's fill under the
-         M's black edge and 0px of white between them; 1px at 540. Horizontal
-         placement is the title's box + 14.5px, not a runtime ink read. */
-      /* Anchored to the title element's own box, which moves with the title by
-         construction. No runtime ink decides this. The right edge is the title's
-         left + 14.5px at 1080 (0.064em M lead + 3px bite + 8.5px half plate). */
       top: 50%;
-      /* STATIC BITE — no runtime horizontal measurement. The chip is a child of
-         the title and moves with its box. Target, raster-checked locally:
-         1080 -> the numeral's fill sits 2-3px under the M's ink with 0px of
-         white between; 540 -> 1-2px / 0px. Segoe UI must confirm on the rig;
-         if it differs, correct the placement constant, never re-add a
-         measured number. */
-      right: calc(100% - var(--plate-bite));
+      right: calc(100% + var(--chip-gap));
       transform: translateY(calc(-50% + var(--plate-drop, 0px)));
       z-index: -1;
       display: flex;
@@ -213,14 +203,21 @@
       width: 100%;
       height: 4.26vw;
     }
+    /* Ranks 4 and 5 carry no disc, but the numeral is the same numeral: the
+       medal digits are drawn at font-size 27 in a 46-tall viewBox, i.e.
+       27/46 of the 4.26vw medal height = 2.5vw, weight 900. Only the colour
+       differs, and only because there is no disc behind it to hold a dark
+       numeral - white with the board's black edge is what survives video.
+       No trailing period on any rank. */
     .medal.num {
-      font-size: 2.13vw;
+      font-size: 2.5vw;
       font-weight: 900;
+      font-variant-numeric: tabular-nums;
       color: #fff;
       -webkit-text-stroke: 0.35vw #000;
       paint-order: stroke fill;
       /* sits on the medal's visual centre, not on the cell's */
-      transform: translateY(-0.6vw);
+      transform: translateY(-0.62vw);
       text-shadow: 0.1vw 0.2vw 0.24vw rgba(0, 0, 0, 0.6);
     }
 
@@ -351,7 +348,7 @@
          stroke around it, the same weight and size as the heart on the likes
          board, so it holds on pale video instead of washing out. */
       const COUNT_ICON =
-        '<svg viewBox="0 0 24 24" focusable="false">' +
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" focusable="false">' +
         '<path d="M5.2 3.8h15.9a2.8 2.8 0 0 1 2.8 2.8v6.4a2.8 2.8 0 0 1-2.8 2.8h-7.4l-3.2 2.7a1 1 0 0 1-1.6-.8v-1.9H5.2a2.8 2.8 0 0 1-2.8-2.8V6.6a2.8 2.8 0 0 1 2.8-2.8Z"' +
         ' fill="#2B7FFF" stroke="#000" stroke-width="4.8" stroke-linejoin="round" paint-order="stroke"/>' +
         '</svg>';
@@ -376,7 +373,10 @@
       const corner = document.getElementById('corner');
       const roundsEl = document.getElementById('rounds');
 
-      const RANK_TEXT = ['1', '2', '3', '4.', '5.'];
+      /* One numbering for all five ranks: plain numerals, no trailing period.
+         Ranks 1-3 add a drawn medal behind the numeral; 4-5 are the same
+         numeral face on the scene. */
+      const RANK_TEXT = ['1', '2', '3', '4', '5'];
 
       /* Rank medals are drawn, not typed: a rank marker must not depend on an
          emoji face existing on the machine that renders the overlay. */
@@ -388,7 +388,7 @@
 
       function medalSvg(i) {
         var c = MEDAL[i];
-        return '<svg viewBox="0 0 36 46" aria-hidden="true" focusable="false">' +
+        return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 46" aria-hidden="true" focusable="false">' +
           '<path d="M8.5 0h8.3l2.2 17H11.6z" fill="' + c.a + '"/>' +
           '<path d="M19.2 0h8.3l-3.1 17h-7.4z" fill="' + c.b + '"/>' +
           '<circle cx="18" cy="31" r="14.1" fill="' + c.disc + '"/>' +
@@ -397,12 +397,10 @@
           '</svg>';
       }
 
-      /* Static markup arrives as a parsed node: an HTML-parser sink is a sink
-         even for a constant, so the SVG is parsed as SVG instead. */
-      function svgNode(markup) {
-        var doc = new DOMParser().parseFromString(markup, 'image/svg+xml');
-        return document.importNode(doc.documentElement, true);
-      }
+      /* Static markup arrives as a parsed node in the SVG namespace; the shared
+         helper throws if the string is missing its xmlns, so an inert
+         "svg" HTMLUnknownElement can never reach the screen again. */
+      const svgNode = window.TikBoxSafe.svgFromMarkup;
 
       const slots = [];
       for (let i = 0; i < SLOTS; i++) {

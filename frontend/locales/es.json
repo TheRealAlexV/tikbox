@@ -625,6 +625,8 @@
     "events.tl_target": "traducir a",
     "events.tl_degraded": "traducción automática — este idioma no es fiable",
     "events.tl_unavailable": "traducción no disponible",
+    "events.tl_retrying": "en pausa, reintentando en {n} s",
+    "events.tl_skipped": "sin traducir",
     "events.export": "exportar",
     "events.export_csv": "hoja de cálculo",
     "events.export_json": "filas en bruto",

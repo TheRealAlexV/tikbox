@@ -625,6 +625,8 @@
     "events.tl_target": "इस भाषा में अनुवाद",
     "events.tl_degraded": "मशीन अनुवाद — इस भाषा के लिए यह भरोसेमंद नहीं है",
     "events.tl_unavailable": "अनुवाद उपलब्ध नहीं",
+    "events.tl_retrying": "रुका हुआ, {n} सेकंड में पुनः प्रयास",
+    "events.tl_skipped": "अनुवाद नहीं हुआ",
     "events.export": "एक्सपोर्ट",
     "events.export_csv": "स्प्रेडशीट",
     "events.export_json": "कच्ची पंक्तियाँ",

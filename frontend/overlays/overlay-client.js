@@ -368,6 +368,38 @@ function makeEl(tag, className, text) {
   return el;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * Turn a static SVG markup string into a live SVG node.
+ *
+ * The namespace is the whole point. Parsed as XML, a string without an
+ * `xmlns` declaration produces elements in NO namespace: the browser makes an
+ * inert HTMLUnknownElement named "svg", gives it a box from the CSS (so
+ * getBoundingClientRect() reports a width and nothing looks wrong in layout)
+ * and paints none of it. That is how the rank medals and the count icons
+ * silently vanished while their cells stayed the right size. Measured proof
+ * before the fix: namespaceURI null, constructor "Element", zero paint.
+ *
+ * So the markup must declare `xmlns="http://www.w3.org/2000/svg"` and this
+ * function refuses to hand back a node that is not in the SVG namespace. It
+ * throws instead of returning something inert, because a silent no-op here
+ * reaches air as a blank rank.
+ *
+ * Static markup only: the string is parsed as XML (no HTML-parser sink), so
+ * live chat text must still go through setText()/buildTextFragment().
+ */
+function svgFromMarkup(markup) {
+  const doc = new DOMParser().parseFromString(String(markup), 'image/svg+xml');
+  const root = doc && doc.documentElement;
+  if (!root || doc.querySelector('parsererror') || root.namespaceURI !== SVG_NS) {
+    throw new Error(
+      'svgFromMarkup: markup did not parse into an SVG node - declare xmlns="' + SVG_NS + '" on the <svg> element'
+    );
+  }
+  return document.importNode(root, true);
+}
+
 /**
  * Build a DocumentFragment from a list of parts. A part is either a plain
  * string or { text, strong: true } to keep the bold emphasis the alert/gift
@@ -419,10 +451,12 @@ function setAvatar(img, url, fallback) {
 
 const TikBoxSafe = {
   DEFAULT_AVATAR,
+  SVG_NS,
   escapeHtml,
   setText,
   makeEl,
   buildTextFragment,
+  svgFromMarkup,
   isSafeAvatarUrl,
   safeAvatarUrl,
   setAvatar
@@ -441,6 +475,8 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     TikBoxOverlay,
     TikBoxSafe,
+    SVG_NS,
+    svgFromMarkup,
     resolveWsUrl,
     visibilityStyle,
     applyOverlayVisibility,

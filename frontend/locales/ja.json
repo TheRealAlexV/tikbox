@@ -625,6 +625,8 @@
     "events.tl_target": "翻訳先",
     "events.tl_degraded": "機械翻訳 — この言語は信頼できません",
     "events.tl_unavailable": "翻訳を利用できません",
+    "events.tl_retrying": "一時停止中、{n} 秒後に再試行",
+    "events.tl_skipped": "未翻訳",
     "events.export": "エクスポート",
     "events.export_csv": "スプレッドシート",
     "events.export_json": "生データ",

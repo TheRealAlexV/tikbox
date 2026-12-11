@@ -625,6 +625,8 @@
     "events.tl_target": "übersetzen nach",
     "events.tl_degraded": "Maschinenübersetzung — diese Sprache ist unzuverlässig",
     "events.tl_unavailable": "Übersetzung nicht verfügbar",
+    "events.tl_retrying": "pausiert, neuer Versuch in {n}s",
+    "events.tl_skipped": "nicht übersetzt",
     "events.export": "Export",
     "events.export_csv": "Tabelle",
     "events.export_json": "Rohdaten",

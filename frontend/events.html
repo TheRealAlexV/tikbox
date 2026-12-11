@@ -4947,17 +4947,359 @@
     var TL_MAX_TEXTS = 20;     // the endpoint's batch ceiling
     var TL_MAX_CHARS = 400;    // ... its per-text ceiling
     var TL_MAX_TOTAL = 4000;   // ... and its per-request ceiling
+    /* How many untranslated messages may wait. Sixty is about ten seconds of a
+       busy room: enough that a burst rides out one slow answer, small enough
+       that a translator which fell behind recovers to the newest messages
+       instead of grinding through a backlog nobody is reading any more. */
+    var TL_QUEUE_CAP = 60;
+    var TL_REQUEST_TIMEOUT = 20000;  // a cold engine takes seconds; not this many
+    var TL_CACHE_MAX = 1000;         // ids kept per browser, oldest evicted
 
     var tl = {
       on: false,
       target: 'en',
       touched: false,  // the operator chose a target, so the UI language stops steering it
       cache: {},       // id + target -> { text, note }
-      queue: [],
-      timer: 0,
-      busy: false,
-      down: false      // failed or rate-limited: stop asking, say so once
+      cacheKeys: []    // insertion order, for eviction
     };
+    /* Created in tlInit: the queue that decides order, retries and shedding. */
+    var tlEngine = null;
+
+    /* --- tl-queue-core:start --------------------------------------------
+       The queue's mechanics, with no DOM and no fetch, so the shipped code can
+       be run by frontend/tests/test_tl_queue.mjs against a fake clock and a
+       fake engine. The page owns the drawing; this owns the order.
+
+       Priority is the point: a message that arrives while a batch is in
+       flight goes to the FRONT of the pending list, so the next batch starts
+       with it. The backlog behind it is capped and the oldest rows are shed
+       (reported to onDrop) instead of starving the newest behind them. */
+    var TikBoxTranslationQueue = (function () {
+      var BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000];
+      var BACKOFF_CAP = 30000;
+
+      function split(text, maxChars) {
+        var parts = [];
+        var rest = text;
+        while (rest.length > maxChars) {
+          var cut = rest.lastIndexOf(' ', maxChars);
+          if (cut < maxChars * 0.5) cut = maxChars;
+          parts.push(rest.slice(0, cut).replace(/\s+$/, ''));
+          rest = rest.slice(cut).replace(/^\s+/, '');
+        }
+        if (rest) parts.push(rest);
+        return parts.length ? parts : [text];
+      }
+
+      function create(opts) {
+        opts = opts || {};
+        var send = opts.send;
+        var onResults = opts.onResults || function () {};
+        var onDrop = opts.onDrop || function () {};
+        var onState = opts.onState || function () {};
+        var clock = opts.now || function () { return Date.now(); };
+        var setT = opts.setTimeout || function (fn, ms) { return window.setTimeout(fn, ms); };
+        var clrT = opts.clearTimeout || function (id) { window.clearTimeout(id); };
+        var rand = opts.random || Math.random;
+        var cap = opts.cap || 60;
+        var batchMs = opts.batchMs === undefined ? 1000 : opts.batchMs;
+        var maxTexts = opts.maxTexts || 20;
+        var maxChars = opts.maxChars || 400;
+        var maxTotal = opts.maxTotal || 4000;
+        var maxFailures = opts.maxFailures === undefined ? 3 : opts.maxFailures;
+
+        var stats = {
+          queued: 0, sent: 0, translated: 0, failed: 0, dropped: 0,
+          inFlight: 0, lastLatencyMs: 0, backoffMs: 0, state: 'off'
+        };
+        var pending = [];
+        var inFlight = null;
+        var timer = 0;
+        var retryAt = 0;
+        var failures = 0;
+        var state = 'off';
+        var started = false;
+        var coldStart = false;
+        var gen = 0;
+
+        function retryIn() {
+          var left = retryAt - clock();
+          return left > 0 ? Math.ceil(left / 1000) : 0;
+        }
+
+        function sync() {
+          var now = clock();
+          stats.queued = pending.length;
+          stats.inFlight = inFlight ? inFlight.picked.length : 0;
+          stats.backoffMs = retryAt > now ? retryAt - now : 0;
+          stats.state = state;
+        }
+
+        function emit() {
+          sync();
+          onState(state, {
+            retryAt: retryAt, retryIn: retryIn(),
+            failures: failures, backoffMs: stats.backoffMs
+          });
+        }
+
+        function setState(next) {
+          if (state === next) return;
+          state = next;
+        }
+
+        function clearTimer() {
+          if (timer) { clrT(timer); timer = 0; }
+        }
+
+        function schedule(ms) {
+          clearTimer();
+          timer = setT(function () { timer = 0; flush(); }, Math.max(0, ms));
+        }
+
+        function requeueFront(picked) {
+          var items = [];
+          for (var i = 0; i < picked.length; i++) {
+            if (items.indexOf(picked[i].item) === -1) items.push(picked[i].item);
+          }
+          for (var j = items.length - 1; j >= 0; j--) {
+            if (pending.indexOf(items[j]) === -1) pending.unshift(items[j]);
+          }
+        }
+
+        function pick() {
+          var picked = [];
+          var texts = [];
+          var total = 0;
+          var used = [];
+          var k = 0;
+          while (k < pending.length && picked.length < maxTexts) {
+            var item = pending[k];
+            var off = used[k] || 0;
+            var chunk = item.drop ? '' : item.parts[item.next + off];
+            if (!chunk) { k += 1; continue; }
+            if (picked.length && chunk.length + total > maxTotal) break;
+            picked.push({
+              item: item,
+              chunk: chunk,
+              complete: item.next + off + 1 >= item.parts.length
+            });
+            texts.push(chunk);
+            total += chunk.length;
+            used[k] = off + 1;
+            if (item.next + used[k] >= item.parts.length) k += 1;
+          }
+          return { picked: picked, texts: texts };
+        }
+
+        function purge() {
+          var keep = [];
+          for (var j = 0; j < pending.length; j++) {
+            if (!pending[j].drop && pending[j].next < pending[j].parts.length) {
+              keep.push(pending[j]);
+            }
+          }
+          pending = keep;
+        }
+
+        function consume(picked) {
+          for (var i = 0; i < picked.length; i++) picked[i].item.next += 1;
+          purge();
+        }
+
+        function settleSuccess(batch, results, startedAt) {
+          inFlight = null;
+          var list = Array.isArray(results) ? results : [];
+          var ok = 0;
+          var bad = 0;
+          for (var i = 0; i < batch.picked.length; i++) {
+            var rec = list[i];
+            if (!rec || rec.error) bad += 1; else ok += 1;
+          }
+          stats.sent += batch.texts.length;
+          stats.lastLatencyMs = Math.max(0, Math.round(clock() - startedAt));
+          /* Every text failed: that is the engine, not the rows. Nothing is
+             remembered as "nothing to show" and the same batch is retried. */
+          if (batch.picked.length && bad === batch.picked.length) {
+            settleFailure(batch, { message: 'all texts failed' });
+            return;
+          }
+          consume(batch.picked);
+          failures = 0;
+          retryAt = 0;
+          coldStart = false;
+          stats.translated += ok;
+          stats.failed += bad;
+          onResults(batch.picked, list);
+          if (pending.length) {
+            setState('working');
+            schedule(batchMs);
+          } else {
+            setState('idle');
+          }
+          emit();
+        }
+
+        function settleFailure(batch, err) {
+          inFlight = null;
+          var status = err && err.status;
+          /* Rate limited is a wait, not a failure: nothing is lost and the
+             retry happens exactly when the server said it should. */
+          if (status === 429) {
+            var secs = err && err.retryAfter > 0 ? err.retryAfter : 30;
+            requeueFront(batch.picked);
+            failures = 0;
+            retryAt = clock() + secs * 1000;
+            setState('paused');
+            emit();
+            schedule(secs * 1000);
+            return;
+          }
+          /* The engine can take seconds on its first request. A timeout
+             there is retried once immediately; only the second one counts. */
+          if (err && err.timeout && coldStart) {
+            coldStart = false;
+            requeueFront(batch.picked);
+            setState('working');
+            emit();
+            schedule(0);
+            return;
+          }
+          requeueFront(batch.picked);
+          failures += 1;
+          stats.failed += batch.texts.length;
+          var base = BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)];
+          var jittered = Math.round(base * (0.8 + rand() * 0.4));
+          var wait = Math.min(BACKOFF_CAP, jittered);
+          retryAt = clock() + wait;
+          setState(failures >= maxFailures ? 'unavailable' : 'paused');
+          emit();
+          schedule(wait);
+        }
+
+        function flush() {
+          if (!started || inFlight) return;
+          clearTimer();
+          var batch = pick();
+          if (!batch.texts.length) {
+            /* Nothing pickable left: a row whose one text errored is finished
+               with, and leaving it in the list would keep "queued" above zero
+               for the life of the page. */
+            purge();
+            setState(pending.length ? 'working' : 'idle');
+            emit();
+            return;
+          }
+          var myGen = gen;
+          var startedAt = clock();
+          inFlight = { picked: batch.picked };
+          setState('working');
+          emit();
+          var promise;
+          try {
+            promise = send(batch.texts.slice());
+          } catch (err) {
+            promise = Promise.reject(err);
+          }
+          Promise.resolve(promise).then(function (results) {
+            if (myGen !== gen) return;
+            settleSuccess(batch, results, startedAt);
+          }, function (err) {
+            if (myGen !== gen) return;
+            settleFailure(batch, err);
+          });
+        }
+
+        function enqueue(desc) {
+          if (!started || !desc || !desc.text) return false;
+          var id = desc.id;
+          for (var i = 0; i < pending.length; i++) {
+            if (pending[i].id === id) return false;
+          }
+          if (inFlight) {
+            for (var f = 0; f < inFlight.picked.length; f++) {
+              if (inFlight.picked[f].item.id === id) return false;
+            }
+          }
+          var parts = split(desc.text, maxChars);
+          if (!parts.length) return false;
+          var item = {
+            id: id,
+            target: desc.target || '',
+            parts: parts,
+            next: 0,
+            pieces: [],
+            same: false,
+            note: ''
+          };
+          /* Newest at the front. This is the whole fix for "it translates the
+             oldest first": the next batch reads from index 0. */
+          pending.unshift(item);
+          /* Shed the oldest, not the newest, when the backlog is too long. */
+          while (pending.length > cap) {
+            var shed = pending.pop();
+            stats.dropped += 1;
+            onDrop(shed);
+          }
+          if (state === 'idle') setState('working');
+          emit();
+          if (!inFlight && !timer) schedule(batchMs);
+          return true;
+        }
+
+        function start() {
+          started = true;
+          coldStart = true;
+          failures = 0;
+          retryAt = 0;
+          if (pending.length) {
+            setState('working');
+            schedule(0);
+          } else {
+            setState('idle');
+          }
+          emit();
+        }
+
+        function stop() {
+          started = false;
+          gen += 1;
+          clearTimer();
+          pending = [];
+          inFlight = null;
+          failures = 0;
+          retryAt = 0;
+          setState('off');
+          emit();
+        }
+
+        function reset() {
+          gen += 1;
+          clearTimer();
+          pending = [];
+          inFlight = null;
+          failures = 0;
+          retryAt = 0;
+          coldStart = true;
+          setState(started ? 'idle' : 'off');
+          emit();
+        }
+
+        return {
+          stats: stats,
+          enqueue: enqueue,
+          start: start,
+          stop: stop,
+          reset: reset,
+          flush: flush,
+          retryIn: retryIn,
+          pendingLength: function () { return pending.length; }
+        };
+      }
+
+      return { create: create, split: split };
+    })();
+    /* --- tl-queue-core:end ---------------------------------------------- */
 
     function chatBody(ev) {
       var d = payloadOf(ev);
@@ -4973,17 +5315,28 @@
       try { window.localStorage.setItem(key, value); } catch (err) { /* private mode */ }
     }
 
-    function tlCacheKey(id) { return id + '\u0000' + tl.target; }
-    function tlCached(id) {
-      var key = tlCacheKey(id);
+    function tlCacheKey(id, target) { return id + '\u0000' + (target || tl.target); }
+    function tlCached(id, target) {
+      var key = tlCacheKey(id, target);
       return Object.prototype.hasOwnProperty.call(tl.cache, key) ? tl.cache[key] : null;
     }
 
     /* One message id is asked about once. A record with no text is a real
        answer -- passthrough, or the message is already in the target language --
-       and is cached so it is never asked again either. */
-    function tlRemember(id, text, note) {
-      tl.cache[tlCacheKey(id)] = { text: text || '', note: note || '' };
+       and is cached so it is never asked again either.
+
+       The store is bounded: a page left open through a whole stream must not
+       grow one entry per message forever. Oldest inserted entries go first. */
+    function tlRemember(id, text, note, target) {
+      var key = tlCacheKey(id, target || tl.target);
+      if (!Object.prototype.hasOwnProperty.call(tl.cache, key)) {
+        tl.cacheKeys.push(key);
+        while (tl.cacheKeys.length > TL_CACHE_MAX) {
+          var old = tl.cacheKeys.shift();
+          delete tl.cache[old];
+        }
+      }
+      tl.cache[key] = { text: text || '', note: note || '' };
     }
 
     function tlBar() { return document.getElementById('tlbar'); }
@@ -5022,116 +5375,90 @@
       select.disabled = !tl.on;
     }
 
-    /* Split only when a comment is longer than one request may carry. The
-       pieces are rejoined with the whitespace they were cut on, so a long
-       sentence does not lose its spaces in a language that needs them. */
-    function tlSplit(text) {
-      var parts = [];
-      var rest = text;
-      while (rest.length > TL_MAX_CHARS) {
-        var cut = rest.lastIndexOf(' ', TL_MAX_CHARS);
-        if (cut < TL_MAX_CHARS * 0.5) cut = TL_MAX_CHARS;
-        parts.push(rest.slice(0, cut).replace(/\s+$/, ''));
-        rest = rest.slice(cut).replace(/^\s+/, '');
+    /* The request itself. It times out rather than hanging: a fetch that never
+       settles would keep the queue "in flight" forever, which is exactly how
+       the page used to look stopped. */
+    function tlSend(texts) {
+      var controller = typeof AbortController === 'function' ? new AbortController() : null;
+      var timeoutId = controller
+        ? window.setTimeout(function () { controller.abort(); }, TL_REQUEST_TIMEOUT)
+        : 0;
+      function done() { if (timeoutId) { window.clearTimeout(timeoutId); timeoutId = 0; } }
+      var init = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ texts: texts, target: tl.target })
+      };
+      if (controller) init.signal = controller.signal;
+      return fetch('/api/translate', init).then(function (res) {
+        done();
+        if (res.status === 429) {
+          var after = parseInt(res.headers.get('Retry-After'), 10);
+          var limited = new Error('rate limited');
+          limited.status = 429;
+          limited.retryAfter = after > 0 ? after : 30;
+          throw limited;
+        }
+        if (!res.ok) {
+          var bad = new Error('HTTP ' + res.status);
+          bad.status = res.status;
+          throw bad;
+        }
+        return res.json();
+      }, function (err) {
+        done();
+        if (err && (err.name === 'AbortError' || err.code === 20)) {
+          var cold = new Error('timeout');
+          cold.timeout = true;
+          throw cold;
+        }
+        throw err;
+      }).then(function (data) {
+        return data && Array.isArray(data.results) ? data.results : [];
+      });
+    }
+
+    /* What a batch's answer means for each row. The queue has already advanced
+       each item's part cursor, so entry.complete is the last chunk of a
+       message and only that final chunk is drawn and cached. */
+    function tlResults(picked, results) {
+      for (var i = 0; i < picked.length; i++) {
+        var entry = picked[i];
+        var item = entry.item;
+        var rec = results[i] || {};
+        /* One text the engine could not do is that row's problem, not the
+           batch's: the other rows in the same answer are good and are drawn.
+           The failed row is remembered as "nothing to show" so it is not asked
+           again in a loop; it shows its original and nothing under it. A
+           batch where every text failed is retired by the queue instead. */
+        if (rec.error) {
+          item.same = true;
+          item.drop = true;
+        }
+        /* Already in the target language, or nothing to translate: the
+           original is the message, so nothing is drawn under it. */
+        if (rec.passthrough === true || (rec.source && rec.source === item.target)) {
+          item.same = true;
+        }
+        if (!item.same) {
+          item.pieces.push(String(rec.translated === undefined ? '' : rec.translated));
+        }
+        if (rec.quality === 'degraded') item.note = 'events.tl_degraded';
+        if (entry.complete) {
+          var text = item.same ? '' : item.pieces.join(' ');
+          tlRemember(item.id, text, item.note, item.target);
+          tlPaintRow(item.id, item.target);
+        }
       }
-      if (rest) parts.push(rest);
-      return parts.length ? parts : [text];
     }
 
     function tlQueue(entry) {
-      if (!tl.on || tl.down || !entry || entry.type !== 'chat' || !entry.text) return;
+      if (!tl.on || !entry || entry.type !== 'chat' || !entry.text) return;
       if (tlCached(entry.id)) return;
-      for (var i = 0; i < tl.queue.length; i++) if (tl.queue[i].id === entry.id) return;
-      tl.queue.push({
-        id: entry.id,
-        parts: tlSplit(entry.text),
-        next: 0,
-        pieces: [],
-        same: false,
-        note: ''
-      });
-      if (!tl.timer && !tl.busy) tl.timer = window.setTimeout(tlFlush, TL_BATCH_MS);
-    }
-
-    function tlFlush() {
-      tl.timer = 0;
-      if (!tl.on || tl.down || tl.busy || !tl.queue.length) return;
-      var target = tl.target;
-      var picked = [];
-      var texts = [];
-      var total = 0;
-      while (tl.queue.length && picked.length < TL_MAX_TEXTS) {
-        var item = tl.queue[0];
-        var chunk = item.parts[item.next];
-        if (!chunk) { tl.queue.shift(); continue; }
-        if (picked.length && chunk.length + total > TL_MAX_TOTAL) break;
-        picked.push({ item: item, chunk: chunk });
-        texts.push(chunk);
-        total += chunk.length;
-        item.next += 1;
-        if (item.next >= item.parts.length) tl.queue.shift();
+      if (!tlEngine) return;
+      if (tlEngine.enqueue({ id: entry.id, text: entry.text, target: tl.target })) {
+        tlClearSkipped(entry.id);
       }
-      if (!texts.length) return;
-
-      tl.busy = true;
-      fetch('/api/translate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ texts: texts, target: target })
-      }).then(function (res) {
-        if (res.status === 429) return null;
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return res.json();
-      }).then(function (data) {
-        tl.busy = false;
-        if (!data) return tlFailed();
-        var results = data && Array.isArray(data.results) ? data.results : [];
-        var failedItems = 0;
-        for (var i = 0; i < picked.length; i++) {
-          var item = picked[i].item;
-          var rec = results[i] || {};
-          /* One text the engine could not do is that row's problem, not the
-             batch's: the other rows in the same answer are good and are drawn.
-             The failed row is remembered as "nothing to show" so it is not
-             asked again in a loop; it shows its original and nothing under it.
-             Only when every text in a batch failed is the engine called
-             unavailable, and that is said once, in the bar. */
-          if (rec.error) {
-            failedItems += 1;
-            item.same = true;
-            item.next = item.parts.length;
-          }
-          /* Already in the target language, or nothing to translate: the
-             original is the message, so nothing is drawn under it. */
-          if (rec.passthrough === true || (rec.source && rec.source === target)) {
-            item.same = true;
-          }
-          if (!item.same) {
-            item.pieces.push(String(rec.translated === undefined ? '' : rec.translated));
-          }
-          if (rec.quality === 'degraded') item.note = 'events.tl_degraded';
-          if (item.next >= item.parts.length) {
-            var text = item.same ? '' : item.pieces.join(' ');
-            if (failedItems < picked.length) tlRemember(item.id, item.same ? '' : text, item.note);
-            tlPaintRow(item.id);
-          }
-        }
-        if (failedItems && failedItems === picked.length) tlFailed();
-      }).catch(function () { tl.busy = false; tlFailed(); })
-        .then(function () {
-          if (tl.on && !tl.down && tl.queue.length && !tl.timer) {
-            tl.timer = window.setTimeout(tlFlush, TL_BATCH_MS);
-          }
-        });
-    }
-
-    /* A failed batch says one thing, in the bar, and stops asking. The rows
-       keep their original and nothing appears under them: forty "translation
-       failed" lines would bury the chat they were meant to help read. */
-    function tlFailed() {
-      tl.down = true;
-      tl.queue = [];
-      tlSay(T('events.tl_unavailable'));
     }
 
     function tlRow(id) {
@@ -5140,21 +5467,47 @@
       return null;
     }
 
+    /* A row the cap shed was not asked about. It is not a failed row: a muted
+       note on hover says which, and a fresh enqueue takes the mark away. */
+    function tlMarkSkipped(id) {
+      var li = tlRow(id);
+      if (!li) return;
+      li.classList.add('tl-skip');
+      li.dataset.tlSkip = '1';
+      var summary = li.querySelector('.summary');
+      if (summary) summary.title = T('events.tl_skipped');
+    }
+
+    function tlClearSkipped(id) {
+      var li = tlRow(id);
+      if (!li || !li.classList.contains('tl-skip')) return;
+      li.classList.remove('tl-skip');
+      li.removeAttribute('data-tl-skip');
+      var summary = li.querySelector('.summary');
+      if (summary) summary.removeAttribute('title');
+    }
+
     /* The translation is a block inside the summary cell: under the original at
        every width, in front of nothing. */
-    function tlPaintRow(id) {
+    function tlPaintRow(id, target) {
       var li = tlRow(id);
       if (!li) return;
       var summary = li.querySelector('.summary');
       if (!summary) return;
+      /* The row was asked about, so whatever the cap said about it is stale. */
+      if (li.classList.contains('tl-skip')) {
+        li.classList.remove('tl-skip');
+        li.removeAttribute('data-tl-skip');
+        summary.removeAttribute('title');
+      }
       var old = summary.querySelector('.tl');
       if (old && old.parentNode) old.parentNode.removeChild(old);
-      var rec = tlCached(id);
+      var rec = tlCached(id, target);
       if (!rec || !rec.text) return;
       var line = document.createElement('span');
       line.className = 'tl';
       line.setAttribute('dir', 'auto');
-      line.lang = tl.target;
+      line.lang = target || tl.target;
       line.textContent = rec.text;
       if (rec.note) {
         var note = document.createElement('span');
@@ -5186,14 +5539,15 @@
       summary.appendChild(line);
     }
 
-    /* Turning it on asks about what is already on screen, oldest first, so the
-       rows a reader is looking at fill in rather than the newest twenty. */
+    /* Turning it on asks about what is already on screen, newest first -- the
+       same order as live messages, because the top of the feed is what a
+       reader is looking at. The cap sheds the oldest of that backlog and marks
+       those rows, so a long history fills in at the top instead of leaving the
+       newest untranslated behind a wall of old ones. */
     function tlBacklog() {
-      tl.queue = [];
+      if (!tlEngine) return;
+      tlEngine.start();
       for (var i = model.length - 1; i >= 0; i--) tlQueue(model[i]);
-      if (tl.queue.length && !tl.timer && !tl.busy) {
-        tl.timer = window.setTimeout(tlFlush, TL_BATCH_MS);
-      }
     }
 
     function tlRepaintAll() {
@@ -5210,20 +5564,39 @@
       }
     }
 
+    /* The bar's sentence is state, not a count: "paused, retrying" is a wait
+       that ends on its own, "translation unavailable" is the engine refusing.
+       Keeping them apart is what stops a transient failure reading as a dead
+       feature. */
+    var tlTick = 0;
+    function tlPaintState() {
+      if (!tlEngine) return;
+      var s = tlEngine.stats.state;
+      if (s === 'paused') {
+        tlSay(T('events.tl_retrying', { n: String(tlEngine.retryIn()) }));
+      } else if (s === 'unavailable') {
+        tlSay(T('events.tl_unavailable'));
+      } else {
+        tlSay('');
+      }
+      var waiting = s === 'paused' || s === 'unavailable';
+      if (waiting && !tlTick) tlTick = window.setInterval(tlPaintState, 1000);
+      if (!waiting && tlTick) { window.clearInterval(tlTick); tlTick = 0; }
+    }
+
     function tlSetOn(on) {
       tl.on = !!on;
       tlStoreWrite(TL_STORE_ON, tl.on ? 'on' : 'off');
-      tl.down = false;
-      tlSay('');
       var select = document.getElementById('tl-target');
       if (select) select.disabled = !tl.on;
       if (!tl.on) {
-        tl.queue = [];
-        if (tl.timer) { window.clearTimeout(tl.timer); tl.timer = 0; }
+        if (tlEngine) tlEngine.stop();
+        tlPaintState();
         tlRepaintAll();
         return;
       }
       tlBacklog();
+      tlPaintState();
     }
 
     function tlInit() {
@@ -5234,19 +5607,32 @@
       tl.target = savedTarget || (I18n && I18n.lang) || 'en';
       tl.touched = !!savedTarget;
       tlRebuildSelect();
+      tlEngine = TikBoxTranslationQueue.create({
+        send: tlSend,
+        onResults: tlResults,
+        onDrop: function (item) { tlMarkSkipped(item.id); },
+        onState: function () { tlPaintState(); },
+        cap: TL_QUEUE_CAP,
+        batchMs: TL_BATCH_MS,
+        maxTexts: TL_MAX_TEXTS,
+        maxChars: TL_MAX_CHARS,
+        maxTotal: TL_MAX_TOTAL
+      });
+      /* The next "it stopped" is answered with numbers, not a guess. */
+      window.__tlStats = tlEngine.stats;
       box.checked = tlStoreRead(TL_STORE_ON) === 'on';
       box.addEventListener('change', function () { tlSetOn(box.checked); });
       select.addEventListener('change', function () {
         tl.target = select.value;
         tl.touched = true;
         tlStoreWrite(TL_STORE_TARGET, tl.target);
-        tl.down = false;
-        tlSay('');
         if (tl.on) tlBacklog();
         tlRepaintAll();
+        tlPaintState();
       });
       tl.on = box.checked;
       select.disabled = !tl.on;
+      if (tl.on) tlBacklog();
     }
 
     /* -------------------------------------------------------- export menu */
@@ -5348,7 +5734,7 @@
       if (acc.open) { acc.error = ''; paintAccounting(); }
       if (arr.open) { arr.error = ''; paintArrivals(); }
       if (connState) setConn(connState, lastConnDetail);
-      tlSay(tl.down ? T('events.tl_unavailable') : '');
+      tlPaintState();
       tlRepaintAll();
     }
 

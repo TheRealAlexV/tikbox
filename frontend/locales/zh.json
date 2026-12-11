@@ -625,6 +625,8 @@
     "events.tl_target": "翻译成",
     "events.tl_degraded": "机器翻译 — 此语言的翻译不可靠",
     "events.tl_unavailable": "翻译不可用",
+    "events.tl_retrying": "已暂停，{n} 秒后重试",
+    "events.tl_skipped": "未翻译",
     "events.export": "导出",
     "events.export_csv": "电子表格",
     "events.export_json": "原始数据",
