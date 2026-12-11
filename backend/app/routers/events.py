@@ -901,8 +901,10 @@ def get_arrivals(
 
     ``recommended`` groups the For-You surfaces (see
     ``_RECOMMENDED_SOURCE_PREFIXES``); ``unlabelled`` is every entry whose
-    ``clientEnterSource`` was absent, which is reported as ``null`` and never
-    guessed into a label.
+    ``clientEnterSource`` carried no label: a source that is ``null`` (absent on
+    the wire) or the literal string ``'unknown'`` (case-insensitive), which
+    means the same thing to a reader. Neither is guessed into a label, and the
+    ``unknown`` row stays in ``by_source`` so the summary and the table agree.
     """
     window = _parse_arrival_window(stream, since, until, last)
     rows = fetch_arrivals(window["stream"], window["since"], window["until"])
@@ -939,7 +941,12 @@ def get_arrivals(
         else:
             followers["non_follower"] += 1
 
-        if source is None:
+        # A null source and the literal "unknown" are the same fact said two
+        # ways: TikTok did not tell us. Counting only the null rows made the
+        # summary disagree with the table, which lists "unknown" as its own
+        # (honest) row, so both land here. Case-insensitive because the wire
+        # has sent "Unknown" too.
+        if source is None or source.strip().lower() == "unknown":
             unlabelled_entries += 1
         elif source.startswith(_RECOMMENDED_SOURCE_PREFIXES):
             recommended_entries += 1

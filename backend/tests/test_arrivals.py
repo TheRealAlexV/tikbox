@@ -15,8 +15,11 @@ Two things these tests pin down beyond the arithmetic:
 """
 
 import json
+import shutil
+import subprocess
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -303,3 +306,182 @@ def test_arrival_never_becomes_an_event_and_is_never_broadcast(client, monkeypat
         assert all(row["event_type"] != "arrival" for row in feed)
     finally:
         _clear("arrivals-wire")
+
+
+def test_unlabelled_counts_null_and_the_literal_unknown(client):
+    """Both mean "TikTok did not say", so the summary must count both.
+
+    The table has always listed ``unknown`` as its own row, so a summary that
+    counted only the null rows disagreed with the table by exactly that row's
+    count. The raw ``unknown`` rows stay in ``by_source`` — they are honest
+    data — but ``unlabelled.entries`` has to equal their sum plus the nulls.
+    """
+    now = time.time()
+    rows = [
+        (None, "click", None, "u1", now - 60),
+        ("unknown", "click", None, "u2", now - 50),
+        ("Unknown", "click", None, "u3", now - 40),
+        ("homepage_hot-live_cell", "click", False, "u4", now - 30),
+    ]
+    with _seed("arrivals-unlabelled", rows):
+        body = client.get(
+            "/api/events/arrivals",
+            params={"stream": "arrivals-unlabelled", "since": now - 600, "until": now},
+        ).json()
+
+    by_source = {item["source"]: item["entries"] for item in body["by_source"]}
+    unknown_rows = sum(
+        count
+        for source, count in by_source.items()
+        if source is not None and source.strip().lower() == "unknown"
+    )
+
+    assert body["total"] == 4
+    assert by_source["unknown"] == 1
+    assert by_source["Unknown"] == 1
+    assert unknown_rows == 2, "the raw rows must stay visible in by_source"
+    assert body["unlabelled"]["entries"] == 3
+    assert body["unlabelled"]["entries"] == by_source.get(None, 0) + unknown_rows
+
+
+def test_a_window_of_only_unknown_rows_is_wholly_unlabelled(client):
+    now = time.time()
+    with _seed(
+        "arrivals-all-unknown",
+        [
+            ("unknown", "click", None, "u1", now - 60),
+            ("unknown", "click", None, "u2", now - 30),
+        ],
+    ):
+        body = client.get(
+            "/api/events/arrivals",
+            params={"stream": "arrivals-all-unknown", "since": now - 600, "until": now},
+        ).json()
+
+    assert body["total"] == 2
+    assert body["unlabelled"]["entries"] == 2
+    assert body["unlabelled"]["share"] == 1.0
+
+
+ROOT = Path(__file__).resolve().parents[2]
+EVENTS_PAGE = ROOT / "frontend" / "events.html"
+
+#: The source-labelling code is browser script, so pytest cannot import it. This
+#: slice is evaluated in Node against a stub DOM: the prefix rules are the part
+#: that has to survive an id TikTok has never sent before, and the DOM text is
+#: where the missing space ("Not labelledUNKNOWN") showed up.
+_FRONTEND_DRIVER = r"""
+const assert = require('assert');
+let checks = 0;
+
+function textOf(node) {
+  if (!node) return '';
+  if (node.children === undefined) return node.__text === undefined ? '' : node.__text;
+  return (node.__text || '') + node.children.map(textOf).join('');
+}
+function makeEl() {
+  const el = {
+    __text: '',
+    children: [],
+    className: '',
+    title: '',
+    appendChild(child) { this.children.push(child); return child; },
+    replaceChildren() { this.__text = ''; this.children.length = 0; }
+  };
+  Object.defineProperty(el, 'textContent', {
+    get() { return this.__text + this.children.map(textOf).join(''); },
+    set(value) { this.__text = String(value); this.children.length = 0; },
+    configurable: true
+  });
+  return el;
+}
+
+const document = {
+  createElement: makeEl,
+  createTextNode: (value) => ({ __text: String(value) })
+};
+"""
+
+_FRONTEND_ASSERTIONS = r"""
+const newMerge = arrivalSourceCell({ source: 'follow_recommend-live_merge' });
+assert.strictEqual(textOf(newMerge), 'Follow recommendation \u00b7 live merge');
+assert.ok(textOf(newMerge).toLowerCase().indexOf('unmapped') === -1,
+  'a known family must not be tagged unmapped: ' + textOf(newMerge));
+assert.strictEqual(newMerge.title, 'follow_recommend-live_merge');
+checks++;
+
+const newFollow = arrivalSourceCell({ source: 'homepage_follow-live_cell' });
+assert.strictEqual(textOf(newFollow), 'Following feed \u00b7 live cell');
+assert.ok(textOf(newFollow).toLowerCase().indexOf('unmapped') === -1,
+  'a known family must not be tagged unmapped: ' + textOf(newFollow));
+assert.strictEqual(newFollow.title, 'homepage_follow-live_cell');
+checks++;
+
+const known = arrivalSourceCell({ source: 'homepage_hot-live_cell' });
+assert.strictEqual(textOf(known), 'Recommended feed \u00b7 live cell');
+assert.strictEqual(known.title, 'homepage_hot-live_cell');
+checks++;
+
+const push = arrivalSourceCell({ source: 'push-push' });
+assert.strictEqual(textOf(push), 'Push notification');
+checks++;
+
+for (const [id, label] of [
+  ['homepage_hot-video_head', 'Recommended feed'],
+  ['live_merge-live_cover', 'Live merge'],
+  ['message-live_cover', 'Message'],
+  ['push-push', 'Push notification'],
+  ['others_homepage-following_list', 'Other surface']
+]) {
+  const cell = arrivalSourceCell({ source: id });
+  assert.ok(textOf(cell).indexOf(label) === 0, id + ': ' + textOf(cell));
+  assert.ok(textOf(cell).toLowerCase().indexOf('unmapped') === -1, id);
+  checks++;
+}
+
+const literalUnknown = arrivalSourceCell({ source: 'unknown' });
+assert.strictEqual(textOf(literalUnknown), 'Not labelled unknown');
+checks++;
+
+const nullSource = arrivalSourceCell({ source: null });
+assert.strictEqual(textOf(nullSource), 'Not labelled');
+checks++;
+
+const emptySource = arrivalSourceCell({ source: '' });
+assert.strictEqual(textOf(emptySource), 'Not labelled');
+checks++;
+
+const unmapped = arrivalSourceCell({ source: 'brand_new_surface-cell' });
+assert.strictEqual(textOf(unmapped), 'brand_new_surface-cell unmapped');
+assert.strictEqual(unmapped.title, 'brand_new_surface-cell');
+checks++;
+"""
+
+
+def test_frontend_source_prefixes_and_secondary_spacing(tmp_path):
+    """Prefix rules cover new containers; the secondary value keeps its gap."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed; source-label harness needs it")
+
+    page = EVENTS_PAGE.read_text(encoding="utf-8")
+    start = page.index("var ARRIVAL_SOURCE_FAMILIES")
+    end = page.index("/* Bars, no axes, no motion")
+    slice_ = page[start:end]
+
+    script = tmp_path / "arrivals_source_harness.js"
+    script.write_text(
+        _FRONTEND_DRIVER + slice_ + _FRONTEND_ASSERTIONS
+        + '\nconsole.log("all assertions passed: " + checks);\n',
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [node, str(script)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=ROOT,
+    )
+    assert result.returncode == 0, f"harness failed:\n{result.stdout}\n{result.stderr}"
+    assert "all assertions passed" in result.stdout

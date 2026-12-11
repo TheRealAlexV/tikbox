@@ -2688,21 +2688,22 @@
        than the one on screen, and must say so rather than pass as current. */
     var ARRIVAL_STALE_MS = 10 * 60 * 1000;
 
-    /* TikTok's internal surface ids, said in words. Anything absent from this
-       map is printed exactly as the server sent it, in mono, with a muted note:
-       an unrecognised label is information, and dropping it would be a lie. */
-    var ARRIVAL_SOURCES = {
-      'homepage_hot-live_cell': 'Recommended feed \u00b7 live cell',
-      'homepage_hot-video_head': 'Recommended feed \u00b7 video head',
-      'follow_recommend-message': 'Follow recommendation',
-      'message-live_cover': 'Message \u00b7 live cover',
-      'live_merge-live_cover': 'Live merge',
-      'live_merge-toplive_live_cover': 'Live merge',
-      'push-push': 'Push notification',
-      'homepage_follow-live_cover': 'Following feed',
-      'others_homepage-following_list': 'Following list',
-      'others_homepage-others_photo': 'Profile or other'
-    };
+    /* TikTok's surface ids arrive as `<family>-<container>`
+       ("homepage_hot-live_cell"), so one prefix rule per family covers every
+       container TikTok ships next: a new id needs no deploy to be read, only a
+       known family. The raw id always stays on the row's `title`, and a value
+       outside these families is printed exactly as the server sent it, in mono,
+       with a muted note: an unrecognised label is information, and dropping it
+       would be a lie. */
+    var ARRIVAL_SOURCE_FAMILIES = [
+      ['homepage_hot-', 'Recommended feed'],
+      ['follow_recommend-', 'Follow recommendation'],
+      ['homepage_follow-', 'Following feed'],
+      ['live_merge-', 'Live merge'],
+      ['message-', 'Message'],
+      ['push-', 'Push notification'],
+      ['others_homepage-', 'Other surface']
+    ];
 
     var SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -2768,44 +2769,94 @@
       return td;
     }
 
-    /* A source is either a known surface, a raw id the page has no words for,
-       or the honest absence of a label. The second case is the one that has to
-       be loud enough to notice and quiet enough not to alarm: mono, verbatim,
-       and marked. */
+    /* "live_merge" said as words. The container half is the part that tells the
+       truth about where in the app the person was, so it is never dropped. */
+    function arrivalContainer(text) {
+      return String(text).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+    }
+
+    /* The one place a source id becomes words, kept pure so the Node harness
+       can assert it without a browser. `label` is '' when the id is unmapped,
+       and `container` is the raw value in that case (and for "unknown", whose
+       raw value rides beside the label). */
+    function arrivalSourceParts(raw) {
+      if (raw === null || raw === undefined) {
+        return { label: 'Not labelled', container: '' };
+      }
+      var key = String(raw).trim();
+      if (key === '' || key.toLowerCase() === 'unknown') {
+        return { label: 'Not labelled', container: key };
+      }
+      for (var i = 0; i < ARRIVAL_SOURCE_FAMILIES.length; i++) {
+        var prefix = ARRIVAL_SOURCE_FAMILIES[i][0];
+        if (key.indexOf(prefix) === 0) {
+          return {
+            label: ARRIVAL_SOURCE_FAMILIES[i][1],
+            container: arrivalContainer(key.slice(prefix.length))
+          };
+        }
+      }
+      return { label: '', container: key };
+    }
+
+    /* A secondary value sits beside the label with a real space between them:
+       the page used to print "Not labelledUNKNOWN", which reads as one word. */
+    function appendSecondary(td, text, cls) {
+      td.appendChild(document.createTextNode(' '));
+      var span = document.createElement('span');
+      if (cls) span.className = cls;
+      span.textContent = text;
+      td.appendChild(span);
+      return span;
+    }
+
+    /* A source is either a known family (label plus container), the honest
+       absence of a label, or a raw id the page has no words for. The last case
+       has to be loud enough to notice and quiet enough not to alarm: mono,
+       verbatim, and marked. */
     function arrivalSourceCell(row) {
       var td = document.createElement('td');
       var raw = row && row.source;
-      if (raw === null || raw === undefined || raw === '') {
-        td.textContent = 'Not labelled';
-        return td;
-      }
-      var key = String(raw);
-      if (Object.prototype.hasOwnProperty.call(ARRIVAL_SOURCES, key)) {
-        td.textContent = ARRIVAL_SOURCES[key];
-        return td;
-      }
-      if (key === 'unknown') {
-        /* The server can report the literal string "unknown" *and* an absent
-           label in the same window. Both read as "Not labelled", so the raw
-           value rides along quietly: two rows that look identical would look
-           like a bug, and merging them would invent a people count. */
-        td.textContent = 'Not labelled';
-        var rawNote = document.createElement('span');
-        rawNote.className = 'arr-unmapped mono';
-        rawNote.textContent = 'unknown';
-        rawNote.title = 'the server sent the literal label "unknown"';
-        td.appendChild(rawNote);
+      var parts = arrivalSourceParts(raw);
+      if (parts.label) {
+        /* Family and container together, so a new container still lands under
+           the right surface: "Recommended feed \u00b7 live cell". "Not labelled"
+           is the exception: its raw value is a note beside it, not a container. */
+        var head = parts.label;
+        var container = parts.container;
+        /* "Push notification · push" says the same word twice. When every word
+           of the container already appears in the family's label, the container
+           adds nothing and is dropped. */
+        if (container && parts.label !== 'Not labelled') {
+          var labelWords = parts.label.toLowerCase().split(' ');
+          var redundant = container.toLowerCase().split(' ').every(function (word) {
+            return labelWords.indexOf(word) !== -1;
+          });
+          if (redundant) container = '';
+        }
+        if (container && parts.label !== 'Not labelled') {
+          head = parts.label + ' \u00b7 ' + container;
+        }
+        td.appendChild(document.createTextNode(head));
+        if (raw !== null && raw !== undefined && String(raw).trim() !== '') {
+          td.title = String(raw);
+        }
+        /* The literal "unknown" is the one unlabelled case that carries its raw
+           value beside the label: the server reports it as its own row, so
+           hiding it would leave two rows that look identical and look like a
+           bug, while merging them would invent a people count. */
+        if (parts.container && parts.label === 'Not labelled') {
+          appendSecondary(td, parts.container, 'mono');
+        }
         return td;
       }
       var code = document.createElement('span');
       code.className = 'mono';
-      code.textContent = key;
-      var note = document.createElement('span');
-      note.className = 'arr-unmapped';
-      note.textContent = 'unmapped';
-      note.title = 'this surface is not in the page\u2019s dictionary yet, so it is shown as the server sent it';
+      code.textContent = parts.container;
       td.appendChild(code);
-      td.appendChild(note);
+      td.title = parts.container;
+      var note = appendSecondary(td, 'unmapped', 'arr-unmapped');
+      note.title = 'this surface is not in the page\u2019s dictionary yet, so it is shown as the server sent it';
       return td;
     }
 

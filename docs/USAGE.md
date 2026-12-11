@@ -363,10 +363,13 @@ Each response reports `total`, `unique_users`, `by_source`, `by_client_type`,
 `followers`, `hourly`, and two groupings:
 
 - `recommended` — sources starting with `homepage_hot` (TikTok's own name for
-  the For-You feed) or `follow_recommend` (the recommendation list reached from
-  the Following tab).
-- `unlabelled` — entries whose `clientEnterSource` was absent on the wire. They
-  stay `null`; no label is ever invented for them.
+  the For-You feed), and nothing else. `follow_recommend-*` is the
+  recommendation surface reached from the Following tab, rendered as its own
+  `Follow recommendation` row, so it is not folded into this rollup.
+- `unlabelled` — entries whose `clientEnterSource` carried no label: absent on
+  the wire (`null`) or the literal string `unknown`, which mean the same thing.
+  No label is ever invented for them, and the `unknown` row still appears in
+  `by_source` so the summary and the table agree.
 
 `share` is the **share of observed entries, not of concurrent viewers**: it
 says what fraction of the arrivals we saw came through that surface, never how
