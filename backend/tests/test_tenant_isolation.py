@@ -749,3 +749,26 @@ def test_events_socket_refuses_anonymous_and_admits_a_code_session(tenant_events
     with client.websocket_connect("/ws") as ws:
         ws.send_text(json.dumps({"type": "ping"}))
         assert ws.receive_json() == {"type": "pong"}
+
+
+def test_events_switch_admits_the_authbotlive_streamer_session(tenant_events_only):
+    """The TikTok seam: a streamer cookie is a session for the log too.
+
+    This is the AuthBotLive path as the app sees it -- Login Kit lands a
+    ``tikbox_streamer`` cookie, and ``scoping.resolve_scope`` turns it into the
+    stream named by ``stream_owners``. No Google, and no second gate to add.
+    """
+    from backend.app import streamer_auth
+
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO stream_owners (open_id, stream_id, granted_at, granted_by) "
+            "VALUES ('open_events_seam', 'a', ?, 'test')",
+            (time.time(),),
+        )
+        conn.commit()
+
+    cookie = {streamer_auth.COOKIE_NAME: streamer_auth.mint_streamer_session("open_events_seam")}
+    client = tenant_events_only.client
+    assert client.get("/api/events", cookies=cookie).status_code == 200
+    assert client.get("/events", cookies=cookie).status_code == 200
