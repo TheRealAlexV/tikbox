@@ -483,6 +483,12 @@ class TikTokConnector {
     this._emoteMalformed = 0;
     // Emotes whose image URL was present but not https on a TikTok-owned host.
     this._emoteUrlRejected = 0;
+    // Chat frames that arrived with no usable text (missing or empty). They are
+    // still emitted as `chat` rows (with `comment: ''`), but counted: before
+    // this, a text-less `WebcastChatMessage` produced a row with
+    // `comment`/`is_command` serialized away entirely, which is
+    // indistinguishable from a genuinely empty message.
+    this._chatWithoutText = 0;
     // Social frames whose follow/share marker was absent or unknown. Counted
     // instead of guessed: a zero here means every social frame was classified,
     // not that nobody followed.
@@ -1106,8 +1112,17 @@ class TikTokConnector {
       // `WebcastChatMessage.content` (field 3). `comment` is the v1 name and
       // does not exist on a v3 message, so reading it here drops every line.
       // Keep `comment` as a fallback for any path that still emits v1 shapes.
-      const text = data.content !== undefined ? data.content : data.comment;
-      const isCmd = typeof text === 'string' && text.startsWith('!');
+      const rawText = data.content !== undefined ? data.content : data.comment;
+      // A text-less `WebcastChatMessage` must not leave `text` undefined: the
+      // frame is JSON-serialized by the backend socket, and `JSON.stringify`
+      // drops undefined values, which removes `comment` and `is_command` from
+      // the row entirely. Always emit a string, and count the case so it is
+      // visible rather than silent. Empty strings count too: they are the same
+      // thing to a translator, and the production DB already holds a few.
+      const hasText = typeof rawText === 'string' && rawText.length > 0;
+      if (!hasText) this._chatWithoutText += 1;
+      const text = hasText ? rawText : '';
+      const isCmd = text.startsWith('!');
       let command = null;
       let commandArgs = null;
       if (isCmd) {
@@ -2191,6 +2206,9 @@ class TikTokConnector {
       emote_events: this._emoteEvents,
       emote_malformed: this._emoteMalformed,
       emote_url_rejected: this._emoteUrlRejected,
+      // Chat frames that carried no text field. Emitted as `comment: ''`; the
+      // count is what tells an operator they were frames, not empty messages.
+      chat_without_text: this._chatWithoutText,
       // WebcastSocialMessage frames the shim could not classify as follow or
       // share. Non-zero means those frames were dropped (never guessed), not
       // that the room had no follows.

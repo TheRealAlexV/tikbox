@@ -109,6 +109,9 @@ def test_list_includes_default_and_never_returns_a_key(client):
         "emote_events",
         "emote_malformed",
         "emote_url_rejected",
+        # Chat frames that arrived with no text (missing or empty); emitted as
+        # `comment: ''` and surfaced so they are not mistaken for empty messages.
+        "chat_without_text",
         "social_unclassified",
         "refunded_today",
         "switches_today",

@@ -50,6 +50,8 @@ from urllib.parse import urlparse
 
 import aiohttp
 
+from .translate_cache import cache_key
+
 logger = logging.getLogger(__name__)
 
 ENGINE_NAME = "libretranslate"
@@ -323,7 +325,7 @@ class CircuitBreaker:
 _cache = TTLCache()
 _detect_cache = TTLCache()
 _breaker = CircuitBreaker()
-_inflight: "dict[tuple[str, str, str], asyncio.Future]" = {}
+_inflight: "dict[str, asyncio.Future]" = {}
 _session: Optional[aiohttp.ClientSession] = None
 
 
@@ -520,17 +522,11 @@ async def translate(
         # nothing worth an upstream call.  Hand the message back untouched.
         return passthrough_result(text, "unknown" if source_is_auto else source, target)
 
-    if source_is_auto:
-        resolved = await detect(text, session=session)
-        if resolved == "unknown":
-            # Short chat often defeats /detect.  Rather than producing nothing,
-            # ask the engine once with source="auto" and let it detect; the
-            # result is labelled "auto" because we still do not know the source.
-            resolved = "auto"
-    else:
-        resolved = source
-
-    key = (resolved, target, _sha(text))
+    # Key on the normalised text and the target only.  Detection is not part of
+    # the key: short chat text detects inconsistently, and keying on it split
+    # the same sentence into several rows.  An explicitly requested source is
+    # part of the question and does stay in the key.
+    key = cache_key(text, target, None if source_is_auto else source)
     cached = _cache.get(key)
     if cached is not None:
         hit = dict(cached)
@@ -548,6 +544,18 @@ async def translate(
 
     if not _breaker.allow():
         raise EngineUnavailable("translation engine is temporarily unavailable")
+
+    # Detection is a separate upstream round trip; it only matters on the miss
+    # path, and it must not change the key.
+    if source_is_auto:
+        resolved = await detect(text, session=session)
+        if resolved == "unknown":
+            # Short chat often defeats /detect.  Rather than producing nothing,
+            # ask the engine once with source="auto" and let it detect; the
+            # result is labelled "auto" because we still do not know the source.
+            resolved = "auto"
+    else:
+        resolved = source
 
     loop = asyncio.get_running_loop()
     future: asyncio.Future = loop.create_future()

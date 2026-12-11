@@ -120,6 +120,23 @@ def _bypass_admin_auth_unless_auth_suite(request):
 
 
 @pytest.fixture(autouse=True)
+def _empty_translation_cache():
+    """Start every test with a cold durable translation cache.
+
+    The suite shares one temp SQLite file for the whole session, so a row written
+    by one test would otherwise turn another test's expected upstream call into a
+    cache hit.  Cleared here for every suite, not just the cache tests.
+    """
+    try:
+        from backend.app import translate_cache
+
+        translate_cache.clear_all()
+    except Exception:  # table/import unavailable: nothing to clear
+        pass
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _keep_tests_off_the_network(monkeypatch):
     """Never let the lifespan start the JockeyBox song poller during tests.
 

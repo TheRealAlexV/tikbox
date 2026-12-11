@@ -146,6 +146,56 @@ async function withLiveChatPath(fn) {
     })
   );
 
+  await check('a chat frame with no text emits comment "" and is_command false', () =>
+    withLiveChatPath(async ({ connector, frames, push }) => {
+      const before = connector.getStatus().chat_without_text;
+      // No `content`, no `comment`: exactly the shape that used to serialize
+      // both keys away.
+      push.emit('chat', {
+        uniqueId: 'chatter',
+        nickname: 'Chatter',
+        userId: '998877',
+      });
+      assert.strictEqual(frames.length, 1);
+      const data = frames[0].data;
+      assert.strictEqual(data.comment, '');
+      assert.strictEqual(data.is_command, false);
+      // The keys must survive serialization, not just exist in memory.
+      const roundTrip = JSON.parse(JSON.stringify(frames[0]));
+      assert.strictEqual(roundTrip.data.comment, '');
+      assert.strictEqual(roundTrip.data.is_command, false);
+      assert.strictEqual(
+        connector.getStatus().chat_without_text - before,
+        1,
+        'text-less frame must increment chat_without_text'
+      );
+    })
+  );
+
+  await check('an empty-string chat frame is counted as text-less too', () =>
+    withLiveChatPath(async ({ connector, frames, push }) => {
+      const before = connector.getStatus().chat_without_text;
+      push.emit('chat', {
+        content: '',
+        uniqueId: 'chatter',
+        nickname: 'Chatter',
+        userId: '998877',
+      });
+      assert.strictEqual(frames[0].data.comment, '');
+      assert.strictEqual(frames[0].data.is_command, false);
+      assert.strictEqual(connector.getStatus().chat_without_text - before, 1);
+    })
+  );
+
+  await check('a normal chat frame does not move chat_without_text', () =>
+    withLiveChatPath(async ({ connector, frames, push }) => {
+      const before = connector.getStatus().chat_without_text;
+      push.processProtoMessageFetchResult(fetchResultFor(chatFrame('hello')));
+      assert.strictEqual(frames.length, 1);
+      assert.strictEqual(connector.getStatus().chat_without_text, before);
+    })
+  );
+
   const failed = results.filter((r) => !r.ok);
   console.log(
     `\n${results.length - failed.length}/${results.length} passed` +

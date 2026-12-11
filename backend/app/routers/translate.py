@@ -2,13 +2,14 @@
 
 Scope note (deliberate, not an oversight)
 ----------------------------------------
-``POST /api/translate`` and ``GET /api/translate/languages`` are read-only and
-stateless: they turn caller-supplied text into a translated copy and return it
-beside the original.  They read no stream rows, no viewer identities and no
-tenant data, so they carry no stream-scope guard and no stream data.  They are
-not persistence either -- nothing is written anywhere.  If either route ever
-starts reading stored chat, this comment stops being true and scoping becomes
-mandatory.
+``POST /api/translate`` and ``GET /api/translate/languages`` turn caller-supplied
+text into a translated copy and return it beside the original.  They read no
+stream rows, no viewer identities and no tenant data, so they carry no
+stream-scope guard and no stream data.  The only thing written anywhere is the
+durable translation cache (``app/translate_cache.py``): its key is the caller's
+own text plus the language pair, never a stream id or viewer identity.  If either
+route ever starts reading stored chat, this comment stops being true and scoping
+becomes mandatory.
 
 Wiring (``main.py`` include_router) is owned by another lane; this module only
 defines ``router``.
@@ -22,11 +23,13 @@ import math
 import time
 from typing import Any, Callable, Optional
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from .. import translate as engine
+from .. import translate_cache
+from ..auth import require_admin
 
 logger = logging.getLogger(__name__)
 
@@ -168,13 +171,76 @@ async def translate_batch(body: TranslateRequest, request: Request):
                     text, None, body.source, body.target, error="translate_failed"
                 )
 
-    results = await asyncio.gather(*(_one(text) for text in body.texts))
-    degraded = any(item["quality"] == "degraded" for item in results)
+    # Key: normalised text + target + the caller's *explicit* source only.
+    # "auto" contributes nothing, so a line that detects differently on two
+    # calls shares one row.  The stored row keeps the resolved source as data.
+    target = engine.api_code(body.target)
+    explicit_source = (
+        None if body.source in ("", "auto") else engine.api_code(body.source)
+    )
+    keys = [
+        translate_cache.cache_key(text, target, explicit_source)
+        for text in body.texts
+    ]
+    hits = await asyncio.to_thread(
+        translate_cache.lookup_many,
+        (
+            (key, text, explicit_source or "auto", target)
+            for key, text in zip(keys, body.texts)
+        ),
+    )
+
+    miss_indexes = [index for index, key in enumerate(keys) if key not in hits]
+    fetched = await asyncio.gather(
+        *(_one(body.texts[index]) for index in miss_indexes)
+    )
+
+    results: list[Optional[dict[str, Any]]] = [None] * len(body.texts)
+    fresh: list[dict[str, Any]] = []
+    for index, result in zip(miss_indexes, fetched):
+        results[index] = result
+        if translate_cache.is_cacheable(result):
+            fresh.append(
+                {
+                    "key": keys[index],
+                    "text": body.texts[index],
+                    "source": result["source"],
+                    "target": target,
+                    "translated": result["translated"],
+                    "quality": result["quality"],
+                }
+            )
+
+    miss_set = set(miss_indexes)
+    for index, key in enumerate(keys):
+        if index in miss_set:
+            continue
+        row = hits[key]
+        results[index] = engine.build_result(
+            body.texts[index],
+            row["translated"],
+            row["source"],
+            target,
+            cached=True,
+        )
+
+    # One batched upsert for this request's misses, in one transaction.
+    if fresh:
+        await asyncio.to_thread(translate_cache.store_many, fresh)
+
+    final = [item for item in results if item is not None]
+    degraded = any(item["quality"] == "degraded" for item in final)
     return {
-        "results": results,
+        "results": final,
         "engine": engine.ENGINE_NAME,
         "degraded": degraded,
     }
+
+
+@router.get("/api/translate/cache/stats", dependencies=[Depends(require_admin)])
+async def translate_cache_stats():
+    """Read-only durable cache totals (admin bearer required)."""
+    return await asyncio.to_thread(translate_cache.stats)
 
 
 @router.get("/api/translate/languages")

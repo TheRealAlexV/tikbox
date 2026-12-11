@@ -657,6 +657,13 @@ def init_db(db_path: str = DB_PATH) -> None:
         # 'default' stream.
         migrate_points_per_stream(conn, db_path)
 
+        # Durable translation cache (app/translate_cache.py). Same idempotent
+        # CREATE-IF-NOT-EXISTS pattern; the module also self-initialises lazily
+        # so request paths work even when init_db() has not run yet (tests).
+        from .translate_cache import ensure_schema as _ensure_translation_cache
+
+        _ensure_translation_cache(conn, db_path)
+
         conn.commit()
         logger.info(f"Database initialized in WAL mode at {db_path}")
 

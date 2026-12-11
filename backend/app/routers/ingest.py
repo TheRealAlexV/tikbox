@@ -134,6 +134,10 @@ COUNTER_FIELDS = (
     "emote_events",
     "emote_malformed",
     "emote_url_rejected",
+    # Chat frames that arrived with no text field and were emitted as `comment:
+    # ''`. A non-zero count means TikTok sent a text-less chat message; without
+    # it those frames look like ordinary empty comments.
+    "chat_without_text",
     "social_unclassified",
     "refunded_today",
     "switches_today",

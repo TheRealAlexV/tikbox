@@ -244,6 +244,41 @@ async def test_cache_hit_does_not_call_upstream():
 
 
 @pytest.mark.asyncio
+async def test_detection_drift_does_not_split_the_in_process_key():
+    session = FakeSession()
+    first = await translate.translate(
+        "hello there", source="auto", target="es", session=session
+    )
+    # Same text, different detection: must be the same LRU entry, and the hit
+    # must not spend another /detect round trip either.
+    session.detect_handler = lambda q: [{"confidence": 95.0, "language": "fr"}]
+    second = await translate.translate(
+        "hello there", source="auto", target="es", session=session
+    )
+    assert first["cached"] is False
+    assert second["cached"] is True
+    assert session.translate_calls == 1
+    assert session.detect_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_explicit_source_is_part_of_the_in_process_key():
+    session = FakeSession(
+        translate_handler=lambda q, source, target: f"{target}:{source}:{q}"
+    )
+    auto = await translate.translate("hola", source="auto", target="en", session=session)
+    explicit = await translate.translate(
+        "hola", source="es", target="en", session=session
+    )
+    again = await translate.translate("hola", source="auto", target="en", session=session)
+    assert explicit["cached"] is False, "declared source is a different question"
+    assert explicit["translated"] != auto["translated"]
+    assert again["cached"] is True
+    assert again["translated"] == auto["translated"]
+    assert session.translate_calls == 2
+
+
+@pytest.mark.asyncio
 async def test_single_flight_collapses_ten_identical_requests():
     session = FakeSession(delay=0.05)
     results = await asyncio.gather(
