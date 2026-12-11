@@ -45,6 +45,7 @@ from .routers import (
     stream,
     exports,
     translate,
+    gifts,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -154,6 +155,7 @@ def create_app() -> FastAPI:
     application.include_router(stream.page_router)  # streamer page at /stream
     application.include_router(stream.api_router)  # /api/my/*, principal-scoped
     application.include_router(exports.router)  # /api/events/export, /api/revenue
+    application.include_router(gifts.router)  # /api/gifts/*, gift accounting
     application.include_router(translate.router)  # /api/translate, /api/translate/languages
 
     # Overlay pages and their assets have exactly one path: the overlay router.

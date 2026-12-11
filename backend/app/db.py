@@ -266,6 +266,16 @@ def init_db(db_path: str = DB_PATH) -> None:
             "ON events (user_id, username)"
         )
 
+        # /api/gifts reads every gift frame in a window across all streams.
+        # Every existing events index leads with stream_id, so without this the
+        # accounting surface is a full table scan whenever the caller omits
+        # ?stream=. (event_type, timestamp) is the predicate it actually uses.
+        # IF NOT EXISTS: an existing DB gains it on the next start.
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_events_type_time "
+            "ON events (event_type, timestamp)"
+        )
+
         # Schema version, so the next migration can read where it is instead of
         # inferring it from column probes. Never downgrade a newer value.
         # A database created fresh at the current shape is already at 8, the
