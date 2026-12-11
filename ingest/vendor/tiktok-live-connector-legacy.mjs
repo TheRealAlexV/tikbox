@@ -23,11 +23,23 @@
 // event with `code: 'message_dropped'`, carrying the message type and an error
 // signature (error name + first stack frame), never the payload.
 //
+// Patch 3: the `WebcastEmoteChatMessage` simplifier tolerates a missing or
+// non-array `emoteList` and a missing `image.urlList`, so a malformed sticker
+// degrades to an emote with no image instead of costing the message.
+//
+// Patch 4: `WebcastSocialMessage` reads the follow/share discriminator from the
+// v3 field name (`common.displayText.key`, lifted onto the object as `key`) not
+// the v2 `displayType` it no longer carries, so `follow`/`share` actually fire;
+// an absent/unknown marker emits `socialUnclassified` instead of guessing. A
+// `WebcastSubNotifyMessage` case emits `subscribe` (it never had one, so
+// `subscribe` could not fire at all).
+//
 // This is a temporary vendor. Delete this file, drop ingest/vendor/, and switch
 // the import in src/index.js back to `tiktok-live-connector/legacy` once
 // upstream guards getTopViewerAttributes and reads `ranks`. Diff against the
 // installed dist/legacy.js is exactly the header, the room-user case, the
-// getTopViewerAttributes guard and the per-message drop guard.
+// getTopViewerAttributes guard, the per-message drop guard, the emote case, the
+// social follow/share discriminator and the subscribe case.
 // ---------------------------------------------------------------------------
 import { TikTokLiveConnection } from "tiktok-live-connector";
 //#region src/lib/client/legacy/data-converter.ts
@@ -123,9 +135,13 @@ function simplifyObject(type, originalObject) {
 			break;
 		case "WebcastEmoteChatMessage":
 			originalObject = simplify((webcastObject) => {
-				webcastObject.emotes = webcastObject.emoteList.map((emote) => ({
-					emoteId: emote.emoteId,
-					emoteImageUrl: emote.image?.urlList[0]
+				// PATCH: a message with no (or a non-array) emoteList must degrade to
+				// an empty list, not a throw. Upstream's `.map` costs the whole
+				// message to the per-message guard and the emote is never emitted.
+				const emoteList = Array.isArray(webcastObject.emoteList) ? webcastObject.emoteList : [];
+				webcastObject.emotes = emoteList.map((emote) => ({
+					emoteId: emote?.emoteId,
+					emoteImageUrl: emote?.image?.urlList?.[0]
 				}));
 				return webcastObject;
 			});
@@ -290,10 +306,27 @@ var WebcastPushConnection = class extends TikTokLiveConnection {
 				if (Array.isArray(this.availableGifts) && simplifiedObj.giftId) simplifiedObj.extendedGiftInfo = this.availableGifts.find((x) => x.id === simplifiedObj.giftId);
 				this.emit("gift", simplifiedObj);
 				break;
-			case "WebcastSocialMessage":
+			case "WebcastSocialMessage": {
 				this.emit("social", simplifiedObj);
-				if (simplifiedObj.displayType?.includes("follow")) this.emit("follow", simplifiedObj);
-				if (simplifiedObj.displayType?.includes("share")) this.emit("share", simplifiedObj);
+				// PATCH: proto v3's Text has no `displayType` (that was v2 field 1);
+				// it was renamed to `key`, same wire number and string type. The
+				// simplifier lifts `common.displayText` onto the object, so `key`
+				// is the marker that separates follow from share. TikTokLive's
+				// proto_utils.common_display_type documents the rename. An absent
+				// or unknown marker is never guessed: it is counted instead, so a
+				// silent zero cannot pass for "nobody followed".
+				const socialMarker = typeof simplifiedObj.key === "string" ? simplifiedObj.key : typeof simplifiedObj.displayType === "string" ? simplifiedObj.displayType : "";
+				const socialKind = socialMarker.toLowerCase();
+				if (socialKind.includes("follow")) this.emit("follow", simplifiedObj);
+				else if (socialKind.includes("share")) this.emit("share", simplifiedObj);
+				else this.emit("socialUnclassified", simplifiedObj);
+				break;
+			}
+			case "WebcastSubNotifyMessage":
+				// PATCH: v3 carries subscriptions in WebcastSubNotifyMessage (v2's
+				// `WebcastUserSeqMessage` has no subscribe fields in this proto).
+				// `subMonth` is the month count the connector reads as the tier.
+				this.emit("subscribe", simplifiedObj);
 				break;
 			case "WebcastLikeMessage":
 				this.emit("like", simplifiedObj);
