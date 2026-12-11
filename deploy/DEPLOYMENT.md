@@ -353,6 +353,7 @@ tikbox vhost lives inside it) proxy to `https://tikbox_ct` with **no** `auth_req
 | `location = /events` | the log page; its users log in with the stream code or AuthBotLive | the app: 302 `/stream/login?next=/events` without a session |
 | `location ^~ /api/events` | the page's own reads (`/stats`, `/gifts`, `/arrivals`, `/export`) | the app: `TIKBOX_EVENTS_REQUIRE_SESSION`, 401 |
 | `location = /api/translate` | the page's translate button; reads no stream data | the app: rate limiter |
+| `location ^~ /locales/` | the page's i18n JSON (`frontend/i18n.js`) | static files only; no stream data |
 
 `/events/ws`, `/ws` and `/overlay/ws` were already sibling locations with no `auth_request`.
 `/events/ws` is now refused by the backend unless a stream session is present; the shared
