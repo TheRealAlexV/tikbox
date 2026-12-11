@@ -116,8 +116,12 @@ def _export_stream(request, requested: Optional[str]) -> Optional[str]:
     * an **overlay key** is refused outright with 403 -- flag on or off, and
       even when it names its own stream. These routes are bulk exports of
       chat text and gift money; an overlay key is not a credential for either.
-    * **no credential** keeps today's answer while ``TIKBOX_REQUIRE_SCOPE`` is
-      off (the requested stream, or every stream), and is a 401 when it is on.
+    * **no credential** keeps today's answer while both ``TIKBOX_REQUIRE_SCOPE``
+      and ``TIKBOX_EVENTS_REQUIRE_SESSION`` are off (the requested stream, or
+      every stream), and is a 401 when either is on. The narrower switch matters
+      here because ``/api/events/export`` is exempt from the edge's Google gate
+      together with the log page it belongs to; ``/api/revenue`` is not exempt there
+      and stays behind Google regardless.
     * a **scoped caller** (code session, streamer, operator session) is narrowed
       by :func:`scoping.apply`, which answers 403 for a different stream instead
       of silently falling back to the caller's own.
@@ -130,7 +134,7 @@ def _export_stream(request, requested: Optional[str]) -> Optional[str]:
     # here means "this request carried an overlay key" (header or ?key=).
     if not scoping.resolve_scope(request, purpose=scoping.PURPOSE_OVERLAY).is_none():
         raise HTTPException(status_code=403, detail=OVERLAY_LOG_REFUSAL)
-    if config.TIKBOX_REQUIRE_SCOPE:
+    if config.events_require_session():
         raise HTTPException(status_code=401, detail="login required")
     return requested
 

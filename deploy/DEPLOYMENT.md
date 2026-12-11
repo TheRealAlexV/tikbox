@@ -334,28 +334,46 @@ hop earlier than expected: `/ws`, `/events/ws`, `/overlay/ws`, `/ingest` each ne
 the `default` site owns `default_server` on 80 and 443, so an unknown Host lands there, not
 on TikBox. Never add `default_server` to this file to "make it work".
 
-**The streamer surface is the one edge carve-out that skips `auth_request`.** web01 puts
+The repo keeps a verbatim copy of the live web01 file at
+`deploy/nginx-web01-van.vaninollc.com.gated.conf`. Edit the live file, `nginx -t`, reload, then
+copy it back over that path in the same commit — a copy that has drifted is worse than none.
+
+**Two surfaces skip `auth_request` at the edge; the app polices both.** web01 puts
 `auth_request /oauth2/auth` in front of everything, which is right for the operator API and
-wrong for the streamer: a streamer is not an estate Google user, so the login page would be
-unreachable for exactly the people it exists for. Three locations in the tikbox vhost on
-web01 (the file is `/etc/nginx/sites-available/van.vaninollc.com.gated` — the tikbox vhost
-lives inside it) therefore proxy to `https://tikbox_ct` with **no** `auth_request`:
+wrong for the two audiences who do not hold an estate Google account: a streamer logging in
+through AuthBotLive, and a viewer logging in with the stream code. Those locations in the
+tikbox vhost on web01 (the file is `/etc/nginx/sites-available/van.vaninollc.com.gated` — the
+tikbox vhost lives inside it) proxy to `https://tikbox_ct` with **no** `auth_request`:
 
 | location | why it is open | what polices it |
 |---|---|---|
 | `location = /stream` | renders the page or 302s to `/stream/login` | the app: cookie verify, else redirect |
 | `location ^~ /stream/` | `/stream/login`, `/stream/callback`, `/stream/logout` | the app: single-use OAuth `state` |
 | `location ^~ /api/my/` | the page's own reads | the app: `require_streamer`, 401/403 |
+| `location = /events` | the log page; its users log in with the stream code or AuthBotLive | the app: 302 `/stream/login?next=/events` without a session |
+| `location ^~ /api/events` | the page's own reads (`/stats`, `/gifts`, `/arrivals`, `/export`) | the app: `TIKBOX_EVENTS_REQUIRE_SESSION`, 401 |
+| `location = /api/translate` | the page's translate button; reads no stream data | the app: rate limiter |
 
-All three clear `X-Auth-Request-Email` and `X-Tikbox-Email` (`proxy_set_header ... ""`). That
-is load-bearing, not tidiness: the CT mints an operator session from `X-Auth-Request-Email`, so
-a skipped location that forwarded it would hand an anonymous caller the master key.
+`/events/ws`, `/ws` and `/overlay/ws` were already sibling locations with no `auth_request`.
+`/events/ws` is now refused by the backend unless a stream session is present; the shared
+`/ws` stays open because keyless overlays and the Stream Deck use it.
 
-Nothing else is on that list on purpose. `/events`, `/api/events`, `/settings` and
-`/api/streams` have no application auth yet, so exempting them at the edge would publish the
-full event log; they stay behind `auth_request` until the app polices them itself. Do **not**
-add `skip_auth_route` to `/opt/oauth2-proxy/auth.cfg` instead: that config serves 21 vhosts,
-so one entry there opens the path for every tenant on the box.
+Every one of these clears `X-Auth-Request-Email` and `X-Tikbox-Email` (`proxy_set_header ... ""`).
+That is load-bearing, not tidiness: the CT mints an operator session from `X-Auth-Request-Email`,
+so a skipped location that forwarded it would hand an anonymous caller the master key.
+
+The event-log carve-out depends on **`TIKBOX_EVENTS_REQUIRE_SESSION=true`** in the CT's
+`.env`; without it the app serves the log to anyone who reaches it and the edge is the only
+gate. That switch is deliberately narrower than `TIKBOX_REQUIRE_SCOPE`, which also refuses
+anonymous *overlay* reads (`/api/overlay/visibility`, leaderboard, TTS audio) and would break
+keyless overlays. Deployment order is therefore: set the flag and restart `tikbox` first,
+prove the app answers 401/302, and only then reload nginx.
+
+Nothing else is on that list on purpose. `/settings`, `/control`, `/api/ingest/*`,
+`/api/streams`, `/api/revenue*`, admin exports and every mutating route keep `auth_request`
+*and* their bearer check. Do **not** add `skip_auth_route` to `/opt/oauth2-proxy/auth.cfg`
+instead: that config serves 21 vhosts, so one entry there opens the path for every tenant on
+the box.
 
 ### Install the CT vhost
 

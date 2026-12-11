@@ -24,6 +24,11 @@ router = APIRouter(prefix="/api/events", tags=["events"])
 #: directory, and its directory-walk test fails for any file it would refuse.
 EVENTS_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "events.html"
 
+#: The gift accounting page at ``GET /gifts``. Same directory, same reasons, and
+#: the same gate as ``/events`` -- it is served by ``gifts_page`` just below
+#: ``event_log_page`` so the two can never drift apart.
+GIFTS_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "gifts.html"
+
 page_router = APIRouter(tags=["events"])
 
 # Every event type the contract names, in contract order. by_type always carries
@@ -497,13 +502,14 @@ async def event_log_page(request: Request):
 
     A scoped caller gets the same page with its own stream pinned: the switcher
     is hidden and the initial state is the stream the scope names, never the
-    first enabled stream. An operator, or an unscoped caller while
-    ``TIKBOX_REQUIRE_SCOPE`` is off, gets the file untouched -- today's page.
+    first enabled stream. An operator, or an unscoped caller while both
+    ``TIKBOX_REQUIRE_SCOPE`` and ``TIKBOX_EVENTS_REQUIRE_SESSION`` are off, gets
+    the file untouched -- today's page.
     """
     if not EVENTS_PAGE.is_file():
         raise HTTPException(status_code=404, detail="event log page is missing")
     scope = scoping.resolve_scope(request, purpose=scoping.PURPOSE_APP)
-    if scope.is_none() and config.TIKBOX_REQUIRE_SCOPE:
+    if scope.is_none() and config.events_require_session():
         # Same landing a JSON route's 401 sends a browser to: the login redirect.
         return RedirectResponse("/stream/login?next=/events", status_code=302)
     if scope.is_stream():
@@ -513,12 +519,33 @@ async def event_log_page(request: Request):
     return FileResponse(EVENTS_PAGE, headers={"Cache-Control": "no-store"})
 
 
+@page_router.get("/gifts", response_class=HTMLResponse, include_in_schema=False)
+async def gifts_page(request: Request):
+    """Serve the gift accounting page; its data comes from ``/api/gifts/*``.
+
+    The gate is ``event_log_page``'s, line for line: a scoped caller gets the
+    page with their stream pinned and the switcher hidden, an operator or an
+    unscoped caller (while ``TIKBOX_REQUIRE_SCOPE`` is off) gets the file, and
+    an anonymous caller while it is on is sent to the login.
+    """
+    if not GIFTS_PAGE.is_file():
+        raise HTTPException(status_code=404, detail="gift accounting page is missing")
+    scope = scoping.resolve_scope(request, purpose=scoping.PURPOSE_APP)
+    if scope.is_none() and config.TIKBOX_REQUIRE_SCOPE:
+        return RedirectResponse("/stream/login?next=/gifts", status_code=302)
+    if scope.is_stream():
+        return HTMLResponse(
+            _pinned_page(scope.stream_id, GIFTS_PAGE), headers={"Cache-Control": "no-store"}
+        )
+    return FileResponse(GIFTS_PAGE, headers={"Cache-Control": "no-store"})
+
+
 #: Hides the stream picker when the page is pinned; both nodes are matched by
 #: the markup events.html already ships (see the picker block in that file).
 _PIN_STYLE = '<style>#stream,label[for="stream"]{display:none !important}</style>'
 
 
-def _pinned_page(stream_id: str) -> str:
+def _pinned_page(stream_id: str, page: Path = None) -> str:
     """``events.html`` with the stream pre-pinned and the switcher hidden.
 
     The page takes its initial stream from ``location.search`` (see the inline
@@ -528,7 +555,7 @@ def _pinned_page(stream_id: str) -> str:
     caller cannot widen it either, because /api/events refuses ``?stream=``
     other than its own for the same scope.
     """
-    text = EVENTS_PAGE.read_text(encoding="utf-8")
+    text = (page or EVENTS_PAGE).read_text(encoding="utf-8")
     pin = (
         _PIN_STYLE
         + "<script>(function(){var id="
@@ -542,11 +569,13 @@ def _pinned_page(stream_id: str) -> str:
 def _read_scope(request: Request):
     """Resolve the caller's read scope for every ``/api/events`` route.
 
-    ``TIKBOX_REQUIRE_SCOPE`` off (the default) means **no new refusals** for a
-    caller with no credential -- never "no filtering": the scope is still
-    resolved and still used to narrow (see :func:`_scoped_stream`), so a code
-    session already reads only its stream. It only means that an anonymous
-    request keeps exactly today's answer.
+    ``TIKBOX_REQUIRE_SCOPE`` and ``TIKBOX_EVENTS_REQUIRE_SESSION`` off (the
+    default) means **no new refusals** for a caller with no credential -- never
+    "no filtering": the scope is still resolved and still used to narrow (see
+    :func:`_scoped_stream`), so a code session already reads only its stream. It
+    only means that an anonymous request keeps exactly today's answer. Either
+    switch on makes an anonymous read a 401 "login required", which is what the
+    edge relies on when it exempts the log from Google.
 
     An overlay **key** is a different case and is refused in both modes: these
     routes are the operator event log, and a key is not a credential for it
@@ -560,7 +589,7 @@ def _read_scope(request: Request):
         raise HTTPException(
             status_code=403, detail="An overlay key may not read the event log"
         )
-    if config.TIKBOX_REQUIRE_SCOPE:
+    if config.events_require_session():
         raise HTTPException(status_code=401, detail="login required")
     return scope
 

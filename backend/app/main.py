@@ -45,6 +45,7 @@ from .routers import (
     stream,
     exports,
     translate,
+    gifts,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -154,6 +155,7 @@ def create_app() -> FastAPI:
     application.include_router(stream.page_router)  # streamer page at /stream
     application.include_router(stream.api_router)  # /api/my/*, principal-scoped
     application.include_router(exports.router)  # /api/events/export, /api/revenue
+    application.include_router(gifts.router)  # /api/gifts/*, gift accounting
     application.include_router(translate.router)  # /api/translate, /api/translate/languages
 
     # Overlay pages and their assets have exactly one path: the overlay router.
@@ -172,18 +174,30 @@ def create_app() -> FastAPI:
         # accepts every socket and registers it as Scope.ALL -- byte-identical
         # to the pre-tenancy broadcast. With it on, a socket that presents no
         # server-verifiable credential is refused before accept().
+        #
+        # ``/events/ws`` is the log page's own socket, and it has its own switch
+        # for the same reason the HTTP log routes do: the page is exempt from the
+        # edge Google gate, so the app must refuse an anonymous socket even when
+        # keyless overlays (``/ws``) are still an accepted posture.
+        path = websocket.url.path.rstrip("/")
+        events_socket = path.endswith("/events/ws")
+        require_scope = bool(
+            config.TIKBOX_WS_REQUIRE_SCOPE
+            or (events_socket and config.events_require_session())
+        )
         scope = scoping.ALL
-        if config.TIKBOX_WS_REQUIRE_SCOPE:
+        if require_scope:
             purpose = (
                 scoping.PURPOSE_OVERLAY
-                if websocket.url.path.endswith("/overlay/ws")
+                if path.endswith("/overlay/ws")
                 else scoping.PURPOSE_APP
             )
             scope = scoping.resolve_scope(websocket, purpose=purpose)
             if scope.is_none():
                 logger.warning(
-                    "WebSocket refused: TIKBOX_WS_REQUIRE_SCOPE is on and the "
-                    "upgrade presented no valid stream credential"
+                    "WebSocket refused: scope enforcement is on for %s and the "
+                    "upgrade presented no valid stream credential",
+                    path,
                 )
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                 return

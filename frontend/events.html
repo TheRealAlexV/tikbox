@@ -4808,7 +4808,13 @@
       if (typeof window.resolveWsUrl !== 'function') {
         throw new Error('resolveWsUrl missing: /overlays/overlay-client.js did not load');
       }
-      return window.resolveWsUrl(undefined, window.location);
+      /* The log page has its own socket. /ws is the shared broadcast that
+         keyless overlays rely on and must stay open; /events/ws is refused by
+         the backend when no stream session is present, which is what lets the
+         page be exempt from the edge's Google gate without publishing chat. */
+      var loc = window.location;
+      var scheme = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+      return window.resolveWsUrl(scheme + '//' + loc.host + '/events/ws', loc);
     }
 
     function accepts(msg) {

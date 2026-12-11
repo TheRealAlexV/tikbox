@@ -116,6 +116,28 @@ TIKBOX_REQUIRE_SCOPE: bool = os.getenv(
     "TIKBOX_REQUIRE_SCOPE", "false"
 ).strip().lower() in ("1", "true", "yes", "on")
 
+# Enforcement switch for the **event log** only (``/events``, ``/api/events*``,
+# ``/api/events/export``, ``/events/ws``). Separate from ``TIKBOX_REQUIRE_SCOPE``
+# on purpose: that switch also refuses anonymous *overlay* reads (visibility,
+# leaderboard, event-summary, TTS audio), and keyless overlays are a supported
+# posture today. This one is what lets the edge stop putting Google in front of
+# the log without publishing it: the viewer log accepts a stream-code session
+# (``/stream/login``) or a streamer session (AuthBotLive / TikTok Login Kit) and
+# answers 401 to everyone else. Off by default, like every tenancy switch here.
+TIKBOX_EVENTS_REQUIRE_SESSION: bool = os.getenv(
+    "TIKBOX_EVENTS_REQUIRE_SESSION", "false"
+).strip().lower() in ("1", "true", "yes", "on")
+
+
+def events_require_session() -> bool:
+    """True when the event log must have a server-verifiable session.
+
+    Deliberately an OR: an operator who already runs ``TIKBOX_REQUIRE_SCOPE``
+    gets the log gate for free, and the narrower switch never has to be set on
+    a box that wants the broad one.
+    """
+    return bool(TIKBOX_REQUIRE_SCOPE or TIKBOX_EVENTS_REQUIRE_SESSION)
+
 # TikTok Login Kit is NOT spoken from here. AuthBotLive is the only app with
 # TikTok authorization (TikTok requests may not come from any other domain), so
 # TikBox talks to the AuthBotLive broker instead: it builds the broker's

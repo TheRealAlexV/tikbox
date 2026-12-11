@@ -663,3 +663,89 @@ def test_flag_on_refuses_anonymous_reads(tenant):
 
     # An operator is unaffected: ALL is a credential too.
     assert client.get("/api/events", cookies=tenant.operator).status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 11. The event log's narrow switch (TIKBOX_EVENTS_REQUIRE_SESSION)
+#
+# Why it exists: the edge may stop putting Google in front of /events for
+# viewers who log in with the stream code or with AuthBotLive (TikTok). The log
+# must then police itself, but *only* the log -- keyless overlays stay a
+# supported posture, so the broad TIKBOX_REQUIRE_SCOPE switch is the wrong
+# lever here.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def tenant_events_only(monkeypatch):
+    """The log gated by its own switch, with the broad switch left off."""
+    monkeypatch.setattr(config, "TIKBOX_STREAMCODE_SECRET", SECRET, raising=False)
+    monkeypatch.setattr(config, "TIKBOX_SESSION_SECRET", OPERATOR_SECRET, raising=False)
+    monkeypatch.setattr(config, "TIKBOX_OWNER_EMAIL", OWNER, raising=False)
+    monkeypatch.setattr(config, "TIKBOX_STREAMER_SESSION_SECRET", SECRET, raising=False)
+    monkeypatch.setattr(config, "TIKBOX_REQUIRE_SCOPE", False, raising=False)
+    monkeypatch.setattr(config, "TIKBOX_EVENTS_REQUIRE_SESSION", True, raising=False)
+    with TestClient(app) as client:
+        _clean()
+        _seed()
+        try:
+            yield World(client)
+        finally:
+            _clean()
+
+
+def test_events_switch_refuses_anonymous_log_reads(tenant_events_only):
+    client = tenant_events_only.client
+    for path in (
+        "/api/events",
+        "/api/events/stats",
+        "/api/events/gifts",
+        "/api/events/arrivals",
+        "/api/events/export?format=csv",
+    ):
+        response = client.get(path)
+        assert response.status_code == 401, path
+        assert response.json() == {"detail": "login required"}, path
+
+    redirect = client.get("/events", follow_redirects=False)
+    assert redirect.status_code == 302
+    assert redirect.headers["location"] == "/stream/login?next=/events"
+
+
+def test_events_switch_still_admits_every_real_session(tenant_events_only):
+    client = tenant_events_only.client
+    for path in ("/api/events", "/api/events/export?format=csv"):
+        assert client.get(path, cookies=tenant_events_only.code_a).status_code == 200, path
+        assert client.get(path, cookies=tenant_events_only.operator).status_code == 200, path
+
+    page = client.get("/events", cookies=tenant_events_only.code_a)
+    assert page.status_code == 200
+    assert page.headers["content-type"].startswith("text/html")
+
+
+def test_events_switch_does_not_touch_keyless_overlay_reads(tenant_events_only):
+    client = tenant_events_only.client
+    # /ws and these reads are what a keyless OBS overlay depends on. The log
+    # switch must not make them 401, which is exactly why it is not the broad one.
+    assert client.get("/api/overlay/visibility").status_code == 200
+    assert client.get("/api/overlay/streams").status_code == 200
+
+
+def test_events_socket_refuses_anonymous_and_admits_a_code_session(tenant_events_only):
+    from starlette.websockets import WebSocketDisconnect
+
+    client = tenant_events_only.client
+    with pytest.raises((WebSocketDisconnect, ConnectionError)):
+        with client.websocket_connect("/events/ws") as ws:
+            ws.receive_json()
+
+    with client.websocket_connect(
+        "/events/ws", cookies=tenant_events_only.code_a
+    ) as ws:
+        ws.send_text(json.dumps({"type": "ping"}))
+        assert ws.receive_json() == {"type": "pong"}
+
+    # The shared /ws stays open: keyless overlays and the Stream Deck use it.
+    with client.websocket_connect("/ws") as ws:
+        ws.send_text(json.dumps({"type": "ping"}))
+        assert ws.receive_json() == {"type": "pong"}
