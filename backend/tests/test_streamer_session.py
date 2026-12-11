@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
@@ -335,6 +336,101 @@ def test_authorize_url_targets_broker_not_tiktok(monkeypatch):
     assert "client_id=tikbox" in url
     assert "redirect_uri=https%3A%2F%2Ftikbox.therealexv.com%2Fstream%2Fcallback" in url
     assert "state=st4te" in url
+
+
+# --- ?next= on the streamer login ---------------------------------------------
+#
+# ``next`` is query-string input that ends up in a Location header, so it is a
+# redirect target an attacker chooses. These tests pin that only same-origin
+# relative paths survive the round trip and that every rejection falls back to
+# /stream silently -- no error page, no redirect off the site.
+
+def _stream_login_app() -> FastAPI:
+    from backend.app.routers import stream as stream_routes
+
+    app = FastAPI()
+    app.include_router(stream_routes.page_router)
+    return app
+
+
+@pytest.fixture
+def login_ready(monkeypatch):
+    monkeypatch.setattr(config, "TIKBOX_AUTHBOTLIVE_URL", BROKER)
+    monkeypatch.setattr(config, "TIKBOX_AUTHBOTLIVE_SERVICE_KEY", SERVICE_KEY)
+    monkeypatch.setattr(
+        config,
+        "TIKBOX_STREAMER_REDIRECT_URI",
+        "https://tikbox.therealexv.com/stream/callback",
+    )
+
+
+def _state_from(location: str) -> str:
+    query = urlsplit(location).query
+    return parse_qs(query)["state"][0]
+
+
+def test_relative_next_survives_the_login_round_trip(streamer_secret, login_ready, monkeypatch):
+    async def fake_complete_login(code: str):
+        return {"open_id": OPEN_ID, "display_name": "", "avatar_url": ""}
+
+    monkeypatch.setattr(authbotlive_oauth, "complete_login", fake_complete_login)
+    client = TestClient(_stream_login_app())
+
+    start = client.get(
+        "/stream/login", params={"next": "/stream/events"}, follow_redirects=False
+    )
+    assert start.status_code == 302
+    state = _state_from(start.headers["location"])
+
+    done = client.get(
+        f"/stream/callback?code=one&state={state}", follow_redirects=False
+    )
+    assert done.status_code == 302
+    assert done.headers["location"] == "/stream/events"
+    assert COOKIE_NAME in done.headers.get("set-cookie", "")
+
+
+def test_page_hands_the_next_target_to_the_login(streamer_secret):
+    client = TestClient(_stream_login_app())
+    response = client.get(
+        "/stream", params={"next": "/stream/events"}, follow_redirects=False
+    )
+    assert response.status_code == 302
+    assert response.headers["location"] == "/stream/login?next=%2Fstream%2Fevents"
+
+
+@pytest.mark.parametrize(
+    "hostile",
+    [
+        "//evil.com",
+        "https://evil.com",
+        "/\\evil.com",
+        "/" + "a" * 600,
+    ],
+)
+def test_unsafe_next_falls_back_to_stream(
+    hostile, streamer_secret, login_ready, monkeypatch
+):
+    async def fake_complete_login(code: str):
+        return {"open_id": OPEN_ID, "display_name": "", "avatar_url": ""}
+
+    monkeypatch.setattr(authbotlive_oauth, "complete_login", fake_complete_login)
+    client = TestClient(_stream_login_app())
+
+    # The page will not even pass it on as a target.
+    page = client.get("/stream", params={"next": hostile}, follow_redirects=False)
+    assert page.status_code == 302
+    assert page.headers["location"] == "/stream/login"
+
+    # And the login ignores it if it is sent straight there.
+    start = client.get("/stream/login", params={"next": hostile}, follow_redirects=False)
+    assert start.status_code == 302
+    state = _state_from(start.headers["location"])
+    done = client.get(
+        f"/stream/callback?code=one&state={state}", follow_redirects=False
+    )
+    assert done.status_code == 302
+    assert done.headers["location"] == "/stream"
 
 
 # --- policy: TikBox never talks to TikTok -------------------------------------

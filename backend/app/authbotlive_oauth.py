@@ -44,35 +44,49 @@ SCOPE_FIELDS = ("open_id", "union_id", "display_name", "avatar_url")
 STATE_TTL_SECONDS = 10 * 60
 STATE_MAX_ENTRIES = 1000
 
-_states: dict[str, float] = {}
+#: Where a login lands when the caller asked for nothing.
+DEFAULT_NEXT = "/stream"
+
+#: state -> (expiry, landing path). The landing path rides inside the state
+#: rather than in the URL because the broker echoes ``state`` back verbatim and
+#: nothing else, and it must not be attacker-editable on the way back.
+_states: dict[str, tuple[float, str]] = {}
 
 
 def _purge_states(now: float) -> None:
-    expired = [key for key, exp in _states.items() if exp < now]
+    expired = [key for key, (exp, _) in _states.items() if exp < now]
     for key in expired:
         _states.pop(key, None)
 
 
-def issue_state(now: float | None = None) -> str:
+def issue_state(now: float | None = None, next_path: str = DEFAULT_NEXT) -> str:
     """Mint a single-use state value and remember it server-side."""
     now = now if now is not None else time.time()
     _purge_states(now)
     while len(_states) >= STATE_MAX_ENTRIES:
         _states.pop(next(iter(_states)))
     value = secrets.token_urlsafe(32)
-    _states[value] = now + STATE_TTL_SECONDS
+    _states[value] = (now + STATE_TTL_SECONDS, next_path)
     return value
+
+
+def consume_state_target(value: str | None, now: float | None = None) -> str | None:
+    """Validate, burn and return the state's landing path; ``None`` if unusable."""
+    if not value:
+        return None
+    now = now if now is not None else time.time()
+    entry = _states.pop(value, None)
+    if entry is None:
+        return None
+    exp, next_path = entry
+    if exp < now:
+        return None
+    return next_path
 
 
 def consume_state(value: str | None, now: float | None = None) -> bool:
     """Validate and burn a state value. Replay answers False."""
-    if not value:
-        return False
-    now = now if now is not None else time.time()
-    exp = _states.pop(value, None)
-    if exp is None:
-        return False
-    return exp >= now
+    return consume_state_target(value, now=now) is not None
 
 
 def state_store_size() -> int:

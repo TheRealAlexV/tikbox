@@ -30,6 +30,7 @@ import logging
 import time
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
@@ -70,6 +71,33 @@ api_router = APIRouter(prefix="/api/my", tags=["my-stream"])
 # ---------------------------------------------------------------------------
 # Page and login
 # ---------------------------------------------------------------------------
+
+#: Longest ``next`` accepted; anything bigger is not a path a person typed.
+NEXT_MAX_CHARS = 512
+
+
+def sanitize_next(raw: str | None) -> str:
+    """Return ``raw`` only if it is a same-origin relative path, else ``/stream``.
+
+    ``next`` comes from the query string, so it is attacker-chosen and it ends
+    up in a ``Location`` header: it is a redirect target, and an unchecked one
+    is an open redirect that lends this domain's credibility to any other site.
+    A single leading ``/`` is required, ``//host`` and ``scheme://`` are refused
+    (both leave the origin), and so is any backslash, which browsers and
+    proxies normalise to ``/``. Control characters are stripped first so a
+    smuggled CR/LF cannot split the header. Anything rejected falls back
+    silently -- the person still lands on their page.
+    """
+    if not raw:
+        return authbotlive_oauth.DEFAULT_NEXT
+    cleaned = "".join(ch for ch in raw if ch.isprintable())
+    if len(cleaned) > NEXT_MAX_CHARS:
+        return authbotlive_oauth.DEFAULT_NEXT
+    if not cleaned.startswith("/") or cleaned.startswith("//"):
+        return authbotlive_oauth.DEFAULT_NEXT
+    if "\\" in cleaned or "://" in cleaned:
+        return authbotlive_oauth.DEFAULT_NEXT
+    return cleaned
 
 
 def _ungranted_page(open_id: str, status_code: int = 403) -> HTMLResponse:
@@ -123,11 +151,13 @@ def _plain_failure(message: str, status_code: int) -> HTMLResponse:
 
 
 @page_router.get("/stream", include_in_schema=False)
-async def streamer_page(request: Request):
+async def streamer_page(request: Request, next: str | None = None):
     """The person's page, the login redirect, or the "no grant" page.
 
     The cookie is verified here rather than through ``require_streamer`` so a
     signed-in-but-ungranted person gets an explanation instead of bare JSON 403.
+    ``next`` is where the login should land; it is honoured only through the
+    login, and only if it survives :func:`sanitize_next`.
     """
     if not config.TIKBOX_STREAMER_SESSION_SECRET:
         # Same verdict require_streamer gives: the surface is off until the
@@ -135,7 +165,12 @@ async def streamer_page(request: Request):
         raise HTTPException(status_code=503, detail="Streamer auth is not configured")
     open_id = verify_streamer_session(request.cookies.get(streamer_auth.COOKIE_NAME))
     if open_id is None:
-        return RedirectResponse("/stream/login", status_code=302)
+        target = sanitize_next(next)
+        if target == authbotlive_oauth.DEFAULT_NEXT:
+            return RedirectResponse("/stream/login", status_code=302)
+        return RedirectResponse(
+            "/stream/login?next=" + quote(target, safe=""), status_code=302
+        )
     with closing(get_connection()) as conn:
         granted = conn.execute(
             "SELECT stream_id FROM stream_owners WHERE open_id = ?", (open_id,)
@@ -148,17 +183,22 @@ async def streamer_page(request: Request):
 
 
 @page_router.get("/stream/login", include_in_schema=False)
-async def streamer_login():
-    """Start the brokered login; 503 rather than a redirect if unconfigured."""
+async def streamer_login(next: str | None = None):
+    """Start the brokered login; 503 rather than a redirect if unconfigured.
+
+    ``next`` is validated here and then carried server-side in the OAuth
+    ``state``, so the round trip through the broker cannot change it.
+    """
     authbotlive_oauth.require_configured()
-    state = authbotlive_oauth.issue_state()
+    state = authbotlive_oauth.issue_state(next_path=sanitize_next(next))
     return RedirectResponse(authbotlive_oauth.build_authorize_url(state), status_code=302)
 
 
 @page_router.get("/stream/callback", include_in_schema=False)
 async def streamer_callback(code: str = "", state: str = ""):
     """Finish the login: single-use state, then a cookie only on success."""
-    if not authbotlive_oauth.consume_state(state):
+    target = authbotlive_oauth.consume_state_target(state)
+    if target is None:
         logger.warning("Streamer callback rejected: missing, expired or replayed state")
         return _plain_failure(
             "That sign-in link has expired or was already used. Start again from /stream/login.",
@@ -176,7 +216,7 @@ async def streamer_callback(code: str = "", state: str = ""):
     # so this line is where the operator copies the open_id from (the truncation
     # on the page is only enough for the person to recognise the account).
     logger.info("Streamer login complete: open_id=%s", open_id)
-    response = RedirectResponse("/stream", status_code=302)
+    response = RedirectResponse(target, status_code=302)
     set_streamer_cookie(response, mint_streamer_session(open_id))
     return response
 
