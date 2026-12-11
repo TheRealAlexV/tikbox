@@ -53,9 +53,27 @@ const backendWsUrl =
 // fallback, and survives `npm ci` because the copy lives in the repo, not
 // node_modules.
 const { TikTokConnector } = require('./connector');
+const { parseKeyPool, maskKey } = require('./key_pool');
 const {
   WebcastPushConnection: PatchedWebcastPushConnection,
 } = require('../vendor/tiktok-live-connector-legacy.mjs');
+
+// The staged Euler keys: `EULER_API_KEYS=<k1>,<k2>` plus the original
+// `EULER_API_KEY`, deduplicated, first one first. One key is one allowance, so
+// the pool exists to let a stream rotate onto a key that still has capacity.
+// Only masked ids reach the journal -- the value never does.
+const eulerApiKeys = parseKeyPool(process.env);
+if (eulerApiKeys.length) {
+  log.info(
+    `[TikBox Ingest Daemon] Euler key pool: ${eulerApiKeys.length} key(s) ` +
+      `[${eulerApiKeys.map((key) => maskKey(key)).join(', ')}] in rotation order.`
+  );
+} else {
+  log.warn(
+    '[TikBox Ingest Daemon] No EULER_API_KEY or EULER_API_KEYS set; connecting ' +
+      'keyless on the anonymous sign budget.'
+  );
+}
 
 const reconciler = new StreamReconciler({
   backendWsUrl,
@@ -63,7 +81,7 @@ const reconciler = new StreamReconciler({
   // as the socket); otherwise it is derived from the socket URL.
   configUrl: process.env.TIKBOX_CONFIG_URL || undefined,
   ingestToken,
-  eulerApiKey: process.env.EULER_API_KEY || '',
+  eulerApiKeys,
   pollIntervalMs: Number(process.env.TIKBOX_CONFIG_POLL_MS) || 15000,
   createConnector: (options) =>
     new TikTokConnector({
