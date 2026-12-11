@@ -261,7 +261,7 @@ curl -s -o /dev/null -w 'guest_join %{http_code}\n' \
 # 3. event CSV carries a heart_me_state column and guest/co-host rows
 curl -s "$B/api/events/export?format=csv&limit=5000" | head -1 \
   | tr ',' '\n' | grep -x 'heart_me_state'
-# expected: prints heart_me_state  --  **FAILS TODAY**, see section 9
+# expected: prints heart_me_state  (resolved; see section 9)
 
 # 4. revenue xlsx is a real file
 curl -s -o /tmp/rev.xlsx -w 'revenue-xlsx %{http_code} %{size_download}\n' \
@@ -423,22 +423,28 @@ first minute of frames would otherwise be replayed against a schema mid-change.
    Expected: three rows. Restart `tikbox` once more and confirm the same three exist
    and `SELECT COUNT(*) FROM viewer_heart_me` did not change.
 
-## 9. Known gap: the event CSV has no `heart_me_state` column
+## 9. Resolved: the event CSV now carries the HeartMe columns
 
-The verification in section 4 expects `/api/events/export?format=csv` to contain a
-`heart_me_state` column. **The current tree cannot satisfy that.** `EVENT_COLUMNS` in
-`backend/app/exports.py` ends at `raw_source` and has no HeartMe entry; grep for
-`heart_me` outside `heart_me.py` finds only the `/api/events`, `/api/points` and
-overlay row decoration, never the export. So the CSV/xlsx/pdf export carries the gift
-and guest rows correctly but **no HeartMe column**.
+Section 4 check 3 expected a `heart_me_state` column and used to fail. The export
+change closed that gap: `EVENT_COLUMNS` in `backend/app/exports.py` now carries
+both `heart_me_state` and `heart_me_last_sent` (`text`, empty when the user never
+sent a HeartMe), fed by the same batched state the events feed uses. The check
+passes as written, and the earlier "drop the expectation or add a column" choice
+is no longer open.
 
-Options, in order of least surprise:
+### Two deploy facts this release learned
 
-- drop the `heart_me_state` expectation from the deploy gate (the rest of the export
-  checks still pass), or
-- add one column, `heart_me_state` (`text`, empty when the user is not a sender), and
-  have `event_row()` read the same batched state the events feed uses. That is a code
-  change, not a deploy step, so it cannot be part of this one-pass deploy.
+**`origin` on the box is a bundle, and it must be rebuilt and sha256-verified at
+every hop.** The box's `origin` is not a network remote: it is
+`/home/alex/.tikbox-deploy/tikbox.bundle` (mode 600, owned by `alex`), because
+`/tmp` is wiped on reboot and a bundle left there is lost. After the commit that
+is meant to deploy, rebuild the bundle, `git bundle verify` it, and compare
+`sha256sum` on the workstation, on the host and inside the container before
+installing over the durable path. A stale bundle makes `git fetch` a no-op and
+the deploy silently ships the previous commit.
 
-Everything else in section 4 is satisfied by the current tree; this is the single
-item to decide before the deploy is called clean.
+**`git` on the box must run as `alex`, never as root.** A push or tar that
+extracts as root creates root-owned directories, which trips the ownership
+assertion in `deploy/verify-deploy.sh` step 8 (the same ownership the nftables
+check depends on), and the next in-place rewrite then dies with `Permission
+denied`. Remedy: `chown -R alex:alex /home/alex/TikBox`.

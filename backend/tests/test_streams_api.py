@@ -82,6 +82,10 @@ def test_list_includes_default_and_never_returns_a_key(client):
         "state",
         "last_event_at",
         "last_error",
+        # The numeric room id the daemon reports; operator visibility only
+        # (Euler reads streams.last_room_id), but a reported field must not be
+        # silently dropped from the status payload.
+        "room_id",
         "attempts_used_today",
         "attempts_cap",
         "remaining_minute",

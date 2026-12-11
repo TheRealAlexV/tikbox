@@ -179,6 +179,41 @@ def test_blank_room_id_is_not_recorded(_env):
     assert _stored(sid)["last_room_id"] is None
 
 
+def _status_row(client, sid):
+    rows = client.get("/api/ingest/status", headers=AUTH).json()["streams"]
+    return next(row for row in rows if row["id"] == sid)
+
+
+def test_status_route_returns_the_reported_room_id(_env):
+    """The status endpoint must not drop a field the daemon reported.
+
+    It is operator visibility only (Euler reads ``streams.last_room_id``), but a
+    status payload that silently omits a reported field is how the next
+    investigation loses an hour.
+    """
+    sid = _env
+    with TestClient(main_app) as client:
+        stream_status.apply_report(
+            [{"id": sid, "state": "connected", "room_id": "7300000000000000987"}]
+        )
+        assert _status_row(client, sid)["room_id"] == "7300000000000000987"
+
+        # A later frame without the key (the daemon has not reconnected) keeps
+        # the last reported value, in the report and in the stored row.
+        stream_status.apply_report([{"id": sid, "state": "offline"}])
+        assert _status_row(client, sid)["room_id"] == "7300000000000000987"
+        assert _stored(sid)["last_room_id"] == "7300000000000000987"
+
+
+def test_status_route_room_id_is_null_for_a_never_reported_stream(_env):
+    """JSON null, never a missing key, so the field is safe to index."""
+    sid = _env
+    with TestClient(main_app) as client:
+        row = _status_row(client, sid)
+        assert "room_id" in row
+        assert row["room_id"] is None
+
+
 def test_room_id_fresh_flips_at_24_hours(_env, monkeypatch):
     sid = _env
     now = 1_800_000_000.0

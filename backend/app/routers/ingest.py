@@ -176,7 +176,14 @@ class StreamStatusRegistry:
             # frame that has not connected yet carries none, so it leaves both
             # the report and the stored id untouched.
             room_id = row.get("room_id")
-            entry["room_id"] = str(room_id)[:32] if room_id not in (None, "") else None
+            if room_id not in (None, ""):
+                entry["room_id"] = str(room_id)[:32]
+            else:
+                # The daemon only sends the key once it has connected; a later
+                # frame without it must not blank the last value the operator saw
+                # (the DB row is kept too, because record_room_id_in_db is only
+                # called for a non-empty id).
+                entry.setdefault("room_id", None)
             if entry["room_id"]:
                 try:
                     record_room_id_in_db(str(row["id"]), entry["room_id"])
@@ -332,6 +339,11 @@ class StreamStatusRegistry:
             "state": row.get("state", "unknown"),
             "last_event_at": row.get("last_event_at"),
             "last_error": row.get("last_error"),
+            # Operator visibility only: Euler reads streams.last_room_id from the
+            # DB. Stored by ``apply_report`` above; without this line the daemon's
+            # reported value never reaches the status route (a silent omission of
+            # a field the daemon does send).
+            "room_id": row.get("room_id"),
             "attempts_used_today": row.get("attempts_used_today"),
             "attempts_cap": row.get("attempts_cap"),
             "remaining_minute": row.get("remaining_minute"),
