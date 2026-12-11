@@ -488,7 +488,13 @@ async def overlay_event_summary(
     stream: str | None = Query(None),
     window: str = Query("day", pattern="^(day|hour|session)$"),
 ):
-    """Aggregate one stream's event log over a rolling window. Public read.
+    """Aggregate one stream's event log over a rolling window.
+
+    This is a **derived read of the event log**, so it stands or falls with
+    ``/api/events``: when ``events_require_session()`` is on an anonymous caller
+    gets the same 401 ``{"detail": "login required"}`` the log itself returns,
+    and when it is off nothing changes. Without that, counts of rows nobody may
+    read would still be readable.
 
     An absent ``stream`` resolves to the first enabled stream (see
     ``_resolve_stream``); an unknown id 404s with the same message as every
@@ -500,6 +506,12 @@ async def overlay_event_summary(
     indexes in db.py cover -- the summary never scans the table per row.
     """
     scope = _read_scope(request)
+    # The log's own gate, before the key check: with the switch on, an
+    # anonymous caller learns nothing about these rows -- not even how many
+    # there are. ``_read_scope`` already refuses NONE under the broad switch;
+    # this covers TIKBOX_EVENTS_REQUIRE_SESSION alone.
+    if scope.is_none() and config.events_require_session():
+        raise HTTPException(status_code=401, detail="login required")
     sid = _scoped_sid(scope, stream)
     _enforce_overlay_key(scope, sid)
     until = time.time()

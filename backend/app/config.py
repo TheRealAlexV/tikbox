@@ -116,14 +116,16 @@ TIKBOX_REQUIRE_SCOPE: bool = os.getenv(
     "TIKBOX_REQUIRE_SCOPE", "false"
 ).strip().lower() in ("1", "true", "yes", "on")
 
-# Enforcement switch for the **event log** only (``/events``, ``/api/events*``,
-# ``/api/events/export``, ``/events/ws``). Separate from ``TIKBOX_REQUIRE_SCOPE``
-# on purpose: that switch also refuses anonymous *overlay* reads (visibility,
-# leaderboard, event-summary, TTS audio), and keyless overlays are a supported
-# posture today. This one is what lets the edge stop putting Google in front of
-# the log without publishing it: the viewer log accepts a stream-code session
-# (``/stream/login``) or a streamer session (AuthBotLive / TikTok Login Kit) and
-# answers 401 to everyone else. Off by default, like every tenancy switch here.
+# Enforcement switch for the **event log** (``/events``, ``/api/events*``,
+# ``/api/events/export``, ``/events/ws`` and ``/api/overlay/event-summary`` --
+# the last one is a derived read of the same rows, so it follows the log).
+# Separate from ``TIKBOX_REQUIRE_SCOPE`` on purpose: that switch also refuses
+# anonymous *overlay* reads (visibility, leaderboard, TTS audio), and keyless
+# overlays are a supported posture today. This one is what lets the edge stop
+# putting Google in front of the log without publishing it: the viewer log
+# accepts a stream-code session (``/stream/login``) or a streamer session
+# (AuthBotLive / TikTok Login Kit) and answers 401 to everyone else. Off by
+# default, like every tenancy switch here.
 TIKBOX_EVENTS_REQUIRE_SESSION: bool = os.getenv(
     "TIKBOX_EVENTS_REQUIRE_SESSION", "false"
 ).strip().lower() in ("1", "true", "yes", "on")

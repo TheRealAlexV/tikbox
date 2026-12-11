@@ -16,6 +16,7 @@ import time
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.app import config
 from backend.app.db import get_connection
 from backend.app.main import app
 
@@ -314,3 +315,25 @@ def test_likes_total_ignores_rows_outside_the_window(client, summary_stream):
 def test_empty_window_reports_no_likes_total(client, summary_stream):
     _seed(summary_stream, [])
     assert _summary(client, summary_stream, window="hour")["likes_total"] is None
+
+def test_anonymous_read_is_401_when_the_log_switch_is_on(
+    client, summary_stream, monkeypatch
+):
+    """The same rows, so the same gate: /api/events is 401, so are the counts.
+
+    This is the leak the switch was meant to close -- an aggregate read of the
+    log is still a read of the log. Mirrors the /api/events gate test in
+    test_tenant_isolation.py, without the tenant scaffolding.
+    """
+    monkeypatch.setattr(config, "TIKBOX_REQUIRE_SCOPE", False, raising=False)
+    monkeypatch.setattr(config, "TIKBOX_EVENTS_REQUIRE_SESSION", True, raising=False)
+    response = client.get("/api/overlay/event-summary")
+    assert response.status_code == 401
+    assert response.json() == {"detail": "login required"}
+
+def test_anonymous_read_stays_200_when_the_switch_is_off(
+    client, summary_stream, monkeypatch
+):
+    monkeypatch.setattr(config, "TIKBOX_REQUIRE_SCOPE", False, raising=False)
+    monkeypatch.setattr(config, "TIKBOX_EVENTS_REQUIRE_SESSION", False, raising=False)
+    assert client.get("/api/overlay/event-summary").status_code == 200

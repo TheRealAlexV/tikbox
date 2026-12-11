@@ -702,6 +702,9 @@ def test_events_switch_refuses_anonymous_log_reads(tenant_events_only):
         "/api/events/gifts",
         "/api/events/arrivals",
         "/api/events/export?format=csv",
+        # The aggregate of the same rows. If the log is 401, the counts are
+        # too: otherwise the policy leaks around itself.
+        "/api/overlay/event-summary",
     ):
         response = client.get(path)
         assert response.status_code == 401, path
@@ -714,7 +717,12 @@ def test_events_switch_refuses_anonymous_log_reads(tenant_events_only):
 
 def test_events_switch_still_admits_every_real_session(tenant_events_only):
     client = tenant_events_only.client
-    for path in ("/api/events", "/api/events/export?format=csv"):
+    for path in (
+        "/api/events",
+        "/api/events/export?format=csv",
+        # The log's aggregate follows the log: a real session still reads it.
+        "/api/overlay/event-summary",
+    ):
         assert client.get(path, cookies=tenant_events_only.code_a).status_code == 200, path
         assert client.get(path, cookies=tenant_events_only.operator).status_code == 200, path
 
