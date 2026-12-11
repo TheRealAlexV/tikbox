@@ -892,12 +892,18 @@ ssh pve01 'pct exec 146 -- install -o alex -g alex -m 600 /tmp/tikbox.bundle /ho
 
 ```bash
 cd /home/alex/TikBox
-git fetch origin && git reset --hard origin/main
+git fetch origin
+bash deploy/preflight.sh        # required: refuses a dirty tree or a non-fast-forward
+git merge --ff-only origin/main
 git rev-parse HEAD        # the commit the box is now running
 sudo install -m 0644 deploy/nftables-tikbox.conf /etc/nftables.conf
 sudo systemctl restart tikbox tikbox-ingest
 bash deploy/verify-deploy.sh
 ```
+
+`preflight.sh` is a required step, not a courtesy: it is what turns "the box was
+overwritten" into a refusal before anything is written. See
+[Never `reset --hard` on the box](#never-reset---hard-on-the-box) for what it protects.
 
 The `install` + `restart` pair is the firewall activation, not housekeeping: `tikbox.service`
 loaded the ruleset as its last start step, so restarting it reloads `deploy/nftables-tikbox.conf`
@@ -912,6 +918,40 @@ HEAD` does not name the commit you meant to deploy, the bundle was not replaced.
 
 **`git rev-parse HEAD` on the box is the authority on what is running.** Not the
 workstation repo, not a manifest, not file mtimes.
+
+### Never `reset --hard` on the box
+
+`/home/alex/TikBox` is not a disposable checkout, and a deploy is not allowed to treat
+it like one. Three kinds of state live only there:
+
+- **Live config edited in place.** The port-80 plaintext overlay vhost, and
+  `/etc/nftables.conf`, which is installed from `deploy/nftables-tikbox.conf` but is
+  routinely hot-fixed during an incident. A hard reset rewrites the tracked copy to
+  whatever the bundle says and the listener, the allowed sources, or both silently
+  change back.
+- **Uncommitted work.** Whatever a lane left staged, unstaged or half-typed. `reset
+  --hard` discards the index and every tracked modification, with no copy anywhere and
+  no prompt.
+- **Commits made on the box** that never reached origin. `reset --hard origin/main`
+  moves the branch past them; they survive only in the reflog, which is exactly the
+  place nobody looks.
+
+The deploy therefore *moves forward*; it never *overwrites*:
+
+```bash
+cd /home/alex/TikBox
+git fetch origin
+bash deploy/preflight.sh          # asserts HEAD is an ancestor of origin/main
+git merge --ff-only origin/main   # the deploy command: refuses instead of losing work
+```
+
+`git merge --ff-only` is the whole point: when it cannot fast-forward it stops, prints
+the divergence and changes nothing. `deploy/preflight.sh` refuses earlier and louder —
+on a dirty tree, on a `reset --hard` that is still advertised as a deploy step in
+`deploy/*.sh` or a fenced block of this document, and on a `HEAD` that is not an
+ancestor of the target, listing the box-only commits and the differing files and
+telling you to land them upstream first. `deploy/verify-deploy.sh` runs the same static
+guard, so a tree that still documents a hard reset does not pass verification.
 
 ### The ingress firewall starts with the app
 

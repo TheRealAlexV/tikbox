@@ -238,6 +238,20 @@ case "$ORIG_SANS" in
   *) echo "   note $PUBLIC_HOST is absent from this cert by design: the edge terminates it" ;;
 esac
 
+echo "0d. repository deploy guard (deploy/preflight.sh --static)"
+# The rule that the box is never overwritten must hold in the shipped tree, not
+# only in the operator's memory: a hard reset discards the port-80 vhost, the
+# in-place /etc/nftables.conf edits and any uncommitted work, with no warning.
+PREFLIGHT="$(dirname "${BASH_SOURCE[0]}")/preflight.sh"
+if [ ! -f "$PREFLIGHT" ]; then
+  fail "deploy/preflight.sh is missing: the deploy guard cannot be skipped by deleting it"
+elif PF_OUT=$(bash "$PREFLIGHT" --static 2>&1); then
+  echo "   ok   no reset --hard deploy step in deploy/ or the deployment doc"
+else
+  printf '%s\n' "$PF_OUT" | sed 's/^/   /' >&2
+  fail "deploy/ still advertises a hard reset as a deploy step; use git merge --ff-only"
+fi
+
 echo "1. healthz"
 HZ=$(curl -sS "${RES[@]}" -w $'\n%{http_code}' "$BASE/healthz" 2>"$CURL_ERR") \
   || tls_fail $? "$BASE/healthz"
