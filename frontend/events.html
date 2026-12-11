@@ -19,7 +19,7 @@
     html { -webkit-text-size-adjust: 100%; }
     body {
       margin: 0;
-      padding: 2.25rem 1.5rem 4rem;
+      padding: 1.7rem 1.5rem 3.25rem;
       /* Rows are inserted above the reader on every arriving event. The script
          measures and restores that shift itself, so the browser's own anchoring
          is switched off: two compensations would double the correction. */
@@ -85,8 +85,8 @@
       flex-wrap: wrap;
       align-items: baseline;
       gap: 0.3rem 1.1rem;
-      margin: 1.1rem 0 0;
-      padding: 0.45rem 0;
+      margin: 0.8rem 0 0;
+      padding: 0.4rem 0;
       background: var(--paper);
       border-top: 1px solid var(--rule);
       border-bottom: 1px solid var(--rule);
@@ -123,7 +123,7 @@
     /* Summary band: totals, per-type counts and the gift table, above the feed.
        Sized so 900 x 700 still shows a dozen feed rows below it. */
     .band {
-      margin: 1rem 0 0.35rem;
+      margin: 0.7rem 0 0.3rem;
       border: 1px solid var(--rule);
       border-radius: 4px;
     }
@@ -133,7 +133,7 @@
       align-items: baseline;
       justify-content: space-between;
       gap: 0.4rem 1rem;
-      padding: 0.38rem 0.8rem 0.34rem;
+      padding: 0.32rem 0.8rem 0.28rem;
       border-bottom: 1px solid var(--rule);
     }
     .totals {
@@ -276,6 +276,193 @@
     table.gift td.name.split { padding-left: 0.9rem; }
     table.gift td.num { text-align: right; white-space: nowrap; padding-left: 0.35rem; }
 
+    /* --------------------------------------------------- gift accounting */
+    /* The collapsed table above is the glance; this is the books. It spans
+       both band columns rather than sitting inside the gifts column, because
+       two five- and six-column tables inside 1.4fr would scroll sideways at
+       900 px, and a table you must scroll two ways is not a table you read. */
+    .gift-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.6rem;
+      margin: 0 0 0.2rem;
+    }
+    .gift-head h2 { margin: 0; }
+    .acc-tog {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 0.28rem;
+      font: inherit;
+      font-size: 0.6875rem;
+      line-height: 1;
+      padding: 0.24rem 0.4rem 0.22rem;
+      color: var(--accent);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .acc-tog:hover { border-color: var(--accent); background: #eef4f5; }
+    .acc-tog[aria-expanded="true"] { background: #eef4f5; border-color: #cbdadd; }
+    .acc-tog .caret { font-size: 0.625rem; color: var(--soft); }
+    .acc-tog[aria-expanded="true"] .caret { color: var(--accent); }
+    .acc-tog:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+    .acc {
+      grid-column: 1 / -1;
+      margin: 0.45rem 0 0;
+      padding: 0.4rem 0.8rem 0.45rem;
+      border-top: 1px solid var(--rule);
+      /* The books scroll in their own box, capped: on stream at 900 x 700 the
+         feed has to survive being expanded under. */
+      max-height: min(45vh, 26rem);
+      overflow-y: auto;
+    }
+    /* The band is proportionally taller on a small laptop, so 45vh of books
+       there would leave no feed at all: the panel is capped to what still
+       leaves two rows of the log on screen. */
+    @media (max-width: 1000px) {
+      .acc { max-height: 36vh; }
+    }
+    .acc[hidden] { display: none; }
+
+    /* The totals stay put while the tables scroll under them: the summary is
+       the line an operator quotes, so it is never the part that scrolled. */
+    .acc-head {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      padding: 0.1rem 0 0.25rem;
+      background: var(--paper);
+      border-bottom: 1px solid var(--rule);
+    }
+    .acc-totals {
+      margin: 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.05rem 0.4rem;
+      font-size: 0.8125rem;
+      color: var(--ink);
+    }
+    .acc-totals .n { font-weight: 600; }
+    .acc-totals .sep { color: #c8c4cc; }
+    .acc-totals .acc-rate {
+      font-size: 0.75rem;
+      font-weight: 400;
+      color: var(--soft);
+    }
+    /* Payout and spend are the lines people quote, so they sit directly under
+       the counts at full ink; the wording that qualifies them is muted below,
+       and the midpoint is quieter than the range it belongs to. */
+    .acc-money {
+      margin: 0.12rem 0 0;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0 0.55rem;
+      font-size: 0.8125rem;
+    }
+    .acc-money[hidden] { display: none; }
+    .acc-money .n { font-weight: 600; }
+    .acc-money .acc-mid { font-size: 0.75rem; color: var(--soft); }
+    .acc-caveat {
+      margin: 0.2rem 0 0;
+      font-size: 0.6875rem;
+      line-height: 1.35;
+      color: #8f8b95;
+      font-style: italic;
+    }
+    .acc-caveat[hidden] { display: none; }
+    .acc-cap {
+      margin: 0.3rem 0 0;
+      font-size: 0.6875rem;
+      color: var(--soft);
+    }
+    .acc-cap[hidden] { display: none; }
+    .acc-note {
+      margin: 0.22rem 0 0;
+      font-size: 0.75rem;
+      line-height: 1.35;
+      color: #8a5a00;
+    }
+    .acc-note[hidden] { display: none; }
+
+    .acc-h {
+      margin: 0.55rem 0 0.15rem;
+      font-size: 0.625rem;
+      font-weight: 600;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--soft);
+    }
+    table.acct {
+      width: 100%;
+      table-layout: fixed;
+      border-collapse: collapse;
+      font-size: 0.75rem;
+    }
+    table.acct[hidden] { display: none; }
+    table.acct th {
+      text-align: right;
+      font-weight: 400;
+      font-size: 0.625rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--soft);
+      padding: 0.1rem 0.3rem;
+      border-bottom: 1px solid var(--rule);
+      white-space: nowrap;
+    }
+    table.acct th:first-child { text-align: left; }
+    table.acct td {
+      text-align: right;
+      padding: 0.14rem 0.3rem;
+      border-bottom: 1px solid #f0ede7;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    table.acct td:first-child { text-align: left; }
+    table.acct tr:last-child td { border-bottom: 0; }
+    table.acct .m { color: var(--soft); }
+    .acc-name { font-weight: 600; }
+    .acc-handle { color: var(--soft); font-size: 0.6875rem; margin-left: 0.3rem; }
+
+    /* Paging stays reachable at the bottom of the scroller, not 25 rows down
+       inside it. */
+    .acc-more {
+      position: sticky;
+      bottom: -1px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.5rem;
+      margin: 0;
+      padding: 0.4rem 0 0.15rem;
+      background: var(--paper);
+      border-top: 1px solid var(--rule);
+    }
+    .acc-more[hidden] { display: none; }
+    .acc-more button {
+      font: inherit;
+      font-size: 0.75rem;
+      padding: 0.22rem 0.6rem;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .acc-more button:hover:not(:disabled) { background: var(--hover); border-color: var(--soft); }
+    .acc-more button:disabled { color: var(--soft); cursor: default; }
+    .acc-more button[hidden] { display: none; }
+    .acc-more button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+    .acc-count { font-size: 0.75rem; color: var(--soft); }
+
     .ghost {
       margin: 0.15rem 0 0;
       font-size: 0.8125rem;
@@ -302,7 +489,7 @@
       align-items: baseline;
       justify-content: space-between;
       gap: 0.15rem 1.25rem;
-      padding: 0.32rem 0.8rem 0.36rem;
+      padding: 0.26rem 0.8rem 0.3rem;
       border-bottom: 1px solid var(--rule);
       background: var(--hover);
       font-size: 0.75rem;
@@ -451,7 +638,7 @@
       display: flex;
       flex-wrap: wrap;
       gap: 0.4rem 1.25rem;
-      margin: 1rem 0 0;
+      margin: 0.7rem 0 0;
       font-size: 0.8125rem;
       color: var(--soft);
     }
@@ -474,6 +661,263 @@
     }
     .jump[hidden] { display: none; }
 
+    /* ---------------------------------------------------------- filter bar */
+    /* One line of controls, always. The log is the point of this page, so the
+       bar is sized against the feed it narrows: type toggles, one search box,
+       the range, and the way out. Everything else is physical space the feed
+       cannot spare, so it lives behind "More filters" -- and anything applied
+       behind there comes back as a chip, because an empty feed with no visible
+       reason is the failure this whole section exists to prevent. */
+    .filters { margin: 0.5rem 0 0.15rem; }
+    .fbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.28rem 0.35rem;
+    }
+
+    .toggles { display: flex; flex-wrap: wrap; gap: 0.15rem; }
+    /* A pressed type is filled ink: the set that is on reads as a solid block
+       from across a desk, where six pale outlines read as six pale outlines.
+       The count is the server's, for that type, under every other filter. */
+    .tog {
+      font: inherit;
+      font-size: 0.6875rem;
+      line-height: 1;
+      padding: 0.33rem 0.38rem 0.3rem;
+      display: inline-flex;
+      align-items: baseline;
+      gap: 0.22rem;
+      white-space: nowrap;
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      background: var(--paper);
+      color: var(--soft);
+      cursor: pointer;
+    }
+    .tog .n {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 0.625rem;
+      color: #8f8b95;
+    }
+    .tog:hover { border-color: var(--soft); color: var(--ink); }
+    .tog[aria-pressed="true"] {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: var(--paper);
+    }
+    .tog[aria-pressed="true"] .n { color: #b6b1ba; }
+
+    .fsearch { flex: 1 1 7rem; min-width: 5.5rem; }
+    .fsearch input {
+      width: 100%;
+      font: inherit;
+      font-size: 0.75rem;
+      padding: 0.3rem 0.4rem;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+    }
+    .fsearch input::placeholder { color: #a29ea8; }
+
+    /* Segmented, so the range is one look and one click rather than a menu. */
+    .frange {
+      display: inline-flex;
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      overflow: hidden;
+    }
+    .frange button {
+      font: inherit;
+      font-size: 0.6875rem;
+      line-height: 1;
+      padding: 0.35rem 0.4rem 0.33rem;
+      border: 0;
+      border-left: 1px solid var(--rule);
+      background: var(--paper);
+      color: var(--soft);
+      cursor: pointer;
+    }
+    .frange button:first-child { border-left: 0; }
+    .frange button:hover { background: var(--hover); color: var(--ink); }
+    .frange button[aria-pressed="true"] {
+      background: var(--hover);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: inset 0 -2px 0 var(--accent);
+    }
+
+    .fmore,
+    .fclear {
+      font: inherit;
+      font-size: 0.6875rem;
+      line-height: 1;
+      padding: 0.37rem 0.45rem 0.34rem;
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      background: var(--paper);
+      color: var(--soft);
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .fmore:hover { border-color: var(--soft); color: var(--ink); }
+    .fmore[aria-expanded="true"] {
+      background: var(--hover);
+      border-color: var(--soft);
+      color: var(--ink);
+    }
+    .fclear { border-color: transparent; color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+    .fclear:disabled { color: #b6b1ba; cursor: default; text-decoration: none; }
+    .tog:focus-visible,
+    .frange button:focus-visible,
+    .fmore:focus-visible,
+    .fclear:focus-visible,
+    .chip:focus-visible,
+    .fsearch input:focus-visible,
+    .fpanel input:focus-visible,
+    .pager button:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    /* Applied, and removable: pale teal rather than ink, because this is an
+       explanation ("why is the feed like this"), not another control to press. */
+    .chips { display: flex; flex-wrap: wrap; gap: 0.2rem; margin: 0.3rem 0 0; }
+    .chips[hidden] { display: none; }
+    .chip {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 0.3rem;
+      font: inherit;
+      font-size: 0.6875rem;
+      line-height: 1;
+      padding: 0.28rem 0.32rem 0.26rem 0.42rem;
+      border: 1px solid #cbdadd;
+      border-radius: 999px;
+      background: #edf3f4;
+      color: var(--accent);
+      cursor: pointer;
+    }
+    .chip .x { font-size: 0.8125rem; line-height: 1; color: var(--accent); opacity: 0.65; }
+    .chip:hover { background: #e2eced; border-color: var(--accent); }
+    .chip:hover .x { opacity: 1; }
+    .chip .what { color: var(--soft); }
+
+    .fpanel {
+      margin: 0.4rem 0 0.1rem;
+      padding: 0.5rem 0.6rem 0.55rem;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      background: var(--paper);
+    }
+    .fpanel[hidden] { display: none; }
+    .fgrid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(9.75rem, 1fr));
+      gap: 0.45rem 0.9rem;
+      align-items: start;
+    }
+    .fld { display: flex; flex-direction: column; gap: 0.18rem; min-width: 0; }
+    .flabel {
+      font-size: 0.625rem;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--soft);
+    }
+    .fld input[type="text"],
+    .fld input[type="number"] {
+      font: inherit;
+      font-size: 0.75rem;
+      width: 100%;
+      min-width: 0;
+      padding: 0.26rem 0.35rem;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+    }
+    .pair { display: flex; align-items: center; gap: 0.25rem; }
+    .fdash { color: var(--soft); font-size: 0.75rem; }
+    .hint { font-size: 0.6875rem; color: var(--soft); font-style: italic; line-height: 1.3; }
+    .check { display: flex; align-items: center; gap: 0.35rem; font-size: 0.75rem; }
+    .giftpick {
+      max-height: 4.4rem;
+      overflow-y: auto;
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      padding: 0.15rem 0.35rem;
+    }
+    .giftpick label {
+      display: flex;
+      align-items: baseline;
+      gap: 0.3rem;
+      font-size: 0.75rem;
+      padding: 0.1rem 0;
+      cursor: pointer;
+    }
+    .giftpick .n {
+      margin-left: auto;
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 0.6875rem;
+      color: var(--soft);
+    }
+    .giftpick .ghost { margin: 0.15rem 0; font-style: italic; }
+
+    /* Paging: the button when the server says there is more, the sentence when
+       it does not. An empty array with no cursor is an answer, not a failure. */
+    .pager {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.3rem 0.7rem;
+      margin: 0.55rem 0 0;
+    }
+    .pager[hidden] { display: none; }
+    .pager button {
+      font: inherit;
+      font-size: 0.75rem;
+      padding: 0.3rem 0.7rem;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .pager button:hover:not(:disabled) { background: var(--hover); border-color: var(--soft); }
+    .pager button:disabled { color: var(--soft); cursor: default; }
+    .pager .note { font-size: 0.75rem; color: var(--soft); }
+    .pager .note[hidden] { display: none; }
+
+    /* The filtered empty state is its own element, not the "No events yet"
+       one: a page that has rows but none that match must never read as a page
+       that has never received anything. */
+    .empty .act {
+      display: block;
+      width: fit-content;
+      font: inherit;
+      font-size: 0.8125rem;
+      margin-top: 0.55rem;
+      padding: 0.25rem 0.6rem;
+      color: var(--accent);
+      background: var(--paper);
+      border: 1px solid #cbdadd;
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .empty .act:hover { background: #e2eced; border-color: var(--accent); }
+
+    .vhide {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+
     @media (max-width: 700px) {
       body { padding: 1.5rem 1rem 4rem; }
       .age { margin-left: 0; }
@@ -486,6 +930,10 @@
       }
       .row .type { grid-column: 2; }
       .row .summary { grid-column: 1 / -1; }
+      /* Below a tablet the bar is allowed two lines rather than a scroll: the
+         search box takes its own line so nothing is cut off mid-word. */
+      .fsearch { flex: 1 1 100%; order: 5; }
+      .fgrid { grid-template-columns: minmax(0, 1fr); }
     }
   </style>
 </head>
@@ -546,7 +994,16 @@
         <ul class="types" id="sum-types" aria-labelledby="types-title"></ul>
       </div>
       <div class="gifts">
-        <h2 id="gift-title">gifts · Heart Me first, then by diamonds</h2>
+        <div class="gift-head">
+          <h2 id="gift-title">gifts · Heart Me first, then by diamonds</h2>
+          <!-- The collapsed table above is the glance. This opens the books:
+               every gift, every gifter, and the money the response itself
+               reports. Nothing here is computed from rows this page summoned. -->
+          <button type="button" class="acc-tog" id="acc-tog" aria-expanded="false"
+                  aria-controls="acc-panel">
+            <span class="caret" aria-hidden="true">▸</span><span class="acc-what">gift accounting</span>
+          </button>
+        </div>
         <table class="gift" aria-labelledby="gift-title">
           <thead>
             <tr>
@@ -563,19 +1020,171 @@
         <p class="ghost" id="gift-empty" hidden>No gifts in this window.</p>
         <p class="ghost" id="gift-more" hidden></p>
       </div>
+      <section class="acc" id="acc-panel" hidden aria-label="gift accounting">
+        <div class="acc-head">
+          <p class="acc-totals" id="acc-totals"></p>
+          <p class="acc-money" id="acc-payout" hidden></p>
+          <p class="acc-money" id="acc-spend" hidden></p>
+          <p class="acc-note" id="acc-note" hidden></p>
+          <p class="acc-caveat" id="acc-caveat" hidden></p>
+        </div>
+
+        <table class="acct acc-by-gift" id="acc-gifts">
+          <caption class="vhide">gifts in this view</caption>
+          <colgroup>
+            <col style="width:26%"><col style="width:11%"><col style="width:15%">
+            <col style="width:11%"><col style="width:19%"><col style="width:18%">
+          </colgroup>
+          <thead>
+            <tr>
+              <th scope="col">gift</th>
+              <th scope="col">count</th>
+              <th scope="col">diamonds</th>
+              <th scope="col">gifters</th>
+              <th scope="col" class="acc-money-h" title="a range across third-party diamond rates — TikTok publishes no rate">est. payout</th>
+              <th scope="col">last</th>
+            </tr>
+          </thead>
+          <tbody id="acc-gift-rows"></tbody>
+        </table>
+
+        <p class="acc-cap" id="acc-gift-cap" hidden></p>
+
+        <h3 class="acc-h" id="acc-gifter-title">gifters · by diamonds</h3>
+        <table class="acct acc-by-gifter" id="acc-gifters" aria-labelledby="acc-gifter-title">
+          <caption class="vhide">gifters in this view, by diamonds</caption>
+          <colgroup>
+            <col style="width:38%"><col style="width:10%"><col style="width:16%">
+            <col style="width:18%"><col style="width:18%">
+          </colgroup>
+          <thead>
+            <tr>
+              <th scope="col">gifter</th>
+              <th scope="col">gifts</th>
+              <th scope="col">diamonds</th>
+              <th scope="col" class="acc-money-h" title="a range across third-party diamond rates — TikTok publishes no rate">est. payout</th>
+              <th scope="col">last gift</th>
+            </tr>
+          </thead>
+          <tbody id="acc-gifter-rows"></tbody>
+        </table>
+
+        <p class="acc-more" id="acc-more-wrap">
+          <button type="button" id="acc-more" hidden>Show 25 more</button>
+          <span class="acc-count" id="acc-gifter-count"></span>
+        </p>
+      </section>
     </div>
 
     <p class="band-msg" id="band-msg">Loading the summary…</p>
   </section>
 
+  <!-- Filters sit against the feed they narrow, not against the band above:
+       the band is a summary of a different endpoint and is not filtered. -->
+  <section class="filters" id="filters" aria-label="filter the event log">
+    <div class="fbar">
+      <div class="toggles" id="f-types" role="group" aria-label="event types"></div>
+      <div class="fsearch">
+        <label class="vhide" for="f-q">search events</label>
+        <input id="f-q" type="search" autocomplete="off" spellcheck="false"
+               placeholder="search text, user, gift…">
+      </div>
+      <div class="frange" id="f-range" role="group" aria-label="time range"></div>
+      <button type="button" class="fmore" id="f-more" aria-expanded="false"
+              aria-controls="f-panel">More filters</button>
+      <button type="button" class="fclear" id="f-clear" disabled
+              title="no filters to clear">clear all</button>
+    </div>
+
+    <div class="chips" id="f-chips" hidden aria-label="applied filters"></div>
+
+    <div class="fpanel" id="f-panel" hidden>
+      <div class="fgrid">
+        <div class="fld">
+          <label class="flabel" for="f-user">user</label>
+          <input id="f-user" type="text" autocomplete="off" spellcheck="false"
+                 placeholder="name or user id">
+        </div>
+
+        <div class="fld">
+          <span class="flabel" id="f-gift-label">gift · exact name</span>
+          <div class="giftpick" id="f-gifts" role="group" aria-labelledby="f-gift-label">
+            <p class="ghost">open the panel to load gift names</p>
+          </div>
+        </div>
+
+        <div class="fld">
+          <span class="flabel">diamonds</span>
+          <div class="pair">
+            <input id="f-dmin" type="number" min="0" step="1" placeholder="min" aria-label="minimum diamonds">
+            <span class="fdash" aria-hidden="true">–</span>
+            <input id="f-dmax" type="number" min="0" step="1" placeholder="max" aria-label="maximum diamonds">
+          </div>
+          <span class="hint" id="f-diamond-hint"></span>
+        </div>
+
+        <div class="fld">
+          <span class="flabel">repeat</span>
+          <div class="pair">
+            <input id="f-rmin" type="number" min="1" step="1" placeholder="min" aria-label="minimum repeat count">
+            <span class="fdash" aria-hidden="true">–</span>
+            <input id="f-rmax" type="number" min="1" step="1" placeholder="max" aria-label="maximum repeat count">
+          </div>
+          <span class="hint">how many times a gift was sent in one frame</span>
+        </div>
+
+        <div class="fld">
+          <span class="flabel">likes</span>
+          <div class="pair">
+            <input id="f-lmin" type="number" min="0" step="1" placeholder="min" aria-label="minimum likes">
+            <span class="fdash" aria-hidden="true">–</span>
+            <input id="f-lmax" type="number" min="0" step="1" placeholder="max" aria-label="maximum likes">
+          </div>
+          <span class="hint" id="f-like-hint"></span>
+        </div>
+
+        <div class="fld">
+          <span class="flabel">events</span>
+          <label class="check" for="f-cmd">
+            <input id="f-cmd" type="checkbox"> commands only
+          </label>
+          <label class="check" for="f-join">
+            <input id="f-join" type="checkbox"> include joins
+          </label>
+        </div>
+
+        <div class="fld">
+          <span class="flabel">server order</span>
+          <div class="frange" id="f-order" role="group" aria-label="server order">
+            <button type="button" data-order="desc" aria-pressed="true">newest first</button>
+            <button type="button" data-order="asc" aria-pressed="false">oldest first</button>
+          </div>
+          <span class="hint">pages are fetched in this order; the list is always drawn newest first</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <p class="empty" id="empty"><strong>No events yet.</strong><span id="empty-why"></span></p>
+
+  <p class="empty" id="empty-filtered" hidden>
+    <strong>No events match these filters.</strong>
+    <span id="empty-filtered-why"></span>
+    <button type="button" class="act" id="empty-clear">Clear all filters</button>
+  </p>
 
   <ol class="log" id="log" aria-live="polite" aria-label="events, newest first"></ol>
 
+  <div class="pager" id="pager" hidden>
+    <button type="button" id="load-more" hidden>Load older events ↓</button>
+    <span class="note" id="pager-note" hidden></span>
+  </div>
+
   <div class="foot">
     <span>history: <span class="mono" id="stat-backfill">0</span> from <span class="mono">/api/events</span></span>
-    <span>seen by this page: <span class="mono" id="stat-seen">0</span></span>
-    <span>kept: <span class="mono" id="stat-kept">0</span> / 500 rows</span>
+    <span>seen in this view: <span class="mono" id="stat-seen">0</span></span>
+    <span>kept: <span class="mono" id="stat-kept">0</span> / <span class="mono" id="stat-cap">500</span> rows</span>
+    <span>matches: <span class="mono" id="stat-match">—</span><span id="stat-match-note"></span></span>
   </div>
 
   <button class="jump" id="jump" hidden aria-label="Jump to the newest event"
@@ -592,7 +1201,7 @@
        textContent. Nothing on this page ever touches innerHTML. */
 
     var MAX_ROWS = 500;
-    var BACKFILL = 200;
+
     /* Same ladder the tunnel uses; a laptop lid closing for an hour must not
        turn into a socket reconnect every second. */
     var BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000];
@@ -657,6 +1266,7 @@
     var seenEl = document.getElementById('stat-seen');
     var backfillEl = document.getElementById('stat-backfill');
     var keptEl = document.getElementById('stat-kept');
+    var capEl = document.getElementById('stat-cap');
     var jumpEl = document.getElementById('jump');
     var ageEl = document.getElementById('last-age');
 
@@ -681,6 +1291,52 @@
     var giftRowsEl = document.getElementById('gift-rows');
     var giftEmptyEl = document.getElementById('gift-empty');
     var giftMoreEl = document.getElementById('gift-more');
+
+    /* Filter bar. Every control is looked up once; nothing here reaches for
+       the DOM by query string at click time except inside its own group. */
+    var typesEl = document.getElementById('f-types');
+    var qEl = document.getElementById('f-q');
+    var rangeEl = document.getElementById('f-range');
+    var moreEl = document.getElementById('f-more');
+    var clearEl = document.getElementById('f-clear');
+    var chipsEl = document.getElementById('f-chips');
+    var panelEl = document.getElementById('f-panel');
+    var userEl = document.getElementById('f-user');
+    var giftsEl = document.getElementById('f-gifts');
+    var dminEl = document.getElementById('f-dmin');
+    var dmaxEl = document.getElementById('f-dmax');
+    var rminEl = document.getElementById('f-rmin');
+    var rmaxEl = document.getElementById('f-rmax');
+    var lminEl = document.getElementById('f-lmin');
+    var lmaxEl = document.getElementById('f-lmax');
+    var cmdEl = document.getElementById('f-cmd');
+    var joinEl = document.getElementById('f-join');
+    var orderEl = document.getElementById('f-order');
+    var diamondHint = document.getElementById('f-diamond-hint');
+    var likeHint = document.getElementById('f-like-hint');
+    var emptyFilteredEl = document.getElementById('empty-filtered');
+    var emptyFilteredWhy = document.getElementById('empty-filtered-why');
+    var emptyClearEl = document.getElementById('empty-clear');
+    var accTogEl = document.getElementById('acc-tog');
+    var accPanelEl = document.getElementById('acc-panel');
+    var accTotalsEl = document.getElementById('acc-totals');
+    var accNoteEl = document.getElementById('acc-note');
+    var accPayoutEl = document.getElementById('acc-payout');
+    var accSpendEl = document.getElementById('acc-spend');
+    var accCaveatEl = document.getElementById('acc-caveat');
+    var accGiftCapEl = document.getElementById('acc-gift-cap');
+    var accGiftsTableEl = document.getElementById('acc-gifts');
+    var accGiftersTableEl = document.getElementById('acc-gifters');
+    var accGiftRowsEl = document.getElementById('acc-gift-rows');
+    var accGifterRowsEl = document.getElementById('acc-gifter-rows');
+    var accMoreWrapEl = document.getElementById('acc-more-wrap');
+    var accMoreEl = document.getElementById('acc-more');
+    var accCountEl = document.getElementById('acc-gifter-count');
+    var pagerEl = document.getElementById('pager');
+    var loadMoreEl = document.getElementById('load-more');
+    var pagerNoteEl = document.getElementById('pager-note');
+    var matchEl = document.getElementById('stat-match');
+    var matchNoteEl = document.getElementById('stat-match-note');
 
     var model = [];      // { id, ts, type, user, summary } newest first
     var seen = new Set(); // ids already shown, so a reconnect cannot duplicate
@@ -833,9 +1489,22 @@
       return null;
     }
 
+    /* Two different silences, never one: "nothing has arrived" and "nothing
+       matches what you asked for" are different facts about the stream, and an
+       operator reading the second as the first will go looking for a dead
+       ingest that is fine. */
     function paintEmpty() {
       var empty = model.length === 0;
-      emptyEl.hidden = !empty;
+      var filtered = anyFilter();
+      emptyEl.hidden = !empty || filtered;
+      emptyFilteredEl.hidden = !empty || !filtered;
+      if (empty && filtered) {
+        emptyFilteredWhy.textContent = f.types.length === 0
+          ? 'No event type is switched on, so nothing can match. The other filters still stand.'
+          : 'Nothing stored on the server answers to this exact combination. ' +
+            'Removing a filter or widening the range usually brings rows back.';
+        return;
+      }
       if (!empty) return;
       var why;
       if (connState === 'live') {
@@ -864,6 +1533,7 @@
        numbers that describe the stream are in the summary band. */
     function counters() {
       keptEl.textContent = String(model.length);
+      capEl.textContent = String(rowCap());
       seenEl.textContent = String(sessionCount);
       backfillEl.textContent = String(backfillCount);
     }
@@ -872,8 +1542,17 @@
 
     /* The cap drops the oldest row, which in a newest-first list is the bottom
        of the document, not the first child. */
+    /* The live tail is capped so a flood cannot grow the page without limit,
+       but rows the operator asked for with "Load older events" are not part of
+       that flood: the cap grows by what was paged in, so a page never vanishes
+       under a pager that says "end of history". */
+    var pagedRows = 0;   // rows asked for through the pager in this view
+    function rowCap() {
+      return Math.max(MAX_ROWS, pagedRows + 200);
+    }
     function trim() {
-      while (model.length > MAX_ROWS) {
+      var cap = rowCap();
+      while (model.length > cap) {
         model.pop();
         if (logEl.lastChild) logEl.removeChild(logEl.lastChild);
       }
@@ -940,41 +1619,1421 @@
       return added;
     }
 
+    /* -------------------------------------------------------- filters + history */
+
+    /* The endpoint's own vocabulary, in contract order so a shared URL always
+       reads the same. "join" is real and always reported in by_type, but it is
+       rare enough that it lives behind "More filters" instead of taking a chip
+       in the one line the bar is allowed to cost. */
+    var ALL_TYPES = ['chat', 'gift', 'like', 'follow', 'subscribe', 'share', 'join'];
+    var BAR_TYPES = ['chat', 'gift', 'like', 'follow', 'subscribe', 'share'];
+    var TYPE_WORD = {
+      chat: 'chat', gift: 'gift', like: 'like', follow: 'follow',
+      subscribe: 'subscribe', share: 'share', join: 'join'
+    };
+    /* 15m | 1h | 24h | 7d | all, in seconds. 0 is "no lower bound", and all is
+       the default so a bare /events still means the whole stored history. */
+    var RANGES = [['15m', 900], ['1h', 3600], ['24h', 86400], ['7d', 604800], ['all', 0]];
+    /* Rows per read: the endpoint's documented ceiling. Kept under its old name
+       because backend/tests/overlay_url_harness.mjs evaluates this exact
+       expression with BACKFILL in scope, and the read URL's shape is a
+       contract with the server, not an implementation detail. */
+    var BACKFILL = 200;
+    var STATS_MS = 10000;  // counts are a view over history, never per frame
+
+    var f = {
+      types: ALL_TYPES.slice(),
+      q: '', user: '', gifts: [],
+      dmin: '', dmax: '', rmin: '', rmax: '', lmin: '', lmax: '',
+      cmd: false,
+      order: 'desc',
+      range: 'all'
+    };
+
+    /* Keyset paging needs one ceiling for the whole view: frozen when the view
+       is created, repeated on every cursor request, and only ever unfrozen by a
+       filter or stream change. A ceiling that moved between pages would let the
+       keyset slide and hand back a duplicate or a gap. */
+    var view = { until: null, since: null, cursor: null, pages: 0, ended: false };
+
+    function nowSec() { return Math.floor(Date.now() / 1000); }
+    function rangeSecs() {
+      for (var i = 0; i < RANGES.length; i++) {
+        if (RANGES[i][0] === f.range) return RANGES[i][1];
+      }
+      return 0;
+    }
+    function freezeWindow() {
+      view.until = nowSec();
+      var span = rangeSecs();
+      view.since = span ? view.until - span : null;
+    }
+    function typeOn(t) { return f.types.indexOf(t) !== -1; }
+    function allTypesOn() { return f.types.length === ALL_TYPES.length; }
+    function numFilters() {
+      return f.dmin !== '' || f.dmax !== '' || f.rmin !== '' || f.rmax !== ''
+        || f.lmin !== '' || f.lmax !== '';
+    }
+    /* The filters that live behind the disclosure. They come back as chips,
+       because an empty feed with no visible reason is the failure this bar
+       exists to prevent. */
+    function panelFilters() {
+      return f.user !== '' || f.gifts.length > 0 || numFilters() || f.cmd
+        || f.order !== 'desc' || !typeOn('join');
+    }
+    function anyFilter() {
+      return f.q !== '' || f.range !== 'all' || panelFilters() || !allTypesOn();
+    }
+
+    /* Counts go in a 0.625rem cell, so past a thousand they are abbreviated:
+       the exact number is in the tooltip, the foot and the empty state. */
+    function compact(n) {
+      if (n === null || n === undefined) return '\u00b7';
+      if (n < 1000) return String(n);
+      if (n < 10000) return (n / 1000).toFixed(1).replace(/\.0$/, '') + 'k';
+      return Math.round(n / 1000) + 'k';
+    }
+
+    /* ---------------------------------------------------------- query build */
+
+    /* Repeated keys, never a comma list: `event_type=chat&event_type=gift` is
+       what the endpoint documents, and a gift called "Rose, Red" has to survive
+       as one value. A number is only sent when it was actually typed. */
+    function withFilters(p, opts) {
+      var o = opts || {};
+      if (o.types && f.types.length && !allTypesOn()) {
+        for (var i = 0; i < f.types.length; i++) p.append('event_type', f.types[i]);
+      }
+      if (f.q) p.set('q', f.q);
+      if (f.user) p.set('user', f.user);
+      if (!o.skipGift) {
+        for (var g = 0; g < f.gifts.length; g++) p.append('gift', f.gifts[g]);
+      }
+      if (f.dmin !== '') p.set('min_diamonds', f.dmin);
+      if (f.dmax !== '') p.set('max_diamonds', f.dmax);
+      if (f.rmin !== '') p.set('min_repeat', f.rmin);
+      if (f.rmax !== '') p.set('max_repeat', f.rmax);
+      if (f.lmin !== '') p.set('min_like', f.lmin);
+      if (f.lmax !== '') p.set('max_like', f.lmax);
+      if (f.cmd) p.set('is_command', 'true');
+      return p;
+    }
+
+    /* limit first, then stream only when one is named: the two-part base the
+       URL harness pins. Everything the operator chose is appended after it. */
+    function eventsBase() {
+      var url = '/api/events?limit=' + BACKFILL +
+        (stream && stream !== 'all' ? '&stream=' + encodeURIComponent(stream) : '');
+      return url;
+    }
+
+    function eventsUrl(o) {
+      var p = withFilters(new URLSearchParams(), { types: true });
+      /* The frozen ceiling, every time: page 2 has to ask the question page 1
+         asked, or the keyset walks a different set. */
+      p.set('until', String(o.until));
+      if (o.since !== null && o.since !== undefined) p.set('since', String(o.since));
+      if (f.order === 'asc') p.set('order', 'asc');
+      if (o.cursor) p.set('cursor', o.cursor);
+      return eventsBase() + '&' + p.toString();
+    }
+
+    /* Faceted on purpose: the type filter is *not* sent to the stats endpoint,
+       so a type that is switched off still reports how many events it would
+       contribute. A chip reading 0 because the chip is off would be a lie about
+       the stream, and those counts are the whole point of the chips. */
+    /* A rolling window: the count is current, while the feed's own pages stay
+       frozen at their ceiling. Both read endpoints share it. */
+    function rollingWindow(p) {
+      var until = nowSec();
+      var span = rangeSecs();
+      p.set('until', String(until));
+      if (span) p.set('since', String(until - span));
+      return p;
+    }
+
+    function statsUrl(skipGift) {
+      var p = new URLSearchParams();
+      if (stream && stream !== 'all') p.set('stream', stream);
+      withFilters(p, { types: false, skipGift: !!skipGift });
+      rollingWindow(p);
+      return '/api/events/stats?' + p.toString();
+    }
+
     /* -------------------------------------------------------------- history */
 
+    var pageToken = 0;
     var backfillToken = 0;
-    function backfill() {
-      var token = ++backfillToken;
-      var url = '/api/events?limit=' + BACKFILL +
-        (stream === 'all' || !stream ? '' : '&stream=' + encodeURIComponent(stream));
+
+    function readRows(res) {
+      return res.json().then(function (rows) {
+        return {
+          rows: Array.isArray(rows) ? rows : [],
+          /* Absent header means "no next page" -- the honest end of the set,
+             not a failure and not an empty array to be guessed at. */
+          next: res.headers.get('X-Next-Cursor')
+        };
+      });
+    }
+
+    /* Page 1 of a view, and every page after it. Only `more` sends a cursor,
+       and both send the same frozen since/until. */
+    function fetchPage(more) {
+      var token = ++pageToken;
+      var url = eventsUrl({
+        until: view.until,
+        since: view.since,
+        cursor: more ? view.cursor : null
+      });
       return fetch(url, { cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return readRows(res);
+        })
+        .then(function (out) {
+          if (token !== pageToken) return; // a newer view replaced this one
+          pagedRows += out.rows.length; // before merge(), whose trim() reads it
+          var added = merge(out.rows, false) || 0;
+          backfillCount += added;
+          view.pages += 1;
+          view.cursor = out.next ? String(out.next) : null;
+          view.ended = !view.cursor;
+          counters();
+          paintPager();
+          paintEmpty();
+          paintMatch();
+        })
+        .catch(function (err) {
+          if (token !== pageToken) return;
+          console.warn('[events] event page failed:', err);
+          view.cursor = null;
+          view.ended = true;
+          paintPager({
+            note: 'The event history could not be read (' + err.message +
+              '). The live tail still arrives over the socket.'
+          });
+          paintEmpty();
+        });
+    }
+
+    /* A new view: freeze the ceiling, drop the rows, ask page 1. Called by any
+       filter change, a stream change, and the first load. */
+    function startView() {
+      pageToken += 1; // anything in flight belongs to the view that just ended
+      backfillToken += 1;
+      freezeWindow();
+      view.cursor = null;
+      view.pages = 0;
+      view.ended = false;
+      model = [];
+      seen = new Set();
+      backfillCount = 0;
+      pagedRows = 0;
+      /* The list is replaced, so the two counts that describe it start over:
+         "seen in this view" is rows this view has taken in, not a lifetime
+         tally of a page that has been filtered six times. */
+      sessionCount = 0;
+      logEl.replaceChildren();
+      counters();
+      paintPager();
+      paintEmpty();
+      paintMatch();
+      if (!f.types.length) {
+        /* No type selected: nothing can match, and "no event_type at all"
+           means every type to the endpoint, so this never becomes a request. */
+        paintPager({ note: 'No event type is selected, so the feed is empty.' });
+        paintToggles();
+        return Promise.resolve();
+      }
+      var p = fetchPage(false);
+      refreshStats();
+      return p;
+    }
+
+    /* A reconnect catch-up: the newest page again, with a ceiling of now. It
+       merges instead of replacing, so it fills the gap without rewinding the
+       paging window or disturbing someone who has already read deeper. */
+    function backfill() {
+      if (!f.types.length) return Promise.resolve();
+      var token = ++backfillToken;
+      var until = nowSec();
+      var span = rangeSecs();
+      return fetch(eventsUrl({ until: until, since: span ? until - span : null }), {
+        cache: 'no-store'
+      })
         .then(function (res) {
           if (!res.ok) throw new Error('HTTP ' + res.status);
           return res.json();
         })
         .then(function (rows) {
-          if (token !== backfillToken) return; // a newer stream was chosen
-          var list = Array.isArray(rows) ? rows.slice() : [];
-          // The API answers newest-first and the log now reads the same way, so
-          // the rows go straight in, inserted at their timestamp position.
-          // merge() measures the row the reader can see and restores it, so a
-          // reconnect backfill landing above someone reading older rows does
-          // not move their view; on first load scrollTop is already 0, which is
-          // the newest row, so nothing has to scroll.
-          var added = merge(list, false) || 0;
+          if (token !== backfillToken) return; // a newer view replaced this one
+          /* merge() measures the row the reader can see and restores it, so a
+             catch-up landing above someone reading older rows does not move
+             their view. */
+          var added = merge(Array.isArray(rows) ? rows : [], false) || 0;
           if (added) {
-            // merge() already recomputed the counters, but this increment lands
-            // after it: refresh so `history` is not stuck on its old value.
             backfillCount += added;
             counters();
           }
           paintEmpty();
+          paintPager();
+          paintMatch();
         })
         .catch(function (err) {
           if (token !== backfillToken) return;
           console.warn('[events] backfill failed:', err);
           paintEmpty();
         });
+    }
+
+    /* ---------------------------------------------------------------- stats */
+
+    /* One call answers "how many of each type would this view hold", and the
+       numbers on the band come from it -- never from adding up rows that happen
+       to be rendered, which would describe the page, not the stream. */
+    var stats = null;
+    var statsToken = 0;
+    var statsAt = 0;
+    var statsStale = false;
+
+    function refreshStats() {
+      var token = ++statsToken;
+      return fetch(statsUrl(false), { cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          if (token !== statsToken) return;
+          stats = data && typeof data === 'object' ? data : null;
+          statsAt = Date.now();
+          statsStale = false;
+          paintStats();
+        })
+        .catch(function (err) {
+          if (token !== statsToken) return;
+          statsStale = true;
+          console.warn('[events] stats failed:', err);
+          paintStats();
+        });
+    }
+
+    function paintStats() {
+      paintToggles();
+      paintMatch();
+      paintHints();
+      paintGiftPicker();
+    }
+
+    function matchCount() {
+      if (!stats) return null;
+      var byType = stats.by_type && typeof stats.by_type === 'object' ? stats.by_type : null;
+      if (!byType || allTypesOn()) return readCount(stats.total);
+      /* by_type carries all seven keys including zeros, so its sum over the
+         selected types is the exact size of the view. */
+      var sum = 0;
+      for (var i = 0; i < f.types.length; i++) {
+        var n = readCount(byType[f.types[i]]);
+        if (n === null) return null;
+        sum += n;
+      }
+      return sum;
+    }
+
+    function paintMatch() {
+      var n = matchCount();
+      matchEl.textContent = n === null ? '\u2014' : fmtInt(n);
+      var note = '';
+      if (statsStale) note = ' \u00b7 stats stale';
+      else if (view.pages > 1) note = ' \u00b7 ' + view.pages + ' pages';
+      matchNoteEl.textContent = note;
+      matchEl.title = statsAt
+        ? 'from /api/events/stats at ' + clock(statsAt) + ', under every filter except the type toggles'
+        : 'no answer from /api/events/stats yet';
+    }
+
+    function paintHints() {
+      var s = stats;
+      if (!s) {
+        diamondHint.textContent = '';
+        likeHint.textContent = '';
+        return;
+      }
+      /* by_gift here is the server's top slice, not every gift, so adding it
+         up would understate the diamonds in view -- and a number that is
+         quietly short is worse than none. The exact total lives in the gift
+         accounting, which asks a different endpoint for it. */
+      diamondHint.textContent = s.capped === true
+        ? 'the gift list is capped by the server'
+        : '';
+      var likes = readCount(s.like_increment_total);
+      likeHint.textContent = likes === null ? '' : fmtInt(likes) + ' like increments in view';
+      var max = readCount(s.like_room_max);
+      likeHint.title = max === null ? '' : 'the room like counter reached ' + fmtInt(max);
+    }
+
+    /* ---------------------------------------------------- gift accounting */
+
+    /* The same window and the same filters as the feed, and deliberately no
+       event_type: this is a question about gifts, so a type filter would
+       answer something else. Every number below comes from the response --
+       nothing here adds up rendered rows, and no dollar figure is computed on
+       this side, so the API always wins any disagreement. */
+    var GIFTS_PATH = '/api/events/gifts';
+    var GIFTER_PAGE = 25;
+
+    var acc = {
+      open: false,
+      token: 0,
+      data: null,      // last answer: totals, by_gift, window
+      gifters: [],     // by_gifter rows, accumulated across pages, server order
+      total: 0,        // by_gifter_total
+      nextOffset: 0,
+      error: '',
+      at: 0
+    };
+
+    function giftsUrl(offset) {
+      var p = new URLSearchParams();
+      if (stream && stream !== 'all') p.set('stream', stream);
+      withFilters(p, { types: false });
+      rollingWindow(p);
+      p.set('gifter_limit', String(GIFTER_PAGE));
+      if (offset) p.set('gifter_offset', String(offset));
+      return GIFTS_PATH + '?' + p.toString();
+    }
+
+    /* Money is never a single number here. TikTok publishes no diamond-to-USD
+       rate, so a bare "$442.05" would claim a precision nobody has: every
+       figure on this panel is a range from the response, and every range is
+       prefixed with the approximation sign. */
+    /* Every money figure, in one place, with the rounding made visible. The
+       API rounds to cents, so a one-diamond gift arrives as 0.00 while the
+       gift is plainly worth something: when the rounded figure is zero but the
+       amount behind it is not, the cell says "< $0.01". "$0.00" is reserved
+       for an actual zero, and a null is a dash. */
+    function usdText(v, underlying, whole) {
+      var n = numOrNull(v);
+      if (n === null) return null;
+      if (n === 0) {
+        var behind = numOrNull(underlying);
+        return behind !== null && behind > 0 ? '< $0.01' : '$0.00';
+      }
+      /* Whole dollars only where cents are noise: on a six-figure guess the
+         last two digits are decoration. Under that, cents stay. */
+      var digits = whole === 'all' || (whole && n >= 100) ? 0 : 2;
+      var rounded = digits === 0 ? Math.round(n) : Math.round(n * 100) / 100;
+      if (digits === 0 && rounded === 0) { // whole dollars would erase a real amount
+        digits = 2;
+        rounded = Math.round(n * 100) / 100;
+      }
+      if (rounded === 0) return '< $0.01';
+      return '$' + rounded.toLocaleString('en-US', {
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits
+      });
+    }
+
+    var SUBCENT = '< $0.01';
+    var ZERO = '$0.00';
+    /* "\u2248 < $0.01" says the same thing twice (the less-than sign already
+       is the approximation), and an exact zero is not an estimate at all. */
+    function approx(t) {
+      return t === SUBCENT || t === ZERO ? t : '\u2248 ' + t;
+    }
+
+    function money(v, underlying, whole) {
+      var t = usdText(v, underlying, whole);
+      return t === null ? null : approx(t);
+    }
+
+    /* A range collapses to one figure when its ends agree, and to a dash when
+       there is nothing to report. Whole dollars are decided once, from the
+       larger end, so "$9.50\u2013$120" can never mix two precisions. */
+    function moneyRange(low, high, underlying, whole) {
+      var top = Math.max(numOrNull(low) || 0, numOrNull(high) || 0);
+      var w = whole && top >= 100 ? 'all' : false;
+      var lo = usdText(low, underlying, w);
+      var hi = usdText(high, underlying, w);
+      if (lo === null && hi === null) return null;
+      if (lo === null) return 'up to ' + approx(hi);
+      if (hi === null) return 'from ' + approx(lo);
+      if (lo === hi) return approx(lo);
+      /* A floor under a cent is "up to" its ceiling: "< $0.01\u2013$0.01"
+         cannot be read aloud. */
+      if (lo === SUBCENT || lo === ZERO) return 'up to ' + approx(hi);
+      return '\u2248 ' + lo + '\u2013' + hi;
+    }
+
+    /* The midpoint is the number people quote, so it is allowed on the same
+       line -- but only ever next to the range, never on its own. */
+    function midpointText(mid, rate, low, high, underlying) {
+      var m = usdText(mid, underlying, true);
+      if (m === null) return '';
+      m = m.replace(/^\$/, '');
+      var r = rateText(rate);
+      if (r) return 'midpoint $' + m + ' at ' + r + '/diamond';
+      var rl = rateText(low);
+      var rh = rateText(high);
+      if (rl && rh) return 'midpoint $' + m + ' (rate ' + rl + '\u2013' + rh + ' per diamond)';
+      return 'midpoint $' + m;
+    }
+
+    /* The rate is quoted as the response gives it: rounding 0.005 to a cent
+       would turn the caveat next to it into a falsehood. */
+    function rateText(v) {
+      var n = Number(v);
+      if (v === null || v === undefined || !isFinite(n) || n <= 0) return '';
+      return '$' + String(Number(n.toPrecision(6)));
+    }
+
+    /* Payout for one row, as the response reports it: its own range when it
+       carries one, otherwise the midpoint repeated. Same three constants on
+       every row and on the total, so rows still add up to the headline. */
+    function numOrNull(v) {
+      if (v === null || v === undefined || v === '') return null;
+      var n = Number(v);
+      return isFinite(n) && n >= 0 ? n : null;
+    }
+
+    function payoutOf(row) {
+      if (!row || typeof row !== 'object') return null;
+      var mid = numOrNull(row.est_payout_usd);
+      var low = numOrNull(row.est_payout_low_usd);
+      var high = numOrNull(row.est_payout_high_usd);
+      if (mid === null && low === null && high === null) return null;
+      /* One end only is not a range: fall back to the figure that exists. */
+      if (mid === null) mid = (low !== null && high !== null) ? (low + high) / 2
+        : (low !== null ? low : high);
+      return {
+        mid: mid,
+        low: low !== null ? low : mid,
+        high: high !== null ? high : mid
+      };
+    }
+
+    /* Per-row payout: the range where the column can hold it, the midpoint
+       where it cannot. At 900 px the 19% payout column is about 150 px; a
+       range plus a name would ellipsise both, so the midpoint stays legible
+       and the range moves to the cell's title. */
+    function wideMoney() {
+      return !!(window.matchMedia && window.matchMedia('(min-width: 1100px)').matches);
+    }
+
+    function payoutCell(row, cls) {
+      var p = payoutOf(row);
+      var behind = numOrNull(row && row.diamonds);
+      if (!p) return accCell('\u2014', (cls || '') + ' mono m');
+      var range = moneyRange(p.low, p.high, behind);
+      if (wideMoney() && p.low !== p.high) {
+        return accCell(range || '\u2014', (cls || '') + ' mono',
+          'midpoint ' + (money(p.mid, behind) || '\u2014'));
+      }
+      var td = accCell(money(p.mid, behind) || '\u2014', (cls || '') + ' mono');
+      if (range) td.title = range + ' across third-party diamond rates';
+      return td;
+    }
+
+    function windowWords() {
+      if (f.range === '15m') return 'last 15 m';
+      if (f.range === '1h') return 'last hour';
+      if (f.range === '24h') return 'last 24 h';
+      if (f.range === '7d') return 'last 7 d';
+      return 'all stored history';
+    }
+
+    function count(n, word) {
+      return fmtInt(n) + ' ' + word + (n === 1 ? '' : 's');
+    }
+
+    /* Relative, because "when" in a gift table is a question about now. */
+    function relStamp(stamp) {
+      var ms = msFromStamp(stamp);
+      if (!ms) return '\u2014';
+      return ageWords(Math.max(0, Date.now() - ms));
+    }
+
+    function accCell(text, cls, title) {
+      var td = document.createElement('td');
+      if (cls) td.className = cls;
+      td.textContent = text;
+      if (title) td.title = title;
+      return td;
+    }
+
+    function loadAccounting(offset) {
+      var token = ++acc.token;
+      acc.error = '';
+      accMoreEl.disabled = true;
+      return fetch(giftsUrl(offset), { cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          if (token !== acc.token) return; // an older question, or another view
+          acc.data = data && typeof data === 'object' ? data : null;
+          acc.at = Date.now();
+          var rows = acc.data && Array.isArray(acc.data.by_gifter) ? acc.data.by_gifter : [];
+          /* A page is appended, never spliced in by height: the server sorts
+             gifters by diamonds and only it can page that order honestly. */
+          acc.gifters = offset ? acc.gifters.concat(rows) : rows;
+          var total = readCount(acc.data && acc.data.by_gifter_total);
+          acc.total = total === null ? acc.gifters.length : total;
+          acc.nextOffset = acc.gifters.length;
+          paintAccounting();
+        })
+        .catch(function (err) {
+          if (token !== acc.token) return;
+          console.warn('[events] gift accounting failed:', err);
+          acc.error = 'The gift accounting could not be read (' + err.message + ').';
+          paintAccounting();
+        });
+    }
+
+    /* Repainting under someone's hands is how a paging button moves between
+       the aim and the click: the ten-second poll leaves the panel alone while
+       a control inside it has the focus. */
+    function accountingBusy() {
+      var el = document.activeElement;
+      return !!(el && accPanelEl.contains && accPanelEl.contains(el));
+    }
+
+    function resetAccounting() {
+      acc.data = null;
+      acc.gifters = [];
+      acc.total = 0;
+      acc.nextOffset = 0;
+      acc.error = '';
+      paintAccounting();
+      loadAccounting(0);
+    }
+
+    function paintAccounting() {
+      accPanelEl.hidden = !acc.open;
+      accTogEl.setAttribute('aria-expanded', acc.open ? 'true' : 'false');
+      accTogEl.setAttribute('aria-label', acc.open ? 'hide gift accounting' : 'show gift accounting');
+      accTogEl.querySelector('.caret').textContent = acc.open ? '\u25be' : '\u25b8';
+      if (!acc.open) return;
+
+      var d = acc.data;
+      if (!d) {
+        accTotalsEl.replaceChildren();
+        var wait = document.createElement('span');
+        wait.className = 'n';
+        wait.textContent = acc.error || 'Reading the gift accounting…';
+        accTotalsEl.appendChild(wait);
+        accNoteEl.hidden = true;
+        accPayoutEl.hidden = true;
+        accSpendEl.hidden = true;
+        accCaveatEl.hidden = true;
+        accGiftRowsEl.replaceChildren();
+        accGifterRowsEl.replaceChildren();
+        accMoreEl.hidden = true;
+        accCountEl.textContent = '';
+        return;
+      }
+
+      var t = d.totals && typeof d.totals === 'object' ? d.totals : {};
+      var frames = readCount(t.frames);
+      var diamonds = readCount(t.diamonds);
+      var gifters = readCount(t.unique_gifters);
+      var unknown = readCount(t.unknown_price_frames) || 0;
+      var totalFrames = frames === null ? 0 : frames;
+      /* Every frame in the window is unpriced: the dollars column is not a
+         measurement of anything, so the line says what it is instead. */
+      var allUnpriced = totalFrames > 0 && !diamonds && unknown >= totalFrames;
+
+      accTotalsEl.replaceChildren();
+      if (totalFrames === 0) {
+        var none = document.createElement('span');
+        none.className = 'n';
+        none.textContent = 'No gifts in this window.';
+        accTotalsEl.appendChild(none);
+      } else if (allUnpriced) {
+        var flat = document.createElement('span');
+        flat.className = 'n';
+        flat.textContent = count(totalFrames, 'gift') +
+          ', none with a published diamond price.';
+        accTotalsEl.appendChild(flat);
+      } else {
+        var facts = [];
+        facts.push(count(totalFrames, 'gift'));
+        if (diamonds !== null) facts.push(count(diamonds, 'diamond'));
+        if (gifters !== null) facts.push(count(gifters, 'gifter'));
+        for (var i = 0; i < facts.length; i++) {
+          var cell = document.createElement('span');
+          cell.className = 'n';
+          cell.textContent = facts[i];
+          accTotalsEl.appendChild(cell);
+          var sep = document.createElement('span');
+          sep.className = 'sep';
+          sep.setAttribute('aria-hidden', 'true');
+          sep.textContent = '\u00b7';
+          accTotalsEl.appendChild(sep);
+        }
+        var when = document.createElement('span');
+        when.className = 'acc-rate';
+        when.textContent = windowWords();
+        accTotalsEl.appendChild(when);
+      }
+
+      /* The payout, as a range with its midpoint beside it. Whole dollars on
+         the headline: six digits of cents on a number that is a third-party
+         guess is decoration, not precision. */
+      /* Totals are the server's own, never a sum of the rounded rows: adding
+         cents would let the panel disagree with itself. */
+      var payoutLine = moneyRange(t.est_payout_low_usd, t.est_payout_high_usd, diamonds, true)
+        || money(t.est_payout_usd, diamonds, true)
+        || money(t.est_payout_low_usd, diamonds, true)
+        || money(t.est_payout_high_usd, diamonds, true);
+      accPayoutEl.replaceChildren();
+      if (totalFrames === 0 || allUnpriced || !payoutLine) {
+        /* Nothing priced, or no figure in the response: the line is absent,
+           never "\u2248 $0". The totals line above already says why. */
+        accPayoutEl.hidden = true;
+        accPayoutEl.textContent = '';
+      } else {
+        var payMain = document.createElement('span');
+        payMain.className = 'n';
+        payMain.textContent = payoutLine + ' estimated payout';
+        accPayoutEl.appendChild(payMain);
+        var mid = midpointText(t.est_payout_usd, t.usd_per_diamond,
+          t.usd_per_diamond_low, t.usd_per_diamond_high, diamonds);
+        if (mid) {
+          var midEl = document.createElement('span');
+          midEl.className = 'acc-mid';
+          midEl.textContent = mid;
+          midEl.title = 'the midpoint of the range, at the rate the server configured';
+          accPayoutEl.appendChild(midEl);
+        }
+        accPayoutEl.hidden = false;
+      }
+
+      /* What the gifts cost the people who sent them is a different, wider
+         guess, and it is the viewers' money, not the streamer's: own line,
+         own wording, never folded into the payout. */
+      var spentLine = moneyRange(t.est_gift_cost_low_usd, t.est_gift_cost_high_usd, diamonds, true);
+      accSpendEl.replaceChildren();
+      if (totalFrames === 0 || allUnpriced || !spentLine) {
+        accSpendEl.hidden = true;
+        accSpendEl.textContent = '';
+      } else {
+        var spentEl = document.createElement('span');
+        spentEl.className = 'n';
+        spentEl.textContent = spentLine + ' spent by viewers (estimated)';
+        spentEl.title = 'coin price varies by pack, region and in-app purchase';
+        accSpendEl.appendChild(spentEl);
+        accSpendEl.hidden = false;
+      }
+
+      /* The two labels that make those lines honest, exactly as the server
+         wrote them: they are researched wording that changes with the rates,
+         so this page renders them and never retypes them. */
+      var labels = [];
+      if (typeof t.rate_label === 'string' && t.rate_label) labels.push(t.rate_label);
+      var costLabel = typeof t.gift_cost_label === 'string' && t.gift_cost_label
+        ? t.gift_cost_label
+        : (typeof t.cost_label === 'string' ? t.cost_label : '');
+      if (costLabel) labels.push(costLabel);
+      accCaveatEl.textContent = labels.join(' \u00b7 ');
+      accCaveatEl.hidden = labels.length === 0 || totalFrames === 0 || allUnpriced;
+
+      /* Caveats, in the order an operator will ask about them: coupons that do
+         not exist, then what the server could not see. */
+      var notes = [];
+      if (acc.error) notes.push(acc.error + ' Showing the last answer that worked.');
+      if (unknown > 0 && !allUnpriced) {
+        notes.push(unknown === 1
+          ? '1 gift has no published price and is excluded from diamonds and dollars.'
+          : count(unknown, 'gift') + ' have no published price and are excluded from diamonds and dollars.');
+      }
+      if (d.window && d.window.capped === true) {
+        notes.push('The server capped this window, so these totals cover only what it returned.');
+      }
+      accNoteEl.textContent = notes.join(' ');
+      accNoteEl.hidden = notes.length === 0;
+
+      var gifts = Array.isArray(d.by_gift) ? d.by_gift : [];
+      var giftFrag = document.createDocumentFragment();
+      for (var g = 0; g < gifts.length; g++) {
+        var row = gifts[g] && typeof gifts[g] === 'object' ? gifts[g] : {};
+        var name = String(row.gift_name || '');
+        var tr = document.createElement('tr');
+        tr.appendChild(accCell(clip(name, 40), '', name));
+        tr.appendChild(accCell(fmtInt(readCount(row.frames) || 0), 'mono'));
+        tr.appendChild(accCell(allUnpriced ? '\u2014'
+          : fmtInt(readCount(row.diamonds) || 0), 'mono' + (allUnpriced ? ' m' : '')));
+        tr.appendChild(accCell(fmtInt(readCount(row.gifters) || 0), 'mono'));
+        tr.appendChild(allUnpriced ? accCell('\u2014', 'mono m') : payoutCell(row));
+        tr.appendChild(accCell(relStamp(row.last_at), 'm mono', clock(row.last_at)));
+        giftFrag.appendChild(tr);
+      }
+      accGiftRowsEl.replaceChildren(giftFrag);
+      accGiftsTableEl.hidden = gifts.length === 0 || totalFrames === 0;
+      /* by_gift is capped server-side; a capped table that says nothing reads
+         as the whole catalogue. */
+      var hiddenGifts = readCount(d.more) || 0;
+      var shownNames = gifts.length;
+      var totalNames = readCount(d.by_gift_total);
+      var truncation = '';
+      if (hiddenGifts > 0) {
+        truncation = 'Top ' + fmtInt(shownNames) + ' gift types shown \u2014 ' +
+          count(hiddenGifts, 'more gift type') +
+          (totalNames !== null ? ' not listed.' : ' not listed.');
+      }
+      accGiftCapEl.textContent = truncation;
+      accGiftCapEl.hidden = !truncation;
+
+      var gifterFrag = document.createDocumentFragment();
+      for (var k = 0; k < acc.gifters.length; k++) {
+        var who = acc.gifters[k] && typeof acc.gifters[k] === 'object' ? acc.gifters[k] : {};
+        var name2 = String(who.display_name || who.username || who.user_id || 'unknown');
+        var handle = who.username && String(who.username) !== name2
+          ? '@' + String(who.username) : '';
+        var tr2 = document.createElement('tr');
+        var td = document.createElement('td');
+        var nm = document.createElement('span');
+        nm.className = 'acc-name';
+        nm.textContent = clip(name2, 32); // viewer-supplied, so textContent
+        nm.title = name2;
+        td.appendChild(nm);
+        if (handle) {
+          var hd = document.createElement('span');
+          hd.className = 'acc-handle mono';
+          hd.textContent = clip(handle, 26);
+          td.appendChild(hd);
+        }
+        tr2.appendChild(td);
+        tr2.appendChild(accCell(fmtInt(readCount(who.gifts) || 0), 'mono'));
+        tr2.appendChild(accCell(allUnpriced ? '\u2014'
+          : fmtInt(readCount(who.diamonds) || 0), 'mono' + (allUnpriced ? ' m' : '')));
+        tr2.appendChild(allUnpriced ? accCell('\u2014', 'mono m') : payoutCell(who));
+        tr2.appendChild(accCell(relStamp(who.last_at), 'm mono', clock(who.last_at)));
+        gifterFrag.appendChild(tr2);
+      }
+      accGifterRowsEl.replaceChildren(gifterFrag);
+      accGiftersTableEl.hidden = totalFrames === 0;
+
+      var more = Math.max(0, acc.total - acc.gifters.length);
+      accMoreEl.hidden = totalFrames === 0 || more <= 0;
+      accMoreEl.disabled = false;
+      accMoreEl.textContent = 'Show ' + fmtInt(Math.min(GIFTER_PAGE, more)) + ' more';
+      accCountEl.textContent = totalFrames === 0 ? ''
+        : (more > 0
+          ? fmtInt(acc.gifters.length) + ' of ' + count(acc.total, 'gifter')
+          : count(acc.total, 'gifter'));
+      accMoreWrapEl.hidden = totalFrames === 0;
+    }
+
+    function toggleAccounting(open) {
+      acc.open = open;
+      paintAccounting();
+      if (open) resetAccounting();
+    }
+
+    /* A poll keeps the operator's place: it only re-asks page 1 when page 1 is
+       all that is on screen, so a "Show 25 more" that was just pressed is not
+       thrown away by a timer. */
+    function autoRefreshAccounting() {
+      if (!acc.open || accountingBusy()) return;
+      if (acc.nextOffset > GIFTER_PAGE) return;
+      loadAccounting(0);
+    }
+
+    /* ------------------------------------------------------------ the bar */
+
+    function buildBar() {
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < BAR_TYPES.length; i++) {
+        var t = BAR_TYPES[i];
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'tog';
+        b.dataset.type = t;
+        var word = document.createElement('span');
+        word.textContent = TYPE_WORD[t];
+        var count = document.createElement('span');
+        count.className = 'n';
+        count.textContent = '\u00b7';
+        b.appendChild(word);
+        b.appendChild(count);
+        frag.appendChild(b);
+      }
+      typesEl.replaceChildren(frag);
+
+      var ranges = document.createDocumentFragment();
+      for (var j = 0; j < RANGES.length; j++) {
+        var rb = document.createElement('button');
+        rb.type = 'button';
+        rb.dataset.range = RANGES[j][0];
+        rb.textContent = RANGES[j][0];
+        ranges.appendChild(rb);
+      }
+      rangeEl.replaceChildren(ranges);
+    }
+
+    function paintToggles() {
+      var byType = stats && stats.by_type && typeof stats.by_type === 'object'
+        ? stats.by_type : null;
+      var kids = typesEl.children;
+      for (var i = 0; i < kids.length; i++) {
+        var t = kids[i].dataset.type;
+        kids[i].setAttribute('aria-pressed', typeOn(t) ? 'true' : 'false');
+        var n = readCount(byType ? byType[t] : null);
+        kids[i].lastChild.textContent = n === null ? '\u00b7' : compact(n);
+        kids[i].title = 'show or hide ' + TYPE_WORD[t] + ' events \u00b7 ' +
+          (n === null ? 'no count from the stats endpoint'
+            : compact(n) + ' ' + TYPE_WORD[t] + ' match the other filters');
+      }
+      var rangeKids = rangeEl.children;
+      for (var j = 0; j < rangeKids.length; j++) {
+        rangeKids[j].setAttribute('aria-pressed',
+          rangeKids[j].dataset.range === f.range ? 'true' : 'false');
+      }
+      var orderKids = orderEl.children;
+      for (var k = 0; k < orderKids.length; k++) {
+        orderKids[k].setAttribute('aria-pressed',
+          orderKids[k].dataset.order === f.order ? 'true' : 'false');
+      }
+    }
+
+    /* The inputs are written from state only when state changed underneath
+       them (a chip, a link, clear all) -- never per keystroke, which would
+       fight the caret. */
+    function paintPanel() {
+      userEl.value = f.user;
+      dminEl.value = f.dmin;
+      dmaxEl.value = f.dmax;
+      rminEl.value = f.rmin;
+      rmaxEl.value = f.rmax;
+      lminEl.value = f.lmin;
+      lmaxEl.value = f.lmax;
+      cmdEl.checked = f.cmd;
+      joinEl.checked = typeOn('join');
+      var boxes = giftsEl.querySelectorAll('input[data-gift]');
+      for (var i = 0; i < boxes.length; i++) {
+        boxes[i].checked = f.gifts.indexOf(boxes[i].dataset.gift) !== -1;
+      }
+    }
+
+    function band(min, max) {
+      if (min !== '' && max !== '') return min + '\u2013' + max;
+      if (min !== '') return '\u2265 ' + min;
+      return '\u2264 ' + max;
+    }
+
+    function chipSpecs() {
+      var out = [];
+      if (f.user) out.push({ label: 'user: ' + f.user, kind: 'user', value: '' });
+      for (var g = 0; g < f.gifts.length; g++) {
+        out.push({ label: 'gift: ' + f.gifts[g], kind: 'gift', value: f.gifts[g] });
+      }
+      if (f.dmin !== '' || f.dmax !== '') {
+        out.push({ label: 'diamonds ' + band(f.dmin, f.dmax), kind: 'diamonds', value: '' });
+      }
+      if (f.rmin !== '' || f.rmax !== '') {
+        out.push({ label: 'repeat ' + band(f.rmin, f.rmax), kind: 'repeat', value: '' });
+      }
+      if (f.lmin !== '' || f.lmax !== '') {
+        out.push({ label: 'likes ' + band(f.lmin, f.lmax), kind: 'likes', value: '' });
+      }
+      if (f.cmd) out.push({ label: 'commands only', kind: 'cmd', value: '' });
+      if (!typeOn('join')) out.push({ label: 'joins hidden', kind: 'join', value: '' });
+      if (f.order === 'asc') out.push({ label: 'oldest page first', kind: 'order', value: '' });
+      return out;
+    }
+
+    function paintChips() {
+      var specs = chipSpecs();
+      if (!specs.length) {
+        chipsEl.replaceChildren();
+        chipsEl.hidden = true;
+        return;
+      }
+      var frag = document.createDocumentFragment();
+      for (var i = 0; i < specs.length; i++) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'chip';
+        b.dataset.kind = specs[i].kind;
+        b.dataset.value = specs[i].value;
+        b.setAttribute('aria-label', 'remove filter: ' + specs[i].label);
+        b.title = 'remove this filter';
+        var what = document.createElement('span');
+        what.className = 'what';
+        what.textContent = specs[i].label;
+        var x = document.createElement('span');
+        x.className = 'x';
+        x.setAttribute('aria-hidden', 'true');
+        x.textContent = '\u00d7';
+        b.appendChild(what);
+        b.appendChild(x);
+        frag.appendChild(b);
+      }
+      chipsEl.replaceChildren(frag);
+      chipsEl.hidden = false;
+    }
+
+    function paintClear() {
+      var on = anyFilter();
+      clearEl.disabled = !on;
+      clearEl.title = on ? 'remove every filter' : 'no filters to clear';
+    }
+
+    function paintPager(opt) {
+      var o = opt || {};
+      var more = !!view.cursor && !view.ended && f.types.length > 0;
+      var note = '';
+      if (o.note) {
+        note = o.note;
+      } else if (model.length && view.ended) {
+        note = anyFilter()
+          ? 'End of this set \u2014 no older events match these filters.'
+          : 'End of stored history \u2014 no older events.';
+      }
+      loadMoreEl.hidden = !more;
+      loadMoreEl.disabled = false;
+      loadMoreEl.textContent = 'Load older events \u2193';
+      pagerNoteEl.textContent = note;
+      pagerNoteEl.hidden = !note;
+      pagerEl.hidden = !more && !note;
+    }
+
+    /* ------------------------------------------------------ gift name picker */
+
+    /* Gift names come from the stats answer, never from a text box: `gift=` is
+       an exact match, so a typed variant ("rose", "Rose x10") would silently
+       return nothing and read as "no gifts in this window". The list is asked
+       for without the gift filter, otherwise it would only ever show what is
+       already selected. */
+    var giftOptions = null;
+    var giftOptionsCapped = false;
+    var giftOptionsKey = '';
+    var giftToken = 0;
+
+    function refreshGiftOptions() {
+      var token = ++giftToken;
+      return fetch(statsUrl(true), { cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          if (token !== giftToken) return;
+          var list = data && Array.isArray(data.by_gift) ? data.by_gift : [];
+          giftOptions = [];
+          for (var i = 0; i < list.length; i++) {
+            var row = list[i];
+            if (!row || typeof row.gift_name !== 'string' || !row.gift_name) continue;
+            giftOptions.push({
+              name: row.gift_name,
+              frames: readCount(row.frames),
+              diamonds: readCount(row.diamonds)
+            });
+          }
+          giftOptionsCapped = !!(data && data.capped === true);
+          paintGiftPicker();
+        })
+        .catch(function (err) {
+          if (token !== giftToken) return;
+          console.warn('[events] gift list failed:', err);
+        });
+    }
+
+    function giftRow(opt) {
+      var label = document.createElement('label');
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.dataset.gift = opt.name;
+      box.checked = f.gifts.indexOf(opt.name) !== -1;
+      var name = document.createElement('span');
+      name.textContent = opt.name;
+      var n = document.createElement('span');
+      n.className = 'n';
+      n.textContent = compact(opt.frames);
+      label.appendChild(box);
+      label.appendChild(name);
+      label.appendChild(n);
+      return label;
+    }
+
+    function paintGiftPicker() {
+      var key = giftOptions
+        ? giftOptions.map(function (o) { return o.name + ':' + o.frames; }).join('\u0000')
+        : '';
+      if (key === giftOptionsKey && giftsEl.firstChild) return;
+      giftOptionsKey = key;
+      /* Counts move every poll; if the reader is tabbing through this list,
+         rebuilding it must not throw the focus away. */
+      var focused = document.activeElement && document.activeElement.dataset
+        ? document.activeElement.dataset.gift : '';
+      var frag = document.createDocumentFragment();
+      if (!giftOptions || !giftOptions.length) {
+        var none = document.createElement('p');
+        none.className = 'ghost';
+        none.textContent = 'No gift types in this window.';
+        frag.appendChild(none);
+      } else {
+        for (var i = 0; i < giftOptions.length; i++) {
+          frag.appendChild(giftRow(giftOptions[i]));
+        }
+        if (giftOptionsCapped) {
+          var capped = document.createElement('p');
+          capped.className = 'ghost';
+          capped.textContent = 'List capped by the server: the rarest gift types are not shown.';
+          frag.appendChild(capped);
+        }
+      }
+      giftsEl.replaceChildren(frag);
+      if (focused) {
+        var boxes = giftsEl.querySelectorAll('input[data-gift]');
+        for (var j = 0; j < boxes.length; j++) {
+          if (boxes[j].dataset.gift === focused) { boxes[j].focus(); break; }
+        }
+      }
+    }
+
+    /* ---------------------------------------------------------------- state */
+
+    function clearChip(kind, value) {
+      if (kind === 'user') f.user = '';
+      else if (kind === 'gift') {
+        var i = f.gifts.indexOf(value);
+        if (i !== -1) f.gifts.splice(i, 1);
+      } else if (kind === 'diamonds') { f.dmin = ''; f.dmax = ''; }
+      else if (kind === 'repeat') { f.rmin = ''; f.rmax = ''; }
+      else if (kind === 'likes') { f.lmin = ''; f.lmax = ''; }
+      else if (kind === 'cmd') f.cmd = false;
+      else if (kind === 'join') f.types = ALL_TYPES.slice();
+      else if (kind === 'order') f.order = 'desc';
+    }
+
+    function clearAll() {
+      f.types = ALL_TYPES.slice();
+      f.q = '';
+      f.user = '';
+      f.gifts = [];
+      f.dmin = ''; f.dmax = '';
+      f.rmin = ''; f.rmax = '';
+      f.lmin = ''; f.lmax = '';
+      f.cmd = false;
+      f.order = 'desc';
+      f.range = 'all';
+      qEl.value = '';
+      applyFilters(true);
+    }
+
+    /* One door for every control: the state is already updated, this makes the
+       URL, the explanation and the request agree, then rebuilds the view. */
+    function applyFilters(paintInputs) {
+      syncUrl();
+      paintToggles();
+      paintChips();
+      paintClear();
+      if (paintInputs) paintPanel();
+      startView();
+      /* The accounting answers the same question as the feed, so it is stale
+         the moment a filter changes -- and it says so by re-reading, not by
+         leaving yesterday's totals under today's filter. */
+      if (acc.open) resetAccounting();
+    }
+
+    /* --------------------------------------------------------------- the URL */
+
+    var URL_KEYS = ['event_type', 'q', 'user', 'gift', 'min_diamonds', 'max_diamonds',
+      'min_repeat', 'max_repeat', 'min_like', 'max_like', 'is_command', 'order', 'range'];
+
+    /* The URL is this bar's memory: a reload or a pasted link has to come back
+       to the same view. stream= belongs to the picker and is never touched
+       here, so ?stream= behaves exactly as it did before. */
+    function syncUrl() {
+      try {
+        var url = new URL(window.location.href);
+        var p = url.searchParams;
+        for (var i = 0; i < URL_KEYS.length; i++) p.delete(URL_KEYS[i]);
+        if (f.types.length && !allTypesOn()) {
+          for (var t = 0; t < f.types.length; t++) p.append('event_type', f.types[t]);
+        }
+        if (f.q) p.set('q', f.q);
+        if (f.user) p.set('user', f.user);
+        for (var g = 0; g < f.gifts.length; g++) p.append('gift', f.gifts[g]);
+        if (f.dmin !== '') p.set('min_diamonds', f.dmin);
+        if (f.dmax !== '') p.set('max_diamonds', f.dmax);
+        if (f.rmin !== '') p.set('min_repeat', f.rmin);
+        if (f.rmax !== '') p.set('max_repeat', f.rmax);
+        if (f.lmin !== '') p.set('min_like', f.lmin);
+        if (f.lmax !== '') p.set('max_like', f.lmax);
+        if (f.cmd) p.set('is_command', 'true');
+        if (f.order !== 'desc') p.set('order', f.order);
+        if (f.range !== 'all') p.set('range', f.range);
+        window.history.replaceState(null, '', url);
+      } catch (e) { /* the URL is a convenience; the bar works without it */ }
+    }
+
+    function intText(v) {
+      if (v === null || v === undefined) return '';
+      var n = Number(v);
+      if (!isFinite(n) || n < 0) return '';
+      return String(Math.trunc(n));
+    }
+
+    function readFiltersFromUrl() {
+      var types = params.getAll('event_type').filter(function (t) {
+        return ALL_TYPES.indexOf(t) !== -1;
+      });
+      if (types.length) {
+        f.types = ALL_TYPES.filter(function (t) { return types.indexOf(t) !== -1; });
+      }
+      f.q = (params.get('q') || '').replace(/\s+/g, ' ').trim();
+      f.user = (params.get('user') || '').trim();
+      f.gifts = params.getAll('gift').filter(function (g) { return g !== ''; });
+      f.dmin = intText(params.get('min_diamonds'));
+      f.dmax = intText(params.get('max_diamonds'));
+      f.rmin = intText(params.get('min_repeat'));
+      f.rmax = intText(params.get('max_repeat'));
+      f.lmin = intText(params.get('min_like'));
+      f.lmax = intText(params.get('max_like'));
+      f.cmd = params.get('is_command') === 'true';
+      f.order = params.get('order') === 'asc' ? 'asc' : 'desc';
+      var range = params.get('range');
+      for (var i = 0; i < RANGES.length; i++) {
+        if (RANGES[i][0] === range) f.range = range;
+      }
+    }
+
+    /* ---------------------------------------------------------------- live */
+
+    /* The socket is a tail of the whole stream, so a frame only becomes a row
+       when it would also have come back from /api/events under this filter.
+       The fields read here are the ones the contract compares, from the same
+       payload the endpoint reads. Numeric bands are applied to their own event
+       type only: the live tail is allowed to show a row the endpoint might
+       have dropped, but never to hide one, because a tail that quietly loses
+       events is worse than one that over-shows. */
+    function inBand(n, min, max) {
+      if (min !== '' && !(n >= Number(min))) return false;
+      if (max !== '' && !(n <= Number(max))) return false;
+      return true;
+    }
+
+    function matchesLive(msg) {
+      var type = msg.event_type || msg.type;
+      if (!type || CONTROL[type]) return false;
+      if (!typeOn(type)) return false;
+      var d = msg.data && typeof msg.data === 'object' ? msg.data : {};
+      if (f.cmd && d.is_command !== true) return false;
+      if (f.user) {
+        var who = [msg.username, msg.display_name, msg.user_id].join(' ').toLowerCase();
+        if (who.indexOf(f.user.toLowerCase()) === -1) return false;
+      }
+      if (type === 'gift') {
+        if (f.gifts.length && f.gifts.indexOf(String(d.gift_name || '')) === -1) return false;
+        var repeat = num(d.repeat_count) || 1;
+        var unit = num(d.diamond_count) || num(d.diamond) || 0;
+        if (!inBand(unit * repeat, f.dmin, f.dmax)) return false;
+        if (!inBand(repeat, f.rmin, f.rmax)) return false;
+      } else if (f.gifts.length) {
+        return false; // a named gift is a gift question: nothing else answers it
+      }
+      if (type === 'like') {
+        var n = num(d.like_count) || num(d.count);
+        if (!inBand(n, f.lmin, f.lmax)) return false;
+      }
+      if (f.q) {
+        var hay = [d.comment, d.message, d.text, d.gift_name,
+          msg.username, msg.display_name].join(' ').toLowerCase();
+        if (hay.indexOf(f.q.toLowerCase()) === -1) return false;
+      }
+      return true;
+    }
+
+    /* ---------------------------------------------------------------- wiring */
+
+    function debounce(fn, ms) {
+      var timer = 0;
+      return function () {
+        if (timer) window.clearTimeout(timer);
+        timer = window.setTimeout(function () { timer = 0; fn(); }, ms);
+      };
+    }
+
+    function wireFilters() {
+      typesEl.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-type]') : null;
+        if (!btn) return;
+        var t = btn.dataset.type;
+        var on = typeOn(t);
+        f.types = ALL_TYPES.filter(function (x) {
+          return x === t ? !on : typeOn(x);
+        });
+        applyFilters();
+      });
+
+      rangeEl.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-range]') : null;
+        if (!btn || btn.dataset.range === f.range) return;
+        f.range = btn.dataset.range;
+        applyFilters();
+      });
+
+      orderEl.addEventListener('click', function (ev) {
+        var btn = ev.target && ev.target.closest ? ev.target.closest('button[data-order]') : null;
+        if (!btn || btn.dataset.order === f.order) return;
+        f.order = btn.dataset.order;
+        applyFilters();
+      });
+
+      moreEl.addEventListener('click', function () {
+        var open = moreEl.getAttribute('aria-expanded') !== 'true';
+        moreEl.setAttribute('aria-expanded', open ? 'true' : 'false');
+        moreEl.textContent = open ? 'Fewer filters' : 'More filters';
+        panelEl.hidden = !open;
+        if (open) refreshGiftOptions();
+      });
+
+      clearEl.addEventListener('click', function () { clearAll(); });
+
+      chipsEl.addEventListener('click', function (ev) {
+        var chip = ev.target && ev.target.closest ? ev.target.closest('button.chip') : null;
+        if (!chip) return;
+        clearChip(chip.dataset.kind, chip.dataset.value);
+        applyFilters(true);
+      });
+
+      giftsEl.addEventListener('change', function (ev) {
+        var box = ev.target;
+        if (!box || !box.dataset || !box.dataset.gift) return;
+        var name = box.dataset.gift;
+        var i = f.gifts.indexOf(name);
+        if (box.checked && i === -1) f.gifts.push(name);
+        else if (!box.checked && i !== -1) f.gifts.splice(i, 1);
+        else return;
+        applyFilters();
+      });
+
+      qEl.addEventListener('input', debounce(function () {
+        var v = qEl.value.replace(/\s+/g, ' ').trim();
+        if (v === f.q) return;
+        f.q = v;
+        applyFilters();
+      }, 260));
+
+      userEl.addEventListener('input', debounce(function () {
+        var v = userEl.value.trim();
+        if (v === f.user) return;
+        f.user = v;
+        applyFilters();
+      }, 380));
+
+      numberField(dminEl, 'dmin', 0);
+      numberField(dmaxEl, 'dmax', 0);
+      numberField(rminEl, 'rmin', 1);
+      numberField(rmaxEl, 'rmax', 1);
+      numberField(lminEl, 'lmin', 0);
+      numberField(lmaxEl, 'lmax', 0);
+
+      cmdEl.addEventListener('change', function () {
+        if (f.cmd === cmdEl.checked) return;
+        f.cmd = cmdEl.checked;
+        applyFilters();
+      });
+
+      joinEl.addEventListener('change', function () {
+        var want = joinEl.checked;
+        if (typeOn('join') === want) return;
+        f.types = ALL_TYPES.filter(function (x) {
+          return x === 'join' ? want : typeOn(x);
+        });
+        applyFilters();
+      });
+
+      loadMoreEl.addEventListener('click', function () {
+        if (!view.cursor) return;
+        loadMoreEl.disabled = true;
+        loadMoreEl.textContent = 'Loading…';
+        fetchPage(true);
+      });
+
+      emptyClearEl.addEventListener('click', function () { clearAll(); });
+
+      accTogEl.addEventListener('click', function () {
+        toggleAccounting(!acc.open);
+      });
+
+      /* The payout cells choose range or midpoint by width, so a resize across
+         that line repaints them instead of leaving a range squeezed into a
+         narrow column. */
+      if (window.matchMedia) {
+        var wide = window.matchMedia('(min-width: 1100px)');
+        var onWide = function () { if (acc.open && acc.data) paintAccounting(); };
+        if (wide.addEventListener) wide.addEventListener('change', onWide);
+        else if (wide.addListener) wide.addListener(onWide);
+      }
+
+      accMoreEl.addEventListener('click', function () {
+        if (acc.nextOffset >= acc.total) return;
+        accMoreEl.disabled = true;
+        accMoreEl.textContent = 'Loading…';
+        loadAccounting(acc.nextOffset);
+      });
+
+      /* Coming back to the tab: the counts are ten seconds old at best and a
+         day old at worst, and a stale count is the reason this bar exists. */
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState !== 'visible') return;
+        refreshStats();
+        autoRefreshAccounting();
+        if (panelEl.hidden === false) refreshGiftOptions();
+      });
+
+      window.addEventListener('popstate', function () {
+        var fresh = new URLSearchParams(window.location.search);
+        if (fresh.toString() === params.toString()) return;
+        window.location.reload(); // the cheapest honest way back to a shared view
+      });
+    }
+
+    function numberField(el, key, min) {
+      el.addEventListener('input', debounce(function () {
+        var raw = el.value.trim();
+        var next = '';
+        if (raw !== '') {
+          var n = Number(raw);
+          if (isFinite(n) && n >= min) next = String(Math.trunc(n));
+        }
+        if (next === f[key]) return;
+        f[key] = next;
+        applyFilters();
+      }, 380));
+    }
+
+    /* The counts are asked for on a filter change and on this timer, never per
+       socket frame: 600 likes a minute would otherwise be 600 stats calls. */
+    var statsTimer = 0;
+    function scheduleStats() {
+      if (statsTimer) window.clearTimeout(statsTimer);
+      statsTimer = window.setTimeout(function () {
+        statsTimer = 0;
+        if (document.visibilityState === 'visible') {
+          refreshStats();
+          autoRefreshAccounting();
+          if (panelEl.hidden === false) refreshGiftOptions();
+        }
+        scheduleStats();
+      }, STATS_MS);
+    }
+
+    function initFilters() {
+      readFiltersFromUrl();
+      buildBar();
+      wireFilters();
+      paintPanel();
+      paintToggles();
+      paintChips();
+      paintClear();
+      syncUrl();
+      scheduleStats();
     }
 
     /* -------------------------------------------------------------- streams */
@@ -1070,8 +3129,11 @@
       paintEmpty();
       counters();
       paintAge();
-      backfill();
+      /* The filters stay: they are a question about events, and the stream is
+         which events are being asked about. Only the paging window resets. */
+      startView();
       refreshSummary();
+      if (acc.open) resetAccounting();
     }
 
     selectEl.addEventListener('change', function () {
@@ -1550,6 +3612,10 @@
 
     refreshEl.addEventListener('click', function () {
       refreshSummary();
+      /* The same button asks the same question of the books when they are
+         open: a manual refresh that left the accounting untouched would be a
+         control that half works. */
+      if (acc.open) resetAccounting();
     });
 
     /* -------------------------------------------------------------- socket */
@@ -1617,6 +3683,9 @@
         var type = msg.event_type || msg.type;
         if (!type || CONTROL[type]) return;
         if (!accepts(msg)) return;
+        /* A live row that the endpoint would have filtered out is a lie on a
+           page whose job is showing what actually arrived. */
+        if (!matchesLive(msg)) return;
         merge([{
           id: msg.id,
           timestamp: msg.timestamp,
@@ -1685,9 +3754,12 @@
     /* The stream is settled before the first read: with no ?stream= the picker
        decides which enabled stream to follow, and asking for history or a
        socket before that would scope them to the wrong thing. */
+    initFilters();
     loadStreams().then(function (enabled) {
       applyStreams(enabled);
-      backfill();
+      /* startView() freezes the ceiling and asks page 1; a stream change after
+         this does the same again with the new stream in the query. */
+      startView();
       refreshSummary();
       connect();
     });

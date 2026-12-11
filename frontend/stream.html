@@ -1,0 +1,1064 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>TikBox - Your stream</title>
+  <style>
+    /* A streamer's own page: the same paper-and-ink register as the operator
+       log at /events, but scoped to one stream and holding nothing that
+       writes. No settings, no other stream, no keys -- the only control is
+       "load more", and that is a read. */
+    :root {
+      --ink: #17161b;
+      --soft: #55525c;
+      --paper: #fbfaf7;
+      --rule: #dedad2;
+      --hover: #f2f0ea;
+      --accent: #0b5466;
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      padding: 1.25rem 1rem 3rem;
+      /* New rows are inserted above the reader every five seconds. The script
+         measures the shift and restores it itself, so the browser's own
+         anchoring is off: two compensations would double the correction. */
+      overflow-anchor: none;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 0.9375rem;
+      line-height: 1.45;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    main { max-width: 62rem; margin: 0 auto; }
+
+    /* ---------- who you are, and which stream this is ---------- */
+    .kicker {
+      margin: 0;
+      font-size: 0.6875rem;
+      letter-spacing: 0.12em;
+      text-transform: uppercase;
+      color: var(--soft);
+    }
+    h1 {
+      margin: 0.15rem 0 0;
+      font-size: 1.5rem;
+      line-height: 1.2;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      overflow-wrap: anywhere;
+    }
+    .tagline {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.3rem 0.55rem;
+      margin: 0.4rem 0 0;
+      color: var(--soft);
+      font-size: 0.8125rem;
+    }
+    .tagline .me { color: var(--ink); font-weight: 600; }
+    .tagline .handle { color: var(--soft); }
+    .tagline .sep { color: var(--rule); }
+    .signout {
+      margin-left: auto;
+      color: var(--accent);
+      text-decoration: none;
+      border-bottom: 1px solid #cbdadd;
+      padding-bottom: 1px;
+      /* A comfortable tap target on a phone without a fake button chrome. */
+      line-height: 1.6;
+    }
+    .signout:hover { border-bottom-color: var(--accent); }
+    .signout:focus-visible,
+    #more:focus-visible,
+    .gate-link:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 0.05rem 0.4rem 0.1rem;
+      border: 1px solid currentColor;
+      border-radius: 999px;
+      font-size: 0.8125rem;
+      line-height: 1.35;
+    }
+    .pill[data-state="live"] { color: var(--accent); }
+    .pill[data-state="offline"] { color: var(--soft); }
+    .pill[data-state="unknown"] { color: var(--soft); border-style: dashed; }
+
+    /* ---------- summary band ---------- */
+    /* Sized to the operator band it sits beside: total, unique viewers and the
+       window on the top line, then the live count, then counts beside gifts. */
+    .band {
+      margin: 0.9rem 0 0.35rem;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+    }
+    .band-top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.3rem 1rem;
+      padding: 0.4rem 0.8rem 0.34rem;
+      border-bottom: 1px solid var(--rule);
+    }
+    .totals {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.1rem 0.55rem;
+      min-width: 0;
+    }
+    .totals .big {
+      font-size: 1.75rem;
+      line-height: 1;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    .totals .unit { color: var(--soft); font-size: 0.8125rem; }
+    .totals .sep { color: var(--rule); }
+    .window-label {
+      margin: 0;
+      color: var(--soft);
+      font-size: 0.75rem;
+      min-width: 0;
+    }
+
+    /* Live strip: the figures true of the room right now, fenced off from the
+       banded totals below so a number here cannot read as a window total. */
+    .band-live {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.15rem 1.25rem;
+      padding: 0.35rem 0.8rem 0.38rem;
+      border-bottom: 1px solid var(--rule);
+      background: var(--hover);
+    }
+    .now {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 0.1rem 0.45rem;
+      margin: 0;
+      min-width: 0;
+      color: var(--soft);
+      font-size: 0.8125rem;
+    }
+    /* A stamped dot, never a pulse: this page is open while the streamer is
+       live, and one blinking pixel steals the eye from their own stream. */
+    .now .now-dot {
+      flex: none;
+      width: 0.45rem;
+      height: 0.45rem;
+      border-radius: 50%;
+      align-self: center;
+      background: currentColor;
+    }
+    .now .now-what {
+      letter-spacing: 0.02em;
+      color: var(--ink);
+      font-weight: 600;
+    }
+    .now .now-n {
+      font-size: 1.125rem;
+      line-height: 1.15;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    .now .now-n.unknown {
+      font-size: 0.8125rem;
+      font-weight: 400;
+      font-style: italic;
+      color: var(--soft);
+    }
+    .now .now-peak { color: var(--soft); }
+    .now .now-peak[hidden] { display: none; }
+    .now .now-age { font-variant-numeric: tabular-nums; }
+    .now[data-state="fresh"] { color: var(--accent); }
+    .now[data-state="fresh"] .now-age { color: var(--accent); font-weight: 600; }
+    .now[data-state="quiet"] .now-age { color: #8a5a00; }
+    .now[data-state="stale"] { color: #a3123a; }
+    .now[data-state="stale"] .now-n { color: #a3123a; font-weight: 500; }
+    .now[data-state="stale"] .now-age { font-weight: 600; }
+    .now[data-state="pending"] .now-dot { background: transparent; border: 1px solid currentColor; }
+    .band-live .hint {
+      margin: 0;
+      color: var(--soft);
+      font-size: 0.6875rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+    }
+
+    .band-grid { display: grid; grid-template-columns: minmax(0, 1fr); }
+    .band[data-state="loading"] .band-grid,
+    .band[data-state="error"] .band-grid { display: none; }
+    .band[data-state="loading"] .band-live,
+    .band[data-state="error"] .band-live { display: none; }
+    .band[data-state="loading"] .band-top,
+    .band[data-state="error"] .band-top .totals { visibility: hidden; }
+
+    .types-col { padding: 0.45rem 0.8rem 0.5rem; min-width: 0; }
+    .gifts {
+      border-top: 1px solid var(--rule);
+      padding: 0.5rem 0.8rem 0.55rem;
+      min-width: 0;
+    }
+    .gifts h2,
+    .types-col h2,
+    .feed h2 {
+      margin: 0 0 0.2rem;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--soft);
+    }
+    .types {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 0.05rem 0.9rem;
+      align-content: start;
+    }
+    .types li {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.4rem;
+      font-size: 0.8125rem;
+    }
+    .types .t { color: var(--soft); }
+    .types .n { font-weight: 600; }
+    /* A zero is real information here -- "no subscribers" is a fact about the
+       stream, not a missing value, so it stays printed and only fades. */
+    .types .n.zero { font-weight: 400; color: var(--soft); }
+
+    table.gift {
+      width: 100%;
+      table-layout: fixed;
+      border-collapse: collapse;
+      font-size: 0.8125rem;
+    }
+    table.gift th {
+      text-align: right;
+      font-weight: 400;
+      font-size: 0.625rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--soft);
+      padding: 0 0 0.15rem;
+      white-space: nowrap;
+    }
+    table.gift th:first-child { text-align: left; }
+    table.gift td {
+      text-align: right;
+      padding: 0.05rem 0;
+      border-top: 1px solid var(--rule);
+    }
+    table.gift td:first-child {
+      text-align: left;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      padding-right: 0.5rem;
+    }
+    table.gift tbody tr:first-child td { border-top: 0; }
+    .ghost {
+      margin: 0.3rem 0 0;
+      color: var(--soft);
+      font-size: 0.8125rem;
+      font-style: italic;
+    }
+    .ghost[hidden] { display: none; }
+
+    .band-msg {
+      margin: 0;
+      padding: 0.6rem 0.8rem 0.65rem;
+      font-size: 0.8125rem;
+      color: var(--soft);
+      font-style: italic;
+      border-top: 1px solid var(--rule);
+    }
+    .band-msg[hidden] { display: none; }
+    .band[data-state="error"] .band-msg { color: #a3123a; }
+
+    /* ---------- feed ---------- */
+    .feed { margin-top: 1.4rem; }
+    .feed-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.15rem 1rem;
+      padding-bottom: 0.3rem;
+      border-bottom: 1px solid var(--rule);
+    }
+    .feed-head h2 { margin: 0; }
+    .feed-meta { color: var(--soft); font-size: 0.75rem; }
+    .feed-meta[data-state="stale"] { color: #a3123a; }
+
+    .log {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      border-bottom: 1px solid var(--rule);
+    }
+    .log:empty { display: none; }
+
+    /* Phone first: time and type share a line, the name sits under them and the
+       text takes the full width, because a chat line at 390 px in four columns
+       becomes four one-word columns. */
+    .row {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 0.1rem 0.6rem;
+      padding: 0.45rem 0 0.5rem 0.55rem;
+      border-bottom: 1px solid var(--rule);
+      border-left: 2px solid var(--rule);
+    }
+    .row:first-child { border-top: 0; }
+    .row.loud { border-left: 3px solid var(--accent); }
+    .row.live { animation: arrive 1.4s ease-out; }
+    .row .time {
+      grid-column: 1;
+      grid-row: 1;
+      color: var(--soft);
+      font-size: 0.75rem;
+    }
+    .row .type {
+      grid-column: 2;
+      grid-row: 1;
+      text-align: right;
+      font-size: 0.6875rem;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--soft);
+    }
+    .row .user {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .row .user:empty::before { content: "\2014"; font-weight: 400; color: var(--soft); }
+    .row .summary {
+      grid-column: 1 / -1;
+      grid-row: 3;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .row.loud .type { color: var(--accent); }
+
+    @keyframes arrive {
+      from { background: var(--hover); }
+      to { background: transparent; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .row.live { animation: none; }
+    }
+
+    .empty {
+      margin: 0;
+      padding: 1.1rem 0.9rem 1.2rem;
+      border-bottom: 1px solid var(--rule);
+      color: var(--soft);
+      font-size: 0.875rem;
+    }
+    .empty strong {
+      display: block;
+      color: var(--ink);
+      font-size: 0.9375rem;
+      margin-bottom: 0.15rem;
+    }
+    .empty[hidden] { display: none; }
+
+    .pager {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.5rem 0.85rem;
+      padding: 0.75rem 0 0;
+    }
+    #more {
+      font: inherit;
+      font-size: 0.8125rem;
+      color: var(--accent);
+      background: var(--paper);
+      border: 1px solid #cbdadd;
+      border-radius: 3px;
+      padding: 0.32rem 0.75rem;
+      cursor: pointer;
+    }
+    #more:hover:not(:disabled) { background: #e2eced; border-color: var(--accent); }
+    #more:disabled { color: var(--soft); cursor: default; border-color: var(--rule); }
+    #more[hidden] { display: none; }
+    .pager .note { font-size: 0.75rem; color: var(--soft); }
+    .pager .note[hidden] { display: none; }
+
+    /* ---------- the wall: not signed in, or login not wired up yet ---------- */
+    .gate {
+      max-width: 34rem;
+      margin: 12vh auto 0;
+      border-top: 2px solid var(--accent);
+      padding-top: 1.1rem;
+    }
+    .gate[hidden] { display: none; }
+    .gate h1 { font-size: 1.375rem; }
+    .gate p { margin: 0.6rem 0 0; color: var(--soft); max-width: 32rem; }
+    .gate-link {
+      display: inline-block;
+      margin-top: 1.1rem;
+      font-size: 0.875rem;
+      color: var(--accent);
+      text-decoration: none;
+      border-bottom: 1px solid #cbdadd;
+      padding-bottom: 1px;
+    }
+    .gate-link:hover { border-bottom-color: var(--accent); }
+    .gate .aside { font-size: 0.8125rem; }
+
+    /* ---------- wider than a phone ---------- */
+    @media (min-width: 700px) {
+      body { padding: 1.7rem 1.5rem 3.25rem; }
+      .band-grid { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); }
+      .gifts { border-top: 0; border-left: 1px solid var(--rule); }
+      .row {
+        grid-template-columns: 5.2rem 6.2rem 10.5rem minmax(0, 1fr);
+        align-items: baseline;
+        gap: 0.85rem;
+      }
+      .row .time { grid-column: 1; grid-row: 1; }
+      .row .type { grid-column: 2; grid-row: 1; text-align: left; }
+      .row .user { grid-column: 3; grid-row: 1; }
+      .row .summary { grid-column: 4; grid-row: 1; }
+    }
+  </style>
+</head>
+<body>
+<main id="page">
+
+  <div class="gate" id="gate" hidden>
+    <p class="kicker">your stream</p>
+    <h1 id="gate-title">This page is for streamers</h1>
+    <p id="gate-body"></p>
+    <a class="gate-link" id="gate-link" href="/stream/login">Sign in</a>
+  </div>
+
+  <div id="content">
+    <header>
+      <p class="kicker">your stream &middot; read only</p>
+      <h1 id="stream-name">Your stream</h1>
+      <p class="tagline">
+        <span class="pill" id="live-pill" data-state="unknown">checking</span>
+        <span>signed in as <span class="me" id="who-name">&mdash;</span></span>
+        <span class="handle mono" id="who-handle" hidden></span>
+        <span class="sep" aria-hidden="true">&middot;</span>
+        <a class="signout" href="/stream/logout">Sign out</a>
+      </p>
+    </header>
+
+    <section class="band" id="band" data-state="loading" aria-label="summary of your stream">
+      <div class="band-top">
+        <div class="totals">
+          <span class="big mono" id="sum-total">&mdash;</span>
+          <span class="unit" id="sum-unit">events</span>
+          <span class="sep" aria-hidden="true">|</span>
+          <span class="unit"><span class="mono" id="sum-unique">&mdash;</span> unique viewers</span>
+        </div>
+        <p class="window-label" id="sum-window">counting up</p>
+      </div>
+
+      <div class="band-live">
+        <p class="now" id="now" data-state="pending">
+          <span class="now-dot" aria-hidden="true"></span>
+          <span class="now-what">watching now</span>
+          <span class="now-n mono" id="now-count">&mdash;</span>
+          <span class="now-peak" id="now-peak-wrap" hidden>peak <span class="mono" id="now-peak">&mdash;</span></span>
+          <span class="now-age" id="now-age">no count yet</span>
+        </p>
+        <p class="hint">refreshes every 30 s</p>
+      </div>
+
+      <div class="band-grid">
+        <div class="types-col">
+          <h2 id="types-title">events by type &middot; all time</h2>
+          <ul class="types" id="sum-types" aria-labelledby="types-title"></ul>
+        </div>
+        <div class="gifts">
+          <h2 id="gift-title">top gifts &middot; by diamonds</h2>
+          <table class="gift" aria-labelledby="gift-title">
+            <thead>
+              <tr>
+                <th scope="col">gift</th>
+                <th scope="col">count</th>
+                <th scope="col">diamonds</th>
+              </tr>
+            </thead>
+            <tbody id="gift-rows"></tbody>
+          </table>
+          <p class="ghost" id="gift-empty" hidden>No gifts yet.</p>
+          <p class="ghost" id="gift-more" hidden></p>
+        </div>
+      </div>
+
+      <p class="band-msg" id="band-msg">Loading your summary&hellip;</p>
+    </section>
+
+    <section class="feed" aria-label="your event feed">
+      <div class="feed-head">
+        <h2>latest events</h2>
+        <span class="feed-meta" id="feed-meta">newest first &middot; checking every 5 s</span>
+      </div>
+      <ol class="log" id="log"></ol>
+      <p class="empty" id="empty" hidden>
+        <strong>No events yet.</strong>
+        Nothing has come in from your stream so far. Leave this page open and rows
+        will drop in as people chat, send gifts, like and follow.
+      </p>
+      <div class="pager">
+        <button type="button" id="more" hidden>Load more</button>
+        <span class="note" id="pager-note" hidden></span>
+      </div>
+    </section>
+  </div>
+
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  var TYPES = ['chat', 'gift', 'like', 'follow', 'subscribe', 'share', 'join'];
+  var BACKFILL = 200;      /* rows to load up front */
+  var PAGE = 50;           /* the endpoint's page size */
+  var EVENT_POLL = 5000;   /* v1 has no streamer socket: poll the list */
+  var SUMMARY_POLL = 30000;
+  var FRESH = 90;          /* seconds before a viewer count reads "not updating" */
+
+  function $(id) { return document.getElementById(id); }
+
+  function num(v) {
+    var n = Number(v);
+    return isFinite(n) ? n : 0;
+  }
+  function grouped(n) { return Number(n).toLocaleString('en-US'); }
+  function clock(ts) {
+    var d = new Date(ts * 1000);
+    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  }
+  function fullTime(ts) {
+    return new Date(ts * 1000).toLocaleString([], {
+      weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+    });
+  }
+  function dayStamp(ts) {
+    return new Date(ts * 1000).toLocaleString([], { day: 'numeric', month: 'short' });
+  }
+  function clip(s, max) {
+    s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+    return s.length > max ? s.slice(0, max - 1).trimEnd() + '\u2026' : s;
+  }
+  function ago(seconds) {
+    if (seconds < 1) return 'just now';
+    if (seconds < 60) return Math.floor(seconds) + 's ago';
+    var m = Math.floor(seconds / 60);
+    if (m < 60) return m + 'm ago';
+    var h = Math.round(m / 60);
+    return h + 'h ago';
+  }
+
+  /* The event body sits one level below the row: /api/my/events hands back the
+     stored envelope as raw_payload, whose body is raw_payload.data. Reading the
+     envelope itself leaves gift_name and comment undefined. */
+  function payloadOf(ev) {
+    var raw = ev.raw_payload;
+    if (raw && typeof raw === 'object') {
+      if (raw.data && typeof raw.data === 'object') return raw.data;
+      return raw;
+    }
+    if (ev.data && typeof ev.data === 'object') return ev.data;
+    return {};
+  }
+
+  function diamondsOf(d) {
+    var raw = d.diamond_count;
+    if (raw === undefined || raw === null) raw = d.diamonds;
+    var n = Number(raw);
+    return isFinite(n) ? Math.max(0, Math.floor(n)) : 0;
+  }
+
+  function plural(n, one, many) { return n === 1 ? one : many; }
+
+  /* One readable line per event type, in words a streamer uses rather than the
+     daemon's field names. */
+  function summarize(type, d) {
+    if (type === 'chat') {
+      var body = d.comment || d.message || d.text || '';
+      return body ? clip(body, 240) : 'chatter with no text';
+    }
+    if (type === 'gift') {
+      var name = clip(d.gift_name || d.giftName || 'gift', 48);
+      var count = num(d.repeat_count) || 1;
+      var each = diamondsOf(d);
+      var total = each * count;
+      return name + ' \u00d7' + count +
+        (total ? ' \u00b7 ' + grouped(total) + ' ' + plural(total, 'diamond', 'diamonds') : '');
+    }
+    if (type === 'like') {
+      var n = num(d.like_count) || num(d.count);
+      return n ? '\u00d7' + grouped(n) + ' likes' : 'a like';
+    }
+    if (type === 'follow') return 'followed you';
+    if (type === 'share') return 'shared your stream';
+    if (type === 'subscribe') {
+      var months = num(d.sub_month) || num(d.subscribe_month);
+      return months ? 'subscribed for ' + months + ' ' + plural(months, 'month', 'months') : 'subscribed';
+    }
+    if (type === 'join') return 'joined the room';
+    var any = d.comment || d.gift_name || '';
+    return any ? clip(any, 240) : type;
+  }
+
+  /* ---------- shared failure handling ---------- */
+  var gated = false;
+  function gate(status) {
+    if (gated) return;
+    gated = true;
+    var title = $('gate-title');
+    var body = $('gate-body');
+    var link = $('gate-link');
+    if (status === 503) {
+      title.textContent = 'Sign-in is not set up yet';
+      body.textContent = 'This TikBox has no sign-in configured yet, so there is no way ' +
+        'to tell which stream is yours. Nothing is wrong with your stream or the ingest. ' +
+        'Whoever runs this server needs to finish the sign-in setup.';
+      link.textContent = 'Try again';
+      link.href = '/stream';
+    } else {
+      title.textContent = 'This page is for streamers';
+      body.textContent = 'It shows one stream, and only to the person who owns it. Sign in ' +
+        'with the account behind your stream and it will open here.';
+      link.textContent = 'Sign in';
+      link.href = '/stream/login';
+    }
+    $('content').hidden = true;
+    $('gate').hidden = false;
+    document.title = 'TikBox - ' + title.textContent;
+  }
+
+  function checkStatus(r) {
+    if (r.status === 403 || r.status === 503) {
+      gate(r.status);
+      throw new Error('gated ' + r.status);
+    }
+    if (!r.ok) throw new Error('http ' + r.status);
+    return r;
+  }
+
+  /* ---------- identity ---------- */
+  var identity = {};
+
+  function renderIdentity(stream) {
+    identity = stream || {};
+    $('stream-name').textContent = stream.display_name || stream.streamer_handle || 'Your stream';
+    $('who-name').textContent = stream.display_name || stream.streamer_handle || '\u2014';
+    var handle = $('who-handle');
+    if (stream.streamer_handle) {
+      handle.textContent = '@' + String(stream.streamer_handle).replace(/^@/, '');
+      handle.hidden = false;
+    }
+    document.title = 'TikBox - ' + (stream.display_name || 'Your stream');
+  }
+
+  /* ---------- summary ---------- */
+  var viewers = null;          /* last live block from the server, or null */
+  var viewersAt = 0;           /* epoch seconds this count was true */
+  var summaryLoaded = false;
+  var summaryOkAt = 0;         /* ms of the last successful summary poll */
+  var summaryFails = 0;
+
+  function renderWindow(stats) {
+    var since = num(stats.since);
+    var until = num(stats.until);
+    var label = $('sum-window');
+    if (!since || !until) { label.textContent = 'all time'; return; }
+    var sameDay = dayStamp(since) === dayStamp(until);
+    label.textContent = sameDay
+      ? dayStamp(since) + ', ' + clock(since).slice(0, 5) + ' \u2013 ' + clock(until).slice(0, 5)
+      : dayStamp(since) + ' ' + clock(since).slice(0, 5) + ' \u2013 ' + dayStamp(until) + ' ' + clock(until).slice(0, 5);
+  }
+
+  function renderTypes(byType) {
+    var list = $('sum-types');
+    list.textContent = '';
+    var seen = {};
+    var order = TYPES.slice();
+    Object.keys(byType || {}).forEach(function (k) {
+      if (order.indexOf(k) === -1) order.push(k);
+    });
+    order.forEach(function (type) {
+      seen[type] = true;
+      var n = num((byType || {})[type]);
+      var li = document.createElement('li');
+      var t = document.createElement('span');
+      t.className = 't';
+      t.textContent = type;
+      var v = document.createElement('span');
+      v.className = 'n mono' + (n ? '' : ' zero');
+      v.textContent = grouped(n);
+      li.appendChild(t);
+      li.appendChild(v);
+      list.appendChild(li);
+    });
+  }
+
+  function renderGifts(byGift) {
+    var body = $('gift-rows');
+    body.textContent = '';
+    var rows = (byGift || []).slice().filter(function (g) { return g && g.gift_name; });
+    var cap = 8;
+    rows.slice(0, cap).forEach(function (g) {
+      var tr = document.createElement('tr');
+      var name = document.createElement('td');
+      name.textContent = String(g.gift_name);
+      name.title = String(g.gift_name);
+      var frames = document.createElement('td');
+      frames.className = 'mono';
+      frames.textContent = grouped(num(g.frames));
+      var dia = document.createElement('td');
+      dia.className = 'mono';
+      dia.textContent = grouped(num(g.diamonds));
+      tr.appendChild(name);
+      tr.appendChild(frames);
+      tr.appendChild(dia);
+      body.appendChild(tr);
+    });
+    $('gift-empty').hidden = rows.length > 0;
+    var more = $('gift-more');
+    if (rows.length > cap) {
+      more.textContent = 'and ' + grouped(rows.length - cap) + ' more ' + plural(rows.length - cap, 'gift', 'gifts');
+      more.hidden = false;
+    } else {
+      more.hidden = true;
+    }
+  }
+
+  function renderLiveFlag(isLive) {
+    var pill = $('live-pill');
+    if (isLive === true) { pill.textContent = 'live'; pill.dataset.state = 'live'; }
+    else if (isLive === false) { pill.textContent = 'offline'; pill.dataset.state = 'offline'; }
+    else { pill.textContent = 'checking'; pill.dataset.state = 'unknown'; }
+  }
+
+  /* The live count, its peak and how old it is. Unknown never prints as 0:
+     an em dash with "not reported" is the honest thing when the server has no
+     count, and the age turns into "not updating" once it stops moving. */
+  function renderNow() {
+    var el = $('now');
+    var count = $('now-count');
+    var peakWrap = $('now-peak-wrap');
+    var note = $('now-age');
+    var nowSec = Date.now() / 1000;
+
+    if (!summaryLoaded) {
+      el.dataset.state = 'pending';
+      count.textContent = '\u2014';
+      count.classList.add('unknown');
+      peakWrap.hidden = true;
+      note.textContent = 'no count yet';
+      return;
+    }
+    if (!viewers) {
+      el.dataset.state = 'pending';
+      count.textContent = '\u2014';
+      count.classList.add('unknown');
+      peakWrap.hidden = true;
+      note.textContent = 'not reported';
+      return;
+    }
+    count.classList.remove('unknown');
+    count.textContent = grouped(num(viewers.count));
+    if (num(viewers.peak)) {
+      $('now-peak').textContent = grouped(num(viewers.peak));
+      peakWrap.hidden = false;
+    } else {
+      peakWrap.hidden = true;
+    }
+    var age = Math.max(0, nowSec - viewersAt);
+    var silentFor = summaryOkAt ? (Date.now() - summaryOkAt) / 1000 : Infinity;
+    if (age > FRESH || silentFor > FRESH) {
+      el.dataset.state = 'stale';
+      note.textContent = 'not updating';
+      count.classList.add('unknown');
+      return;
+    }
+    el.dataset.state = age <= 15 ? 'fresh' : 'quiet';
+    note.textContent = ago(age);
+  }
+
+  function applySummary(data) {
+    if (data.stream) renderIdentity(data.stream);
+    renderLiveFlag(data.live);
+    summaryLoaded = true;
+
+    var stats = data.stats || {};
+    $('sum-total').textContent = grouped(num(stats.total));
+    $('sum-unique').textContent = grouped(num(stats.unique_viewers));
+    renderWindow(stats);
+    renderTypes(stats.by_type || {});
+    renderGifts(stats.by_gift || []);
+
+    var v = data.viewers;
+    if (v && typeof v === 'object' && (v.count !== undefined || v.peak !== undefined)) {
+      viewers = v;
+      viewersAt = num(v.updated_at) || Date.now() / 1000;
+    } else {
+      viewers = null;
+      viewersAt = 0;
+    }
+
+    var band = $('band');
+    band.dataset.state = 'ready';
+    var msg = $('band-msg');
+    msg.hidden = true;
+    msg.textContent = '';
+  }
+
+  function summaryFailed(text) {
+    summaryFails++;
+    if (!summaryLoaded) {
+      $('band').dataset.state = 'error';
+      var msg = $('band-msg');
+      msg.hidden = false;
+      msg.textContent = text;
+    }
+    if (summaryFails >= 2) renderNow();
+  }
+
+  function loadSummary() {
+    return fetch('/api/my/summary', { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
+      .then(checkStatus)
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        summaryFails = 0;
+        summaryOkAt = Date.now();
+        applySummary(data || {});
+      })
+      .catch(function (err) {
+        if (gated) return;
+        summaryFailed(err && /gated/.test(err.message)
+          ? 'Your stream is not available on this sign-in.'
+          : 'The summary did not load. It will be tried again in 30 seconds.');
+      });
+  }
+
+  /* ---------- feed ---------- */
+  var log = $('log');
+  var seen = Object.create(null);
+  var rows = 0;
+  var nextCursor = null;
+  var busy = false;
+  var feedFails = 0;
+  var firstLoadDone = false;
+
+  function rowFor(ev) {
+    var type = String(ev.event_type || 'event').toLowerCase();
+    var d = payloadOf(ev);
+
+    var li = document.createElement('li');
+    li.className = 'row' + (type === 'gift' || type === 'subscribe' ? ' loud' : '');
+    li.dataset.id = String(ev.id);
+
+    var time = document.createElement('span');
+    time.className = 'time mono';
+    var ts = num(ev.timestamp);
+    time.textContent = ts ? clock(ts) : '\u2014';
+    if (ts) time.title = fullTime(ts);
+
+    var kind = document.createElement('span');
+    kind.className = 'type';
+    kind.textContent = type;
+
+    var user = document.createElement('span');
+    user.className = 'user';
+    user.textContent = ev.display_name || ev.username || '';
+
+    var summary = document.createElement('span');
+    summary.className = 'summary';
+    summary.textContent = summarize(type, d);
+
+    li.appendChild(time);
+    li.appendChild(kind);
+    li.appendChild(user);
+    li.appendChild(summary);
+    return li;
+  }
+
+  function insert(events, where /* 'top' | 'bottom' */) {
+    var fresh = [];
+    events.forEach(function (ev) {
+      if (!ev || ev.id === undefined || ev.id === null) return;
+      var id = String(ev.id);
+      if (seen[id]) return;
+      seen[id] = true;
+      fresh.push(ev);
+    });
+    if (!fresh.length) return 0;
+
+    var frag = document.createDocumentFragment();
+    var build = fresh.slice();
+    if (where === 'top') build.reverse();   /* newest first at the top */
+    build.forEach(function (ev, i) {
+      var li = rowFor(ev);
+      if (where === 'top' && firstLoadDone && i < 3) li.classList.add('live');
+      frag.appendChild(li);
+    });
+
+    /* A prepend pushes the reader's text down by exactly the height of what
+       arrived. Measured before and after, and only when they have scrolled:
+       at the top they want to see the new rows. */
+    var before = document.documentElement.scrollHeight;
+    if (where === 'top') log.insertBefore(frag, log.firstChild);
+    else log.appendChild(frag);
+    rows += fresh.length;
+    if (where === 'top' && window.scrollY > 0) {
+      window.scrollBy(0, document.documentElement.scrollHeight - before);
+    }
+    return fresh.length;
+  }
+
+  function setFeedMeta(text, stale) {
+    var meta = $('feed-meta');
+    meta.textContent = text;
+    if (stale) meta.dataset.state = 'stale';
+    else delete meta.dataset.state;
+  }
+
+  function afterFeed() {
+    $('empty').hidden = rows > 0;
+    var more = $('more');
+    var note = $('pager-note');
+    if (nextCursor) {
+      more.hidden = false;
+      more.disabled = false;
+      more.textContent = 'Load more';
+      note.hidden = true;
+    } else {
+      more.hidden = true;
+      if (firstLoadDone && rows > 0) {
+        note.textContent = 'That is everything back to the start of the record.';
+        note.hidden = false;
+      } else {
+        note.hidden = true;
+      }
+    }
+  }
+
+  function fetchPage(cursor) {
+    var url = '/api/my/events?limit=' + PAGE +
+      (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+    return fetch(url, { headers: { 'Accept': 'application/json' }, credentials: 'same-origin' })
+      .then(checkStatus)
+      .then(function (r) {
+        var next = r.headers.get('X-Next-Cursor');
+        return r.json().then(function (list) { return { list: list, next: next }; });
+      });
+  }
+
+  /* 200 rows up front, four pages of the documented page size, stopping early
+     when the cursor runs out. */
+  function backfill() {
+    var got = 0;
+    function step(cursor) {
+      return fetchPage(cursor).then(function (page) {
+        var list = Array.isArray(page.list) ? page.list : [];
+        insert(list, 'bottom');
+        got += list.length;
+        nextCursor = page.next || null;
+        if (nextCursor && got < BACKFILL && list.length) return step(nextCursor);
+        return null;
+      });
+    }
+    return step(null).then(function () {
+      firstLoadDone = true;
+      afterFeed();
+    });
+  }
+
+  function pollNew() {
+    if (busy || gated || !firstLoadDone) return;
+    busy = true;
+    fetchPage(null).then(function (page) {
+      busy = false;
+      var list = Array.isArray(page.list) ? page.list : [];
+      var added = insert(list, 'top');
+      feedFails = 0;
+      afterFeed();
+      setFeedMeta(added
+        ? 'newest first \u00b7 ' + added + ' new, checking every 5 s'
+        : 'newest first \u00b7 checking every 5 s', false);
+      /* A row arriving makes the summary's live count stale faster than the
+         next 30 s tick; nothing to do here, the age line says so on its own. */
+    }).catch(function () {
+      busy = false;
+      if (gated) return;
+      feedFails++;
+      if (feedFails >= 2) setFeedMeta('not updating \u00b7 waiting for the server', true);
+    });
+  }
+
+  function loadMore() {
+    var more = $('more');
+    if (!nextCursor || more.disabled) return;
+    more.disabled = true;
+    more.textContent = 'Loading\u2026';
+    fetchPage(nextCursor).then(function (page) {
+      var list = Array.isArray(page.list) ? page.list : [];
+      insert(list, 'bottom');
+      nextCursor = page.next || null;
+      afterFeed();
+    }).catch(function () {
+      more.disabled = false;
+      more.textContent = 'Load more';
+      var note = $('pager-note');
+      note.textContent = 'That page did not load. Try again in a moment.';
+      note.hidden = false;
+    });
+  }
+
+  /* ---------- start ---------- */
+  loadSummary();
+  backfill().catch(function (err) {
+    if (gated) return;
+    $('empty').hidden = false;
+    $('empty').querySelector('strong').textContent = 'Your events did not load.';
+    $('empty').lastChild.textContent = ' The server did not answer with the event list. It will be tried again in 5 seconds.';
+    setFeedMeta('not updating \u00b7 waiting for the server', true);
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden && !gated) { pollNew(); loadSummary(); }
+  });
+  setInterval(function () { if (!document.hidden) pollNew(); }, EVENT_POLL);
+  setInterval(function () { if (!document.hidden) loadSummary(); }, SUMMARY_POLL);
+  setInterval(renderNow, 1000);
+  $('more').addEventListener('click', loadMore);
+})();
+</script>
+</body>
+</html>

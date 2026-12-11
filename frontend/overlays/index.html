@@ -12,51 +12,133 @@
       overflow-y: auto;
     }
     .header {
-      margin-bottom: 30px;
+      margin-bottom: 18px;
     }
     .header h1 {
       font-size: 32px;
       color: var(--accent-pink);
     }
+
+    /* Stream row: one line of plain choices, status as a dot and a word. */
+    .streams {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+    }
+    .streams-label {
+      color: var(--text-sub);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      font-size: 12px;
+      margin-right: 4px;
+    }
+    .stream {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 11px;
+      border: 1px solid var(--border-color);
+      border-radius: 8px;
+      color: var(--text-main);
+      text-decoration: none;
+    }
+    a.stream:hover { border-color: var(--accent-cyan); }
+    a.stream:focus-visible, .btn:focus-visible, .copy input:focus-visible {
+      outline: 2px solid var(--accent-cyan);
+      outline-offset: 2px;
+    }
+    .stream.is-current {
+      border-color: var(--accent-cyan);
+      background: rgba(37, 244, 238, 0.10);
+    }
+    .stream.is-current::before {
+      content: "\2713";
+      color: var(--accent-cyan);
+      font-weight: bold;
+      margin-right: -2px;
+    }
+    .stream .word { color: var(--text-sub); font-size: 12px; }
+    .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #6b6b80;
+      flex: none;
+    }
+    .dot.live { background: #3ddc84; }
+    .stream.is-disabled {
+      opacity: 0.5;
+      border-style: dashed;
+      cursor: not-allowed;
+    }
+    .stream.is-disabled .dot { background: transparent; border: 1px solid #6b6b80; }
+    .streams-note {
+      margin: 8px 0 0;
+      font-size: 13px;
+      color: var(--text-sub);
+    }
+
     .grid {
       display: grid;
       grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-      gap: 20px;
+      gap: 12px;
+      margin-top: 22px;
     }
     .card {
       background: var(--bg-card);
       border: 1px solid var(--border-color);
-      border-radius: 12px;
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      gap: 12px;
-      transition: transform 0.2s, border-color 0.2s;
-    }
-    .card:hover {
-      transform: translateY(-4px);
-      border-color: var(--accent-cyan);
+      border-radius: 10px;
+      padding: 12px 14px;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      align-items: start;
+      gap: 6px 10px;
     }
     .card h3 {
-      font-size: 18px;
+      font-size: 15px;
       color: var(--accent-cyan);
       text-transform: capitalize;
     }
-    .card p {
-      font-size: 13px;
+    .card .path {
+      font-size: 12px;
       color: var(--text-sub);
+      font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+      overflow-wrap: anywhere;
     }
     .btn {
       display: inline-block;
       text-align: center;
       background: var(--accent-pink);
       color: #fff;
-      padding: 8px 16px;
-      border-radius: 8px;
+      padding: 5px 14px;
+      border-radius: 6px;
       text-decoration: none;
       font-weight: bold;
-      font-size: 14px;
+      font-size: 13px;
+    }
+    .copy {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-sub);
+    }
+    .copy input {
+      flex: 1;
+      min-width: 0;
+      background: rgba(0, 0, 0, 0.35);
+      color: var(--text-main);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 4px 8px;
+      font: 12px ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    }
+
+    @media (max-width: 700px) {
+      body { padding: 20px; }
     }
   </style>
 </head>
@@ -66,16 +148,9 @@
     <h1>TikBox Visual Overlay Suite</h1>
     <p style="color: var(--text-sub); margin-top: 6px;">Standalone high-performance browser sources for OBS Studio</p>
   </div>
+  {{ stream_selector }}
   <div class="grid">
-    {% for widget in widgets %}
-    <div class="card">
-      <div>
-        <h3>{{ widget }}</h3>
-        <p>OBS Browser Source: <code>/overlays/{{ widget }}</code></p>
-      </div>
-      <a href="/overlays/{{ widget }}" target="_blank" class="btn">Open Preview</a>
-    </div>
-    {% endfor %}
+    {{ widget_cards }}
   </div>
   <script src="/overlays/admin-nav.js" defer></script>
 </body>
