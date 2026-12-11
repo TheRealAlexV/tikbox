@@ -30,13 +30,13 @@ def _hrefs(payload: dict) -> list[str]:
 def test_https_gets_the_full_operator_set():
     payload = _nav("https")
     assert payload["origin"] == "sso"
-    assert _hrefs(payload) == ["/", "/events", "/overlays/", "/settings"]
+    assert _hrefs(payload) == ["/", "/events", "/gifts", "/overlays/", "/settings"]
 
 
 def test_plain_http_gets_only_the_pages_that_answer_there():
     payload = _nav("http")
     assert payload["origin"] == "lan"
-    assert _hrefs(payload) == ["/events", "/overlays/"]
+    assert _hrefs(payload) == ["/events", "/gifts", "/overlays/"]
     # The two paths the :80 vhost 404s must never appear on the lan set.
     assert "/settings" not in _hrefs(payload)
     assert "/" not in _hrefs(payload)
@@ -46,7 +46,7 @@ def test_plain_http_gets_only_the_pages_that_answer_there():
 def test_unrecognised_or_absent_proto_fails_closed_to_the_lan_set(proto):
     payload = _nav(proto)
     assert payload["origin"] == "lan"
-    assert _hrefs(payload) == ["/events", "/overlays/"]
+    assert _hrefs(payload) == ["/events", "/gifts", "/overlays/"]
 
 
 def test_items_carry_a_label_and_an_absolute_path():

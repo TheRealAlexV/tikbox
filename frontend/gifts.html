@@ -1,0 +1,2117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title data-i18n="gifts.title_page">TikBox - Gifts</title>
+  <style>
+    /* An operator page in the same paper-and-ink register as /events: same
+       tokens, same measure, same monospace figures. The job here is accounting,
+       so the page is built around tables rather than a live feed. */
+    :root {
+      --ink: #17161b;
+      --soft: #55525c;
+      --paper: #fbfaf7;
+      --rule: #dedad2;
+      --hover: #f2f0ea;
+      --accent: #0b5466;
+      --alert: #8a2d1f;
+    }
+    * { box-sizing: border-box; }
+    /* The boards below are hidden as whole blocks while a request is in
+       flight or has failed. A class rule that sets display would otherwise win
+       over the hidden attribute, so it is stated once, here. */
+    [hidden] { display: none !important; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      padding: 1.7rem 1.5rem 3.25rem;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      font-size: 0.9375rem;
+      line-height: 1.45;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+      font-variant-numeric: tabular-nums;
+    }
+    /* Wider than the reading column the events page uses: four summary tables
+       plus an action column do not fit in 62rem without ellipses everywhere. */
+    main { max-width: 74rem; margin: 0 auto; }
+    #admin-nav { --an-width: 62rem; }
+
+    h1 {
+      margin: 0;
+      font-size: 1.375rem;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .tagline { margin: 0.2rem 0 0; color: var(--soft); font-size: 0.875rem; }
+    .top {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1rem;
+    }
+
+    /* --- controls ---------------------------------------------------------- */
+
+    /* One control shape for the whole bar: select, date field, button. 44px
+       tall so every target clears the touch minimum, on a page read with a
+       mouse most of the time and a tablet some of the time. */
+    .ctl {
+      font: inherit;
+      font-size: 0.8125rem;
+      min-height: 44px;
+      padding: 0 0.55rem;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+    }
+    .ctl:hover { border-color: var(--soft); }
+    .ctl:focus-visible,
+    .seg button:focus-visible,
+    th button:focus-visible,
+    .rowbtn:focus-visible,
+    a:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+    .lbl {
+      font-size: 0.6875rem;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--soft);
+      margin-inline-end: 0.35rem;
+    }
+
+    /* The bar stays put: the tables below it are long, and a range change
+       should never need a scroll back to the top. */
+    .filters {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      background: var(--paper);
+      border-bottom: 1px solid var(--rule);
+      /* The gap above the bar is padding, not margin: a margin leaves a
+         transparent strip and the rows scroll through it. */
+      padding: 1.1rem 0 0.45rem;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.4rem;
+    }
+    .frow {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.4rem 0.9rem;
+    }
+    .frow .group { display: flex; align-items: center; }
+    .seg { display: flex; flex-wrap: wrap; gap: 0.25rem; }
+    .seg button {
+      font: inherit;
+      font-size: 0.8125rem;
+      min-height: 44px;
+      padding: 0 0.6rem;
+      color: var(--soft);
+      background: transparent;
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .seg button:hover { color: var(--ink); border-color: var(--soft); }
+    .seg button[aria-pressed="true"] {
+      color: var(--paper);
+      background: var(--accent);
+      border-color: var(--accent);
+    }
+    .dates { display: flex; align-items: center; gap: 0.4rem; }
+    .dates[hidden] { display: none; }
+    .dates input { min-height: 44px; }
+    .tz {
+      color: var(--soft);
+      font-size: 0.8125rem;
+    }
+    .exports { display: flex; align-items: center; gap: 0.3rem; }
+    .exports a {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0 0.6rem;
+      font-size: 0.8125rem;
+      color: var(--ink);
+      text-decoration: none;
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+    }
+    .exports a:hover { border-color: var(--soft); background: var(--hover); }
+    /* One disabled look for both the empty and the failed state: no target, no
+       temptation, and nothing that reads as a placeholder control. */
+    .exports a[aria-disabled="true"] {
+      color: var(--soft);
+      background: transparent;
+      border-color: var(--rule);
+      pointer-events: none;
+      cursor: default;
+      opacity: 0.75;
+    }
+
+    /* --- headline --------------------------------------------------------- */
+
+    .tiles {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+      gap: 0.4rem;
+      margin: 0.9rem 0 0;
+    }
+    .tile {
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      /* Bottom padding is sized for the longest caption in the row, so a tile
+         whose note runs to four lines never sits flush against its border. */
+      padding: 0.42rem 0.6rem 1.75rem;
+      min-width: 0;
+    }
+    .tile .k {
+      display: block;
+      font-size: 0.6875rem;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--soft);
+    }
+    .tile .v {
+      display: block;
+      font-size: 1.5rem;
+      line-height: 1.15;
+      letter-spacing: -0.01em;
+      overflow-wrap: anywhere;
+    }
+    .tile .n {
+      display: block;
+      color: var(--soft);
+      font-size: 0.75rem;
+      margin-top: 0.1rem;
+      hyphens: none;
+      overflow-wrap: normal;
+    }
+    /* Below this width a board drops its least valuable columns instead of
+       cutting them: a half cell can lose a digit and read as a different
+       number, which an accounting page must never do. */
+    @media (max-width: 1000px) {
+      .opt { display: none; }
+      .gt-amt { display: none; }
+      th.col-act, td.col-act { width: 6.25rem; min-width: 6.25rem; }
+      table { font-size: 0.78rem; }
+      th, td { padding: 0 0.35rem; }
+      thead th { letter-spacing: 0.04em; }
+      /* With columns dropped, the numeric ones shrink to their content and the
+         text columns take the slack, so no empty band opens between them. */
+      thead th.num { width: 1%; }
+      /* Three tiles per row: each is wide enough to keep its figure and its
+         caption whole, including the payout range. */
+      .tiles { grid-template-columns: repeat(3, 1fr); }
+      .tile.money .v { font-size: 1rem; }
+    }
+    /* The hidden-column notice is a statement, not a hint. */
+    /* Second and third step, applied by measurement when a language's longer
+       words still do not fit: the next-lowest columns go, and the card says so. */
+    table[data-squeeze="1"] .opt2, table[data-squeeze="2"] .opt2,
+    table[data-squeeze="2"] .opt3 { display: none; }
+    .cols-note { color: var(--soft); }
+    .cols-note b { font-weight: 600; color: var(--ink); }
+    /* The payout is a tile like the others: same label, same sans figure, and
+       its range kept on one line. */
+    .tile.money .v { font-size: 1rem; display: flex; flex-wrap: wrap; gap: 0 0.3rem; align-items: baseline; }
+    /* Each amount is unbreakable; if the tile is narrow the line can only
+       break at the dash between them. */
+    .tile.money .amt { white-space: nowrap; }
+
+    .note {
+      margin: 0.5rem 0 0;
+      font-size: 0.8125rem;
+      color: var(--soft);
+    }
+    .note b { font-weight: 600; color: var(--ink); }
+
+    /* --- panels ----------------------------------------------------------- */
+
+    .panel {
+      /* Anchors and keyboard focus land below the sticky bar, not under it. */
+      scroll-margin-top: 7.5rem;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      margin-top: 0.9rem;
+    }
+    .panel > .head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.2rem 0.9rem;
+      padding: 0.42rem 0.7rem 0.4rem;
+      border-bottom: 1px solid var(--rule);
+    }
+    .panel h2 { margin: 0; font-size: 0.9375rem; font-weight: 600; }
+    .panel .sub { color: var(--soft); font-size: 0.78rem; }
+
+    /* --- one table system -------------------------------------------------
+     *
+     * All four boards -- sessions, gifters, gift types, ledger -- are the same
+     * table: one header size, weight and colour, one 44px row, one gutter, and
+     * one numeric grid. Column widths come from a <colgroup> on each table, so
+     * the money column lands on the same right edge in all three summaries.
+     * Wide tables scroll inside their own panel; the page never does. */
+    .scroll { overflow-x: auto; position: relative; }
+    /* The shadow has to land on the pinned column, which is opaque: drawn on
+       the scroll box it is painted underneath and never seen. */
+    .scroll.more-right th.col-act,
+    .scroll.more-right td.col-act { box-shadow: -14px 0 14px -14px rgba(23, 22, 27, 0.5); }
+    .scroll.more-left { box-shadow: inset 16px 0 14px -14px rgba(23, 22, 27, 0.45); }
+    .scroll.more-left.more-right { box-shadow: inset -16px 0 14px -14px rgba(23, 22, 27, 0.45), inset 16px 0 14px -14px rgba(23, 22, 27, 0.45); }
+    /* Columns are sized by their content, never pinned to a guessed width: the
+       header words differ per language, and a fixed grid clipped them. The one
+       exception is the action column, pinned so the money column lands on the
+       same right edge in every table. */
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      table-layout: auto;
+      font-size: 0.8125rem;
+    }
+    thead tr { box-shadow: inset 0 -1px 0 var(--rule); }
+    thead th { border-bottom: 0; }
+    th, td {
+      height: 44px;
+      padding: 0 0.55rem;
+      text-align: start;
+      vertical-align: middle;
+      border-bottom: 1px solid var(--rule);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    thead th {
+      font-size: 0.6875rem;
+      font-weight: 600;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--soft);
+      background: var(--paper);
+    }
+    /* The sort control is the whole header cell, and it is 44px tall so it can
+       be hit without precision. */
+    thead th button {
+      position: relative;
+      padding-inline-end: 0.85rem;
+      font: inherit;
+      color: inherit;
+      text-transform: inherit;
+      letter-spacing: inherit;
+      background: none;
+      border: 0;
+      padding: 0;
+      min-height: 44px;
+      min-width: 44px;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+      cursor: pointer;
+    }
+    thead th button:hover { color: var(--ink); }
+    /* The row action is a column like any other, and it stays put: whatever
+       else scrolls off the right edge at a narrow width, the control does not. */
+    th.col-act, td.col-act {
+      width: 7.25rem;
+      min-width: 7.25rem;
+      position: sticky;
+      inset-inline-end: 0;
+      background: var(--paper);
+      background-clip: padding-box;
+      border-inline-start: 1px solid var(--rule);
+    }
+    tbody tr:hover > td.col-act { background: var(--hover); }
+    .act-chip { white-space: nowrap; }
+    /* A drill action looks like the session expander in every table: a small
+       bordered chip, never a bare underlined link that reads as "event_log". */
+    .link-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      min-height: 44px;
+      padding: 0 0.5rem;
+      color: var(--accent);
+      text-decoration: none;
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      font-size: 0.8125rem;
+      white-space: nowrap;
+    }
+    .link-chip:hover { border-color: var(--accent); background: var(--hover); }
+    .link-chip .chev { font-size: 0.62rem; line-height: 1; }
+    .rowbtn .act-chip { text-decoration: none; }
+    /* Missing data looks missing: muted, and set apart from a real value. */
+    .null { color: var(--soft); font-style: italic; }
+    /* The unidentified-senders group is not a person and does not sort like one. */
+    .group-row td {
+      height: auto;
+      padding: 0.5rem 0.55rem 0.35rem;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      color: var(--soft);
+      border-bottom: 0;
+      border-top: 1px solid var(--rule);
+      background: var(--hover);
+    }
+    .group-row + tr td { border-top: 1px solid var(--rule); }
+    tr.unidentified .name { color: var(--soft); font-style: italic; font-weight: 400; }
+    /* The bucket's own row is an aggregate, not a person: indented under the
+       group label, muted, and named in words rather than a dash. */
+    tr.unidentified > td:first-child { padding-inline-start: 1.6rem; }
+    .bucket-name { color: var(--soft); font-style: italic; }
+    .chev { font-size: 0.62rem; line-height: 1; }
+    .arrow { font-size: 0.6rem; opacity: 0; }
+    /* Absolutely placed so a sorted column's label keeps the same x as its
+       values, and the arrow cannot push the heading off its numbers. */
+    /* In flow after the word, with a gap: pinned to the edge it read as
+       "STARTO" at this size. Only end-aligned columns pin it, so their labels
+       keep the same right edge as their figures. */
+    .arrow { margin-inline-start: 0.3rem; }
+    /* End-aligned columns carry the arrow on their left, so the label's right
+       edge lands exactly on the right edge of the figures below it. */
+    thead th.num button { flex-direction: row-reverse; padding-inline-end: 0; padding-inline-start: 0; }
+    th[aria-sort="ascending"] .arrow,
+    th[aria-sort="descending"] .arrow { opacity: 1; }
+    th[aria-sort="ascending"] .arrow::after { content: "\25B2"; }
+    th[aria-sort="descending"] .arrow::after { content: "\25BC"; }
+    td.num, th.num { text-align: end; }
+    td.num { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    tbody tr:hover > td { background: var(--hover); }
+    tfoot td { font-weight: 600; border-top: 2px solid var(--rule); border-bottom: 0; }
+
+    .name { font-weight: 500; }
+    /* One line per person: the name, then its figures, never a stacked third
+       line that makes one row taller than the next. */
+    .person { white-space: nowrap; }
+    .person .sub-name { display: inline; }
+    .src { border-bottom: 1px dotted var(--soft); cursor: help; }
+    .sub-name { color: var(--soft); font-size: 0.75rem; }
+    .dash { color: var(--soft); }
+    .sid { color: var(--soft); font-size: 0.75rem; }
+
+    /* The same chip as a drill link: same size, same border, same accent, so
+       an action reads the same whichever table it sits in. */
+    .rowbtn {
+      font: inherit;
+      font-size: 0.8125rem;
+      min-height: 44px;
+      min-width: 44px;
+      padding: 0 0.5rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.3rem;
+      color: var(--accent);
+      background: none;
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .rowbtn:hover { border-color: var(--accent); background: var(--hover); }
+    tr.expanded > td { border-bottom-color: var(--accent); }
+
+    /* The expanded session ledger sits inside its parent row: a nested table,
+       same columns as the top-level ledger, read-only here. */
+    .sess-cell { padding: 0 !important; background: var(--hover); }
+    .sess-inner { padding: 0.4rem 0.7rem 0.6rem; }
+    .sess-inner table { background: transparent; }
+    .sess-inner thead th { background: transparent; }
+    .sess-inner tbody tr:hover > td { background: rgba(0, 0, 0, 0.03); }
+    .sess-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.4rem 1rem;
+    }
+    .sess-head .sub { color: var(--soft); font-size: 0.78rem; }
+
+    /* --- states ----------------------------------------------------------- */
+
+    .state {
+      margin: 0.9rem 0 0;
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      padding: 0.9rem 1rem;
+    }
+    .state[hidden] { display: none; }
+    .state .title { font-weight: 600; display: block; }
+    .state .why { color: var(--soft); font-size: 0.86rem; display: block; margin-top: 0.2rem; }
+    .state .path {
+      display: block;
+      margin-top: 0.35rem;
+      font-size: 0.78rem;
+      color: var(--soft);
+      overflow-wrap: anywhere;
+    }
+    .state[data-kind="error"] { border-color: var(--alert); }
+    .state[data-kind="error"] .title { color: var(--alert); }
+    .state button {
+      font: inherit;
+      font-size: 0.8125rem;
+      min-height: 44px;
+      margin-top: 0.5rem;
+      padding: 0 0.7rem;
+      color: var(--paper);
+      background: var(--accent);
+      border: 1px solid var(--accent);
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .state button[hidden] { display: none; }
+
+    /* A panel says its own emptiness rather than showing a bare header. */
+    .panel .none { margin: 0; padding: 0.7rem; color: var(--soft); font-size: 0.86rem; }
+    .panel .none[hidden] { display: none; }
+
+    .pager {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 0.5rem;
+      padding: 0.35rem 0.7rem 0.45rem;
+      border-top: 1px solid var(--rule);
+    }
+    .pager .at { color: var(--soft); font-size: 0.78rem; margin-inline-end: auto; }
+    .pager button {
+      font: inherit;
+      font-size: 0.8125rem;
+      min-height: 44px;
+      padding: 0 0.6rem;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+      cursor: pointer;
+    }
+    .pager button:hover:not(:disabled) { border-color: var(--soft); background: var(--hover); }
+    .pager button:disabled { color: var(--soft); border-style: dashed; cursor: default; }
+
+    .visually-hidden {
+      position: absolute;
+      width: 1px; height: 1px;
+      overflow: hidden;
+      clip: rect(0 0 0 0);
+      white-space: nowrap;
+    }
+    .skip {
+      position: absolute;
+      inset-inline-start: -9999px;
+      top: 0;
+    }
+    .skip:focus { inset-inline-start: 0.5rem; top: 0.5rem; z-index: 40; background: var(--paper); padding: 0.5rem; border: 1px solid var(--accent); }
+
+    /* At this width the fixed language pill sits over the top-right corner of
+       the viewport, so the sticky bar and the title block keep that corner
+       clear rather than sliding under it. */
+    @media (max-width: 1040px) {
+      .top, .filters { padding-inline-end: 7rem; }
+    }
+    /* No column is dropped at a narrow width. The session table keeps all ten
+       and scrolls inside its panel instead, with the action column pinned to
+       the right edge so the row's control never leaves the screen. */
+
+    @media (max-width: 620px) {
+      body { padding: 1.2rem 0.9rem 2.5rem; }
+      .tile.money .v { font-size: 0.9375rem; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+      .tile { transition: border-color 120ms ease; }
+      .tile:hover { border-color: var(--soft); }
+    }
+  </style>
+  <link rel="stylesheet" href="/i18n.css">
+  <script src="/i18n.js"></script>
+</head>
+<body>
+<a class="skip" href="#content" data-i18n="common.skip">Skip to content</a>
+<div class="lang-switch" data-lang-switch></div>
+<div id="admin-nav"></div>
+<main id="content">
+  <div class="top">
+    <div>
+      <h1 data-i18n="gifts.h1">Gifts</h1>
+      <p class="tagline" data-i18n="gifts.tagline">Every gift on record: what arrived, in which session, from whom, and what it was worth.</p>
+    </div>
+  </div>
+
+  <form class="filters" id="filters" data-i18n-aria="gifts.filters_aria" aria-label="filters">
+    <div class="frow">
+      <span class="group">
+        <label class="lbl" for="stream" data-i18n="common.stream">stream</label>
+        <select class="ctl" id="stream">
+          <option value="all" data-i18n="gifts.all_streams">all streams</option>
+        </select>
+      </span>
+      <span class="group seg" id="presets" role="group" data-i18n-aria="gifts.preset_group" aria-label="date range">
+        <button type="button" data-preset="today" aria-pressed="false" data-i18n="gifts.preset_today">Today</button>
+        <button type="button" data-preset="7d" aria-pressed="true" data-i18n="gifts.preset_7d">Last 7 days</button>
+        <button type="button" data-preset="30d" aria-pressed="false" data-i18n="gifts.preset_30d">Last 30 days</button>
+        <button type="button" data-preset="month" aria-pressed="false" data-i18n="gifts.preset_month">This month</button>
+        <button type="button" data-preset="custom" aria-pressed="false" data-i18n="gifts.preset_custom">Custom</button>
+      </span>
+      <button type="button" class="ctl" id="reload" data-i18n="common.reload">Reload</button>
+    </div>
+    <div class="frow">
+      <span class="group dates" id="dates" hidden>
+        <label class="lbl" for="from" data-i18n="gifts.from">from</label>
+        <input class="ctl mono" type="date" id="from">
+        <label class="lbl" for="to" data-i18n="gifts.to">to</label>
+        <input class="ctl mono" type="date" id="to">
+      </span>
+      <span class="tz" id="tz-label">—</span>
+      <span class="exports">
+        <span class="lbl" data-i18n="gifts.export">Export</span>
+        <a id="export-csv" href="#" download>
+          <span data-i18n="gifts.export_csv">CSV</span>
+        </a>
+        <a id="export-xlsx" href="#" download>
+          <span data-i18n="gifts.export_xlsx">XLSX</span>
+        </a>
+      </span>
+    </div>
+  </form>
+
+  <p class="state" id="state" data-kind="loading" hidden role="status" aria-live="polite">
+    <span class="title" id="state-title"></span>
+    <span class="why" id="state-why"></span>
+    <span class="path mono" id="state-path"></span>
+    <button type="button" id="state-retry" data-i18n="common.try_again" hidden>Try again</button>
+  </p>
+
+  <section class="tiles" id="tiles" data-i18n-aria="gifts.headline_aria" aria-label="headline figures" hidden>
+    <div class="tile">
+      <span class="k" data-i18n="gifts.total_items">gift items</span>
+      <span class="v mono" id="t-gifts">—</span>
+      <span class="n" id="t-gifts-n"></span>
+    </div>
+    <div class="tile">
+      <span class="k" data-i18n="gifts.total_sends">sends</span>
+      <span class="v mono" id="t-sends">—</span>
+      <span class="n" data-i18n="gifts.sends_note">one tap each</span>
+    </div>
+    <div class="tile">
+      <span class="k" data-i18n="gifts.total_diamonds">diamonds</span>
+      <span class="v mono" id="t-diamonds">—</span>
+      <span class="n" id="t-diamonds-n"></span>
+    </div>
+    <div class="tile">
+      <span class="k" data-i18n="gifts.total_gifters">unique gifters</span>
+      <span class="v mono" id="t-gifters">—</span>
+      <span class="n" data-i18n="gifts.gifters_note">people who sent at least one</span>
+    </div>
+    <div class="tile">
+      <span class="k" data-i18n="gifts.total_sessions">sessions</span>
+      <span class="v mono" id="t-sessions">—</span>
+      <span class="n" id="t-sessions-n"></span>
+    </div>
+    <div class="tile money" id="t-money-tile" hidden>
+      <span class="k" data-i18n="gifts.payout">payout range</span>
+      <span class="v" id="t-money"><span class="amt" id="t-money-min">—</span><span class="amt" aria-hidden="true">–</span><span class="amt" id="t-money-max">—</span></span>
+      <span class="n" id="t-money-n"></span>
+    </div>
+  </section>
+  <p class="note" id="money-note" hidden></p>
+  <p class="note" id="range-note" hidden><b id="range-label"></b> <span id="range-value"></span></p>
+
+  <section class="panel" id="panel-sessions" hidden>
+    <div class="head">
+      <h2 data-i18n="gifts.by_session">By session</h2>
+      <span class="sub" id="sessions-sub"></span>
+    </div>
+    <div class="scroll">
+      <table id="tbl-sessions">
+        <thead>
+          <tr>
+            <th scope="col" data-sort="start"><button type="button" data-table="session" data-key="start"><span data-i18n="gifts.session_start">start</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="col-end opt" data-sort="end"><button type="button" data-table="session" data-key="end"><span data-i18n="gifts.session_end">end</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num col-dur opt" data-sort="duration_s"><button type="button" data-table="session" data-key="duration_s"><span data-i18n="gifts.duration">duration</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num" data-sort="gifts"><button type="button" data-table="session" data-key="gifts"><span data-i18n="gifts.items">items</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num" data-sort="sends"><button type="button" data-table="session" data-key="sends"><span data-i18n="gifts.sends">sends</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num" data-sort="unique_gifters"><button type="button" data-table="session" data-key="unique_gifters"><span data-i18n="gifts.gifters">gifters</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="opt2"><span data-i18n="gifts.top_gifter">top gifter</span></th>
+            <th scope="col" class="opt"><span data-i18n="gifts.top_gift">top gift</span></th>
+            <th scope="col" class="num" data-sort="diamonds"><button type="button" data-table="session" data-key="diamonds"><span data-i18n="gifts.diamonds">diamonds</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="col-act"><span data-i18n="gifts.col_open">open</span></th>
+          </tr>
+        </thead>
+        <tbody id="rows-sessions"></tbody>
+      </table>
+    </div>
+    <p class="none" id="sessions-none" hidden data-i18n="gifts.no_sessions">No session rows came back for this range.</p>
+  </section>
+
+  <section class="panel" id="panel-gifters" hidden>
+    <div class="head">
+      <h2 data-i18n="gifts.by_gifter">By gifter</h2>
+      <span class="sub" id="gifters-sub"></span>
+    </div>
+    <div class="scroll">
+      <table id="tbl-gifters">
+        <thead>
+          <tr>
+            <th scope="col" data-sort="name"><button type="button" data-table="gifter" data-key="name"><span data-i18n="gifts.gifter">gifter</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num" data-sort="gifts"><button type="button" data-table="gifter" data-key="gifts"><span data-i18n="gifts.items">items</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num" data-sort="sends"><button type="button" data-table="gifter" data-key="sends"><span data-i18n="gifts.sends">sends</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num opt3" data-sort="sessions"><button type="button" data-table="gifter" data-key="sessions"><span data-i18n="gifts.sessions_attended">sessions</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num" data-sort="repeat_gifts"><button type="button" data-table="gifter" data-key="repeat_gifts"><span data-i18n="gifts.repeat_gifts">repeat sends</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="opt" data-sort="first_at"><button type="button" data-table="gifter" data-key="first_at"><span data-i18n="gifts.first_seen">first seen</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="opt" data-sort="last_at"><button type="button" data-table="gifter" data-key="last_at"><span data-i18n="gifts.last_seen">last seen</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="opt2"><span data-i18n="gifts.top_gift">top gift</span></th>
+            <th scope="col" class="num" data-sort="diamonds"><button type="button" data-table="gifter" data-key="diamonds"><span data-i18n="gifts.diamonds">diamonds</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="col-act"><span data-i18n="gifts.col_open">open</span></th>
+          </tr>
+        </thead>
+        <tbody id="rows-gifters"></tbody>
+      </table>
+    </div>
+    <p class="none" id="gifters-none" hidden data-i18n="gifts.no_gifters">No gifters in this range.</p>
+  </section>
+
+  <section class="panel" id="panel-gifts" hidden>
+    <div class="head">
+      <h2 data-i18n="gifts.by_gift">By gift</h2>
+      <span class="sub" id="gifts-sub"></span>
+    </div>
+    <div class="scroll">
+      <table id="tbl-gifts">
+        <thead>
+          <tr>
+            <th scope="col" data-sort="name"><button type="button" data-table="gift" data-key="name"><span data-i18n="gifts.gift">gift</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num" data-sort="count"><button type="button" data-table="gift" data-key="count"><span data-i18n="gifts.count">count</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num" data-sort="sends"><button type="button" data-table="gift" data-key="sends"><span data-i18n="gifts.sends">sends</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num opt" data-sort="unique_senders"><button type="button" data-table="gift" data-key="unique_senders"><span data-i18n="gifts.unique_senders">unique senders</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="num" data-sort="diamonds"><button type="button" data-table="gift" data-key="diamonds"><span data-i18n="gifts.diamonds">diamonds</span><span class="arrow" aria-hidden="true"></span></button></th>
+            <th scope="col" class="col-act"><span data-i18n="gifts.col_open">open</span></th>
+          </tr>
+        </thead>
+        <tbody id="rows-gifts"></tbody>
+      </table>
+    </div>
+    <p class="none" id="gifts-none" hidden data-i18n="gifts.no_gift_types">No gift types in this range.</p>
+  </section>
+
+  <section class="panel" id="panel-ledger" hidden>
+    <div class="head">
+      <h2 data-i18n="gifts.ledger">Ledger</h2>
+      <span class="sub" id="ledger-sub"></span>
+    </div>
+    <div class="scroll">
+      <table id="tbl-ledger">
+        <thead>
+          <tr>
+            <th scope="col" class="mono"><span data-i18n="gifts.date">date</span></th>
+            <th scope="col" class="mono"><span data-i18n="gifts.time">time</span></th>
+            <th scope="col"><span data-i18n="gifts.gifter">gifter</span></th>
+            <th scope="col"><span data-i18n="gifts.gift">gift</span></th>
+            <th scope="col" class="num"><span data-i18n="gifts.items">items</span></th>
+            <th scope="col" class="num"><span data-i18n="gifts.diamonds">diamonds</span></th>
+            <th scope="col" class="opt"><span data-i18n="gifts.recipient">recipient</span></th>
+            <th scope="col" class="col-act"><span data-i18n="gifts.col_open">open</span></th>
+          </tr>
+        </thead>
+        <tbody id="rows-ledger"></tbody>
+      </table>
+    </div>
+    <p class="none" id="ledger-none" hidden data-i18n="gifts.no_rows">No ledger rows in this range.</p>
+    <p class="none" id="ledger-error" hidden></p>
+    <div class="pager">
+      <span class="at mono" id="ledger-at">—</span>
+      <button type="button" id="ledger-prev" data-i18n="gifts.page_prev">previous</button>
+      <button type="button" id="ledger-next" data-i18n="gifts.page_next">next</button>
+    </div>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  var I18n = window.TikBoxI18n || null;
+  function T(key, vars) { return I18n ? I18n.t(key, vars) : key; }
+  function tag() { return I18n ? (I18n.tag || 'en') : 'en'; }
+  function num(value, opts) {
+    try { return new Intl.NumberFormat(tag(), opts || {}).format(value); }
+    catch (err) { return String(value); }
+  }
+  function $(id) { return document.getElementById(id); }
+
+  /* -------------------------------------------------------------- the shape
+   *
+   * Two response shapes are accepted on purpose, and the difference is written
+   * down here rather than absorbed silently:
+   *
+   *   summary  the agreed contract puts `currency` at the top level and names
+   *            the per-gift item count `count`; the router in
+   *            ``routers/gifts.py`` currently returns it under
+   *            ``totals.currency``. Both are read.
+   *   ledger   the contract is ``{rows, total, limit, offset, more}`` with the
+   *            row carrying ``gifter``/``recipient`` and a priced ``gift``;
+   *            the router returns ``{range, count, limit, offset, gifts}`` with
+   *            ``sender``, a flat ``diamonds`` and ``repeat_count``. Both are
+   *            read, field by field, and nothing is invented when neither is
+   *            present.
+   *
+   * Nothing below sums, rounds or re-prices anything: every figure on screen is
+   * a field the server returned, formatted for reading.
+   */
+
+  function numOrNull(v) {
+    if (v === null || v === undefined || v === '') return null;
+    var n = Number(v);
+    return isFinite(n) ? n : null;
+  }
+  function intText(v) {
+    var n = numOrNull(v);
+    if (n === null) return '—';
+    return num(n, { maximumFractionDigits: 0, useGrouping: true });
+  }
+  function pctText(v) {
+    var n = numOrNull(v);
+    if (n === null) return '—';
+    return num(n, { maximumFractionDigits: 1 }) + '%';
+  }
+  function money(value, code) {
+    var n = numOrNull(value);
+    if (n === null) return '—';
+    try {
+      return new Intl.NumberFormat(tag(), {
+        style: 'currency',
+        currency: code || 'USD',
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2
+      }).format(n);
+    } catch (err) { return String(n); }
+  }
+  /* Epoch seconds, epoch ms and ISO strings all land here; the server sends ISO
+     and I18n.date already handles both numeric forms. */
+  function when(iso, opts) {
+    if (!iso) return '—';
+    var base = { timeZone: state.tz, hour12: false };
+    if (opts) for (var k in opts) if (Object.prototype.hasOwnProperty.call(opts, k)) base[k] = opts[k];
+    try { return I18n ? I18n.date(iso, base) : String(iso); }
+    catch (err) { return String(iso); }
+  }
+  function stamp(iso) {
+    return when(iso, { year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  }
+  function dayStamp(iso) {
+    return when(iso, { year: 'numeric', month: 'short', day: '2-digit' });
+  }
+  function dayKey(iso) {
+    if (!iso) return '';
+    return when(iso, { year: 'numeric', month: '2-digit', day: '2-digit' });
+  }
+  function timeStamp(iso) {
+    return when(iso, { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  }
+  /* A duration the server gave in seconds, shown in hours and minutes. The raw
+     seconds stay in the cell's title, so no figure is lost to the format. */
+  function duration(s) {
+    var n = numOrNull(s);
+    if (n === null) return { text: '—', raw: '' };
+    var total = Math.round(n);
+    var h = Math.floor(total / 3600);
+    var m = Math.round((total % 3600) / 60);
+    var text = h > 0 ? h + ' h ' + m + ' m' : m + ' m';
+    return { text: text, raw: total };
+  }
+
+  /* ------------------------------------------------------------ the shapes */
+
+  var sessionDef = '';
+  var state = {
+    stream: 'all',
+    preset: '7d',
+    from: null,
+    to: null,
+    tz: localTz(),
+    summary: null,
+    summaryError: null,
+    loading: false,
+    ledger: { rows: [], total: null, limit: 200, offset: 0, hasMore: false, error: null, loading: false },
+    expanded: {},
+    explainers: {},
+    sort: {
+      session: { key: 'start', dir: 'desc' },
+      gifter: { key: 'diamonds', dir: 'desc' },
+      gift: { key: 'count', dir: 'desc' }
+    }
+  };
+
+  function localTz() {
+    try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; }
+    catch (err) { return 'UTC'; }
+  }
+
+  /* -------------------------------------------------------------- presets */
+
+  function presetWindow(preset) {
+    var now = new Date();
+    var endMs = now.getTime();
+    var startMs;
+    if (preset === 'today') {
+      startMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    } else if (preset === '7d') {
+      startMs = endMs - 7 * 86400000;
+    } else if (preset === '30d') {
+      startMs = endMs - 30 * 86400000;
+    } else if (preset === 'month') {
+      startMs = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    } else {
+      return null;
+    }
+    return { from: new Date(startMs).toISOString(), to: new Date(endMs).toISOString() };
+  }
+
+  function dateInputValue(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+
+  /* A date field means local midnight of that day: "from 4 Dec" is the start of
+     the day the operator means, not noon UTC. */
+  function fromDateInput(value, endOfDay) {
+    if (!value) return null;
+    var parts = String(value).split('-');
+    if (parts.length !== 3) return null;
+    var d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]),
+      endOfDay ? 23 : 0, endOfDay ? 59 : 0, endOfDay ? 59 : 0);
+    if (isNaN(d.getTime())) return null;
+    return d.toISOString();
+  }
+
+  /* ---------------------------------------------------------------- fetch */
+
+  function qs(extra) {
+    var p = new URLSearchParams();
+    if (state.stream && state.stream !== 'all') p.set('stream', state.stream);
+    if (state.from) p.set('from', state.from);
+    if (state.to) p.set('to', state.to);
+    if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) p.set(k, extra[k]);
+    return p;
+  }
+
+  function getJSON(path) {
+    return fetch(path, { cache: 'no-store', credentials: 'same-origin' }).then(function (res) {
+      if (!res.ok) {
+        var err = new Error('HTTP ' + res.status);
+        err.status = res.status;
+        err.path = path;
+        throw err;
+      }
+      return res.json();
+    });
+  }
+
+  function summaryUrl() {
+    var p = qs({ tz: state.tz });
+    return '/api/gifts/summary?' + p.toString();
+  }
+  function ledgerUrl(offset, window) {
+    var p = window
+      ? new URLSearchParams({ limit: '200', offset: String(offset) })
+      : qs({ limit: '200', offset: String(offset) });
+    if (window) {
+      if (window.from) p.set('from', window.from);
+      if (window.to) p.set('to', window.to);
+      if (state.stream && state.stream !== 'all') p.set('stream', state.stream);
+    }
+    return '/api/gifts/ledger?' + p.toString();
+  }
+  function exportUrl(fmt) {
+    var p = qs({ format: fmt });
+    return '/api/gifts/export?' + p.toString();
+  }
+
+  /* ---------------------------------------------------------------- state */
+
+  function showState(kind, title, why, path) {
+    var el = $('state');
+    el.hidden = false;
+    el.setAttribute('data-kind', kind);
+    $('state-title').textContent = title || '';
+    $('state-why').textContent = why || '';
+    $('state-path').textContent = readablePath(path);
+    $('state-retry').hidden = kind !== 'error';
+  }
+  function hideState() { $('state').hidden = true; }
+  /* The failing URL is shown so the operator can paste it into a shell; it is
+     decoded because %3A in a timestamp helps nobody. */
+  function readablePath(path) {
+    if (!path) return '';
+    try { return decodeURIComponent(path); } catch (err) { return path; }
+  }
+  function showData(on) {
+    ['tiles', 'panel-sessions', 'panel-gifters', 'panel-gifts', 'panel-ledger'].forEach(function (id) {
+      $(id).hidden = !on;
+    });
+    $('range-note').hidden = !on;
+  }
+
+  /* --------------------------------------------------------------- summary */
+
+  function loadSummary() {
+    var token = ++loadSummary.token;
+    state.loading = true;
+    if (!state.summary) {
+      showState('loading', T('gifts.loading'), T('gifts.loading_why'), summaryUrl());
+      showData(false);
+    }
+    return getJSON(summaryUrl()).then(function (data) {
+      if (token !== loadSummary.token) return;
+      state.loading = false;
+      state.summary = data;
+      state.summaryError = null;
+      renderSummary();
+    }).catch(function (err) {
+      if (token !== loadSummary.token) return;
+      state.loading = false;
+      state.summary = null;
+      state.summaryError = err;
+      hideDataPanels();
+      showState('error', T('gifts.request_failed'), T('gifts.request_failed_why', { status: String(err.status || '—') }), err.path || summaryUrl());
+    });
+  }
+  loadSummary.token = 0;
+
+  function hideDataPanels() {
+    ['tiles', 'panel-sessions', 'panel-gifters', 'panel-gifts', 'panel-ledger'].forEach(function (id) {
+      $(id).hidden = true;
+    });
+    $('money-note').hidden = true;
+    $('range-note').hidden = true;
+  }
+
+  function totals() {
+    return (state.summary && state.summary.totals) || {};
+  }
+  function currencyOf(d) {
+    if (!d) return null;
+    if (d.currency) return d.currency;
+    if (d.totals && d.totals.currency) return d.totals.currency;
+    return null;
+  }
+
+  function renderSummary() {
+    var d = state.summary || {};
+    var t = totals();
+    var giftCount = numOrNull(t.gifts);
+
+    /* Ask for the range again when the server echoes one: the page displays the
+       window the server actually used, not the one it asked for. */
+    var range = d.range || {};
+    $('range-note').hidden = false;
+    if (range.from && range.to) {
+      /* The timezone is stated once, in the filter bar; repeating it here
+         would be a second place to keep true. */
+      $('range-label').textContent = T('gifts.range_label');
+      $('range-value').textContent = T('gifts.range_echo', {
+        from: stamp(range.from),
+        to: stamp(range.to)
+      });
+    } else {
+      $('range-value').textContent = '';
+      $('range-note').hidden = true;
+    }
+
+    if (giftCount === 0) {
+      hideDataPanels();
+      showState('empty', T('gifts.empty_title'), T('gifts.empty_why', {
+        from: range.from ? stamp(range.from) : '',
+        to: range.to ? stamp(range.to) : ''
+      }), '');
+      /* Nothing to list, but the range itself is still a valid download. */
+      syncExport();
+      return;
+    }
+    hideState();
+    showData(true);
+
+    $('t-gifts').textContent = intText(t.gifts);
+    $('t-sends').textContent = intText(t.sends);
+    $('t-diamonds').textContent = intText(t.diamonds);
+    $('t-gifters').textContent = intText(t.unique_gifters);
+    $('t-sessions').textContent = intText(t.sessions);
+
+    /* Every tile carries one caption; this one says what the figure is and,
+       when some sends carry no price, how many are not in it. */
+    var unknown = numOrNull(t.unknown_price_frames);
+    $('t-diamonds-n').textContent = unknown && unknown > 0
+      ? T('gifts.diamonds_note_unpriced', { n: intText(unknown) })
+      : T('gifts.diamonds_note');
+
+    /* Items and sends are two different counts and are never blended into a
+       ratio here: the server returned both, and both are shown as returned. */
+    $('t-gifts-n').textContent = T('gifts.items_note');
+
+    /* The session count is the server's; the label of what a session is comes
+       from the server too, never from this page. */
+    var def = String(d.session_definition || '');
+    sessionDef = def;
+    $('t-sessions-n').textContent = def === 'connected_window' ? T('gifts.sd_short_connected')
+      : def === 'calendar_day' ? T('gifts.sd_short_calendar')
+        : '';
+
+
+    renderMoney(currencyOf(d), t);
+
+    renderSessions(d.by_session || []);
+    renderGifters(d.by_gifter || []);
+    renderGifts(d.by_gift || []);
+
+    var tz = range.tz || state.tz;
+    setExplainer('sessions-sub', 'tbl-sessions', sessionDefinitionText(sessionDef, tz));
+    $('sessions-sub').title = T('gifts.tz_id', { tz: tz });
+    setExplainer('gifters-sub', 'tbl-gifters', T('gifts.by_gifter_sub'));
+    setExplainer('gifts-sub', 'tbl-gifts', T('gifts.by_gift_note'));
+    setExplainer('ledger-sub', 'tbl-ledger', T('gifts.ledger_note'));
+    paintExplainers();
+
+    markOverflow();
+    syncExport();
+  }
+
+  /* "America/New_York" is an identifier, not a place name: the sentence says
+     "New York" and the identifier stays in the tooltip for the curious. */
+  function tzHuman(tz) {
+    if (!tz) return '';
+    var parts = String(tz).split('/');
+    return (parts[parts.length - 1] || tz).replace(/_/g, ' ');
+  }
+
+  function sessionDefinitionText(def, tz) {
+    if (def === 'connected_window') return T('gifts.sd_connected');
+    if (def === 'calendar_day') return T('gifts.sd_calendar', { tz: tzHuman(tz) });
+    return T('gifts.sd_unknown');
+  }
+
+  /* How many columns a board is dropping at this width. Stated, never silent. */
+  function hiddenColumns(tableId) {
+    var heads = document.querySelectorAll('#' + tableId + ' thead th');
+    var hidden = 0;
+    for (var i = 0; i < heads.length; i++) {
+      var c = heads[i].classList;
+      if ((c.contains('opt') || c.contains('opt2') || c.contains('opt3')) && !heads[i].offsetParent) hidden += 1;
+    }
+    return hidden;
+  }
+
+  function setExplainer(subId, tableId, text) {
+    state.explainers[subId] = { tableId: tableId, text: text };
+  }
+
+  /* Each card states its own reading rule in the same place, and appends how
+     many columns it is currently dropping. Repainted on resize. */
+  function paintExplainers() {
+    Object.keys(state.explainers).forEach(function (subId) {
+      var sub = $(subId);
+      if (!sub) return;
+      var item = state.explainers[subId];
+      sub.innerHTML = '';
+      sub.appendChild(document.createTextNode(item.text));
+      var n = hiddenColumns(item.tableId);
+      if (n > 0) {
+        var note = document.createElement('span');
+        note.className = 'cols-note';
+        note.appendChild(document.createTextNode(' · '));
+        var b = document.createElement('b');
+        b.textContent = T('gifts.cols_hidden', { n: intText(n) });
+        note.appendChild(b);
+        sub.appendChild(note);
+      }
+    });
+  }
+
+  /* The payout is a range the API explains with a `basis`. Only a basis this
+     page can describe is shown with a currency: an unexplained spread would be
+     a number nobody could account for, so it falls back to diamonds only. The
+     two rates in the note are the ones the API returned. */
+  function basisSentence(cur) {
+    var code = cur.code || 'USD';
+    var low = numOrNull(cur.rate_per_diamond_low);
+    var high = numOrNull(cur.rate_per_diamond_high);
+    if (low === null || high === null) return null;
+    var vars = {
+      low: num(low, { maximumFractionDigits: 6 }),
+      high: num(high, { maximumFractionDigits: 6 }),
+      code: code
+    };
+    if (cur.basis === 'rate_spread') return T('gifts.basis_spread', vars);
+    if (cur.basis === 'platform_share') return T('gifts.basis_share', vars);
+    return null;
+  }
+
+  function renderMoney(cur, t) {
+    var tile = $('t-money-tile');
+    var note = $('money-note');
+    var lo = cur ? numOrNull(cur.amount_min) : null;
+    var hi = cur ? numOrNull(cur.amount_max) : null;
+    var sentence = cur ? basisSentence(cur) : null;
+
+    if (!sentence || lo === null || hi === null) {
+      /* No explainable basis: diamonds only, and no currency anywhere. */
+      tile.hidden = true;
+      note.hidden = true;
+      return;
+    }
+    tile.hidden = false;
+    note.hidden = true;
+    $('t-money-min').textContent = money(lo, cur.code);
+    $('t-money-max').textContent = money(hi, cur.code);
+    $('t-money-n').textContent = sentence;
+  }
+
+  /* -------------------------------------------------------------- sorting */
+
+  function sorted(list, table, getters) {
+    var spec = state.sort[table];
+    var out = list.slice();
+    var get = getters[spec.key] || function (row) { return row[spec.key]; };
+    out.sort(function (a, b) {
+      var av = get(a);
+      var bv = get(b);
+      var an = numOrNull(av);
+      var bn = numOrNull(bv);
+      var cmp;
+      if (an !== null || bn !== null) {
+        cmp = (an === null ? -Infinity : an) - (bn === null ? -Infinity : bn);
+      } else {
+        cmp = String(av === undefined || av === null ? '' : av)
+          .localeCompare(String(bv === undefined || bv === null ? '' : bv), tag());
+      }
+      return spec.dir === 'asc' ? cmp : -cmp;
+    });
+    return out;
+  }
+
+  /* A table wider than its panel says so: a shadow at the edge that has more
+     rows beyond it. Nothing is dropped silently at a narrow width. */
+  /* Fit by measurement: take the next-lowest columns away until the board fits
+     its panel, never letting a cell be cut. English fits at the first step;
+     longer languages may need the second or third. */
+  function fitTables() {
+    ['tbl-sessions', 'tbl-gifters', 'tbl-gifts', 'tbl-ledger'].forEach(function (id) {
+      var table = $(id);
+      var wrap = table && table.parentElement;
+      if (!wrap) return;
+      for (var level = 0; level <= 2; level++) {
+        table.setAttribute('data-squeeze', String(level));
+        if (wrap.scrollWidth <= wrap.clientWidth + 1) break;
+      }
+    });
+  }
+
+  function markOverflow() {
+    fitTables();
+    paintExplainers();
+    var wraps = document.querySelectorAll('.scroll');
+    for (var i = 0; i < wraps.length; i++) {
+      var el = wraps[i];
+      var over = el.scrollWidth > el.clientWidth + 1;
+      el.classList.toggle('more-right', over && el.scrollLeft + el.clientWidth < el.scrollWidth - 1);
+      el.classList.toggle('more-left', el.scrollLeft > 1);
+    }
+  }
+
+  function markSorted(table) {
+    var spec = state.sort[table];
+    var tableEl = $('tbl-' + table + 's');
+    if (!tableEl) return;
+    var ths = tableEl.querySelectorAll('thead th[data-sort]');
+    for (var i = 0; i < ths.length; i++) {
+      var th = ths[i];
+      if (th.getAttribute('data-sort') === spec.key) {
+        th.setAttribute('aria-sort', spec.dir === 'asc' ? 'ascending' : 'descending');
+      } else {
+        th.removeAttribute('aria-sort');
+      }
+    }
+  }
+
+  /* --------------------------------------------------------------- helpers */
+
+  function cell(text, cls) {
+    var td = document.createElement('td');
+    if (cls) td.className = cls;
+    td.textContent = text === null || text === undefined ? '—' : String(text);
+    if (text === null || text === undefined || text === '') td.classList.add('dash');
+    return td;
+  }
+  function numCell(value, cls) {
+    var td = document.createElement('td');
+    td.className = 'num' + (cls ? ' ' + cls : '');
+    td.textContent = intText(value);
+    return td;
+  }
+
+  /* An empty cell in an accounting table reads as a rendering fault. A row
+     that has no figure for a column says so: an em dash, muted, the same mark
+     used for "no recipient recorded". */
+  function numOrDash(value, cls) {
+    var td = numCell(value, cls);
+    if (numOrNull(value) === null) {
+      td.innerHTML = '';
+      var dash = document.createElement('span');
+      dash.className = 'null';
+      dash.textContent = '\u2014';
+      td.appendChild(dash);
+    }
+    return td;
+  }
+  function provenance(src) {
+    var map = {
+      frame: 'gifts.src_frame',
+      history: 'gifts.src_history',
+      roster: 'gifts.src_roster',
+      none: 'gifts.src_none'
+    };
+    return T(map[src] || 'gifts.src_unknown');
+  }
+  /* One identity across every board: the handle the API reports as the name,
+     with the display name, the user id and where the name came from in the
+     tooltip. The same person therefore reads the same in every table, and
+     sorting by name sorts like with like. */
+  function identityTitle(info) {
+    var bits = [];
+    if (info.handle) bits.push('@' + String(info.handle));
+    bits.push(provenance(info.source));
+    if (info.user_id) bits.push(T('gifts.user_id_title', { id: String(info.user_id) }));
+    return bits.join(' · ');
+  }
+
+  /* A name can carry characters this host has no font for -- the seed data has
+     U+2728 SPARKLES, and there is no emoji font installed here, so it drew a
+     tofu box. Pictographic characters and the joiners that only give them
+     meaning are dropped for display; the name exactly as stored is in the
+     tooltip, so nothing is lost and no box is ever drawn. */
+  var UNPRINTABLE = /\p{Extended_Pictographic}|[\uFE0F\u200D\u20E3]/gu;
+  function printable(name) {
+    if (!name) return '';
+    var out = String(name).replace(UNPRINTABLE, '').replace(/\s+/g, ' ').trim();
+    return out || String(name).trim();
+  }
+
+  function personLine(info, extra) {
+    var span = document.createElement('span');
+    span.className = 'person';
+    var n = document.createElement('span');
+    n.className = 'name' + (info.source && info.source !== 'frame' ? ' src' : '');
+    n.textContent = printable(info.primary) || T('gifts.unknown_name');
+    n.title = identityTitle(info) + (info.primary && printable(info.primary) !== info.primary
+      ? ' · ' + T('gifts.name_raw', { name: String(info.primary) }) : '');
+    span.appendChild(n);
+    if (extra) {
+      var e = document.createElement('span');
+      e.className = 'sub-name mono gt-amt';
+      e.textContent = ' · ' + extra;
+      span.appendChild(e);
+    }
+    return span;
+  }
+
+  /* One shape for a person, from either endpoint: the API's `name` is the
+     display name and `handle` rides in the tooltip, so a gifter reads the same
+     in every table and the two can be joined by eye. */
+  function gifterCell(rec) {
+    var td = document.createElement('td');
+    /* An unresolved sender is shown as unresolved here too, not as a person
+       called "unknown": a muted dash, its handle and id in the title. */
+    var anonymous = !rec.name && !rec.handle;
+    td.appendChild(personLine({
+      primary: anonymous ? T('gifts.unnamed_row') : rec.name,
+      handle: rec.handle, user_id: rec.user_id, source: rec.name_source
+    }, null));
+    if (anonymous) td.className = 'null';
+    return td;
+  }
+
+  /* The drill control every table has: open the event log narrowed to what the
+     row is about. A chip, not a bare link, so it reads as a control. */
+  function eventsLinkCell(params, title) {
+    var td = document.createElement('td');
+    td.className = 'col-act';
+    var a = document.createElement('a');
+    a.className = 'link-chip';
+    var q = new URLSearchParams();
+    if (state.stream && state.stream !== 'all') q.set('stream', state.stream);
+    if (params.user_id) q.set('user', params.user_id);
+    if (params.gift) q.set('gift', params.gift);
+    a.href = '/events' + (q.toString() ? '?' + q.toString() : '');
+    /* One glyph rule across every board: a triangle opens rows right here, an
+       arrow leaves for the event log. */
+    var g = document.createElement('span');
+    g.className = 'chev';
+    g.setAttribute('aria-hidden', 'true');
+    g.textContent = '\u2197';
+    var w = document.createElement('span');
+    w.className = 'act-chip';
+    w.textContent = T('gifts.events_link');
+    a.appendChild(g);
+    a.appendChild(w);
+    a.title = title || T('gifts.open_events_title');
+    td.appendChild(a);
+    return td;
+  }
+
+  /* The action chip: a chevron and one short word, both from the dictionary. */
+  function fillAction(btn, open) {
+    btn.textContent = '';
+    var chev = document.createElement('span');
+    chev.className = 'chev';
+    chev.setAttribute('aria-hidden', 'true');
+    chev.textContent = open ? '\u25BE' : '\u25B8';
+    var label = document.createElement('span');
+    label.className = 'act-chip';
+    label.textContent = T('gifts.detail');
+    btn.appendChild(chev);
+    btn.appendChild(label);
+  }
+  /* A gift on one line: its name, then how many, same shape as a person. */
+  function giftLine(gift) {
+    var span = document.createElement('span');
+    span.className = 'person';
+    span.appendChild(document.createTextNode(giftLabel(gift)));
+    if (numOrNull(gift.count) !== null) {
+      var c = document.createElement('span');
+      c.className = 'sub-name mono';
+      c.textContent = ' \u00D7' + intText(gift.count);
+      span.appendChild(c);
+    }
+    return span;
+  }
+  function giftLabel(gift) {
+    if (!gift) return T('gifts.unknown_gift');
+    return gift.name || T('gifts.unknown_gift');
+  }
+
+  /* --------------------------------------------------------------- tables */
+
+  var sessionGetters = {
+    start: function (r) { return r.start || r.session_id || ''; },
+    end: function (r) { return r.end || ''; },
+    duration_s: function (r) { return r.duration_s; },
+    gifts: function (r) { return r.gifts; },
+    sends: function (r) { return r.sends; },
+    diamonds: function (r) { return r.diamonds; },
+    unique_gifters: function (r) { return r.unique_gifters; }
+  };
+
+  function renderSessions(list) {
+    var body = $('rows-sessions');
+    body.innerHTML = '';
+    var rows = sorted(list, 'session', sessionGetters);
+    $('sessions-none').hidden = rows.length > 0;
+    markSorted('session');
+
+    rows.forEach(function (s) {
+      var tr = document.createElement('tr');
+      var id = String(s.session_id || s.start || '');
+
+      var tdStart = document.createElement('td');
+      tdStart.className = 'mono';
+      tdStart.textContent = stamp(s.start || s.session_id);
+      tr.appendChild(tdStart);
+
+      var tdEnd = document.createElement('td');
+      tdEnd.className = 'mono col-end opt';
+      /* A session that crosses midnight needs the date on its end, or "21:14"
+         would read as earlier than a start of "19:48" on another day. */
+      tdEnd.textContent = !s.end ? '—'
+        : dayKey(s.end) === dayKey(s.start || s.session_id) ? timeStamp(s.end) : stamp(s.end);
+      tr.appendChild(tdEnd);
+
+      var d = duration(s.duration_s);
+      var tdDur = document.createElement('td');
+      tdDur.className = 'num col-dur opt';
+      tdDur.textContent = d.text;
+      if (d.raw !== '') tdDur.title = T('gifts.duration_raw', { s: intText(d.raw) });
+      tr.appendChild(tdDur);
+
+      tr.appendChild(numCell(s.gifts));
+      tr.appendChild(numCell(s.sends));
+      tr.appendChild(numCell(s.unique_gifters));
+
+      var top = s.top_gifter || null;
+      var tdTop = document.createElement('td');
+      tdTop.className = 'opt2';
+      if (top) {
+        tdTop.appendChild(personLine({
+          primary: top.name, handle: top.handle, user_id: top.user_id, source: top.name_source
+        }, numOrNull(top.diamonds) !== null
+          ? intText(top.diamonds) + ' ' + T('gifts.diamonds') : null));
+      } else {
+        tdTop.className = 'dash';
+        tdTop.textContent = '—';
+      }
+      tr.appendChild(tdTop);
+
+      var tg = s.top_gift || null;
+      var tdGift = document.createElement('td');
+      if (tg) {
+        tdGift.appendChild(giftLine(tg));
+      } else {
+        tdGift.className = 'dash';
+        tdGift.textContent = '—';
+      }
+      tdGift.className = 'opt';
+      tr.appendChild(tdGift);
+
+      tr.appendChild(numCell(s.diamonds));
+
+      var tdBtn = document.createElement('td');
+      tdBtn.className = 'col-act';
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'rowbtn';
+      btn.setAttribute('aria-expanded', 'false');
+      var open = state.expanded[id] && state.expanded[id].open;
+      /* A short visible word every language can hold, and the full phrase as
+         the accessible name and the tooltip. */
+      btn.setAttribute('aria-label', open ? T('gifts.hide_session') : T('gifts.show_session'));
+      btn.title = open ? T('gifts.hide_session') : T('gifts.show_session');
+      fillAction(btn, open);
+      btn.addEventListener('click', function () { toggleSession(id, s, btn, tr); });
+      tdBtn.appendChild(btn);
+      tr.appendChild(tdBtn);
+
+      body.appendChild(tr);
+
+      var key = 'sess-' + id;
+      btn.setAttribute('aria-controls', key);
+      if (open) {
+        btn.setAttribute('aria-expanded', 'true');
+        tr.classList.add('expanded');
+        body.appendChild(sessionDetailRow(id, s, key));
+      }
+    });
+  }
+
+  function sessionDetailRow(id, s, key) {
+    var tr = document.createElement('tr');
+    tr.className = 'sess-ledger';
+    tr.id = key;
+    var td = document.createElement('td');
+    td.className = 'sess-cell';
+    td.colSpan = 10;
+    var wrap = document.createElement('div');
+    wrap.className = 'sess-inner';
+    td.appendChild(wrap);
+    tr.appendChild(td);
+
+    var box = state.expanded[id];
+    if (box && box.error) {
+      var p = document.createElement('p');
+      p.className = 'none';
+      p.textContent = T('gifts.request_failed_why', { status: String(box.error.status || '—') });
+      wrap.appendChild(p);
+      return tr;
+    }
+    if (!box || box.loading || !box.rows) {
+      var q = document.createElement('p');
+      q.className = 'none';
+      q.textContent = T('gifts.loading');
+      wrap.appendChild(q);
+      return tr;
+    }
+    if (!box.rows.length) {
+      var none = document.createElement('p');
+      none.className = 'none';
+      none.textContent = T('gifts.session_no_gifts');
+      wrap.appendChild(none);
+      return tr;
+    }
+
+    var head = document.createElement('div');
+    head.className = 'sess-head';
+    var ledgerTable = document.createElement('table');
+    ledgerTable.appendChild(ledgerHead());
+    var tb = document.createElement('tbody');
+    box.rows.forEach(function (r) { tb.appendChild(ledgerRow(r)); });
+    ledgerTable.appendChild(tb);
+
+    /* Shown against the server's own total, so a capped page says it is capped
+       instead of passing for the whole session. */
+    var note = document.createElement('span');
+    note.className = 'sub mono';
+    note.textContent = box.total !== null
+      ? T('gifts.rows_of', { shown: intText(box.rows.length), total: intText(box.total) })
+      : T('gifts.rows_n', { n: intText(box.rows.length) });
+    head.appendChild(note);
+
+    var open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'rowbtn';
+    open.textContent = T('gifts.open_in_ledger');
+    open.addEventListener('click', function () {
+      state.preset = 'custom';
+      state.from = s.start;
+      state.to = s.end;
+      state.ledger.offset = 0;
+      syncFilters();
+      loadLedger(0);
+      document.getElementById('panel-ledger').scrollIntoView({ block: 'start' });
+    });
+    head.appendChild(open);
+
+    var scroll = document.createElement('div');
+    scroll.className = 'scroll';
+    scroll.appendChild(ledgerTable);
+    wrap.appendChild(head);
+    wrap.appendChild(scroll);
+    return tr;
+  }
+
+  function toggleSession(id, s, btn, tr) {
+    var box = state.expanded[id];
+    if (box && box.open) {
+      box.open = false;
+      btn.setAttribute('aria-expanded', 'false');
+      btn.setAttribute('aria-label', T('gifts.show_session'));
+      btn.title = T('gifts.show_session');
+      fillAction(btn, false);
+      tr.classList.remove('expanded');
+      var old = $( 'sess-' + id );
+      if (old) old.parentNode.removeChild(old);
+      return;
+    }
+    state.expanded[id] = { open: true, rows: null, loading: true, error: null, total: null };
+    btn.setAttribute('aria-expanded', 'true');
+    btn.setAttribute('aria-label', T('gifts.hide_session'));
+    btn.title = T('gifts.hide_session');
+    fillAction(btn, true);
+    tr.classList.add('expanded');
+    var key = 'sess-' + id;
+    var row = sessionDetailRow(id, s, key);
+    tr.parentNode.insertBefore(row, tr.nextSibling);
+
+    getJSON(ledgerUrl(0, { from: s.start, to: s.end })).then(function (data) {
+      var shape = ledgerShape(data);
+      var box2 = state.expanded[id];
+      if (!box2) return;
+      box2.loading = false;
+      box2.rows = shape.rows;
+      box2.total = shape.total;
+      var current = $('sess-' + id);
+      if (current) {
+        var fresh = sessionDetailRow(id, s, key);
+        current.parentNode.replaceChild(fresh, current);
+      }
+    }).catch(function (err) {
+      var box3 = state.expanded[id];
+      if (!box3) return;
+      box3.loading = false;
+      box3.error = err;
+      var current2 = $('sess-' + id);
+      if (current2) {
+        var fresh2 = sessionDetailRow(id, s, key);
+        current2.parentNode.replaceChild(fresh2, current2);
+      }
+    });
+  }
+
+  var gifterGetters = {
+    name: function (r) { return r.name || ''; },
+    gifts: function (r) { return r.gifts; },
+    sends: function (r) { return r.sends; },
+    diamonds: function (r) { return r.diamonds; },
+    sessions: function (r) { return r.sessions; },
+    repeat_gifts: function (r) { return r.repeat_gifts; },
+    first_at: function (r) { return r.first_at || ''; },
+    last_at: function (r) { return r.last_at || ''; }
+  };
+
+  /* A row is a person with a name or it is not a person at all. The second
+     kind is collected, labelled and sorted last, so it can never be mistaken
+     for a gifter with a strange name. */
+  /* Not a person we can name: the API says it is unresolved, or it returned
+     neither a name nor a handle. An id alone is a number, not a gifter, so
+     such a row goes in the labelled group (its id stays in the tooltip). */
+  function isUnidentified(g) {
+    if (g.resolved === false) return true;
+    return !g.name && !g.handle;
+  }
+
+  function renderGifters(list) {
+    var body = $('rows-gifters');
+    body.innerHTML = '';
+    var named = sorted(list.filter(function (g) { return !isUnidentified(g); }), 'gifter', gifterGetters);
+    var unnamed = list.filter(isUnidentified);
+    $('gifters-none').hidden = list.length > 0;
+    markSorted('gifter');
+
+    named.forEach(function (g) { body.appendChild(gifterRow(g, false)); });
+
+    if (unnamed.length) {
+      var sep = document.createElement('tr');
+      sep.className = 'group-row';
+      var td = document.createElement('td');
+      td.colSpan = 10;
+      td.textContent = T('gifts.unidentified');
+      sep.appendChild(td);
+      body.appendChild(sep);
+      unnamed.forEach(function (g) { body.appendChild(gifterRow(g, true)); });
+    }
+  }
+
+  function gifterRow(g, unnamed) {
+    var tr = document.createElement('tr');
+    if (unnamed) tr.className = 'unidentified';
+    /* Inside a group already labelled "unidentified", repeating the word as a
+       name adds nothing: the cell shows a dash and the id stays in the title. */
+    tr.appendChild(gifterCell(unnamed && !g.name && !g.handle
+      ? { name: T('gifts.unnamed_row'), handle: g.handle, user_id: g.user_id,
+          name_source: g.name_source, bucket: true }
+      : g));
+    tr.appendChild(numCell(g.gifts));
+    tr.appendChild(numCell(g.sends));
+    tr.appendChild(numOrDash(g.sessions, 'opt3'));
+    tr.appendChild(numOrDash(g.repeat_gifts));
+    tr.appendChild(cell(g.first_at ? dayStamp(g.first_at) : null, 'mono opt'));
+    tr.appendChild(cell(g.last_at ? dayStamp(g.last_at) : null, 'mono opt'));
+
+    var tg = g.top_gift || null;
+    var td = document.createElement('td');
+    td.className = 'opt2';
+    if (tg) {
+      td.appendChild(giftLine(tg));
+    } else {
+      td.className = 'dash';
+      td.textContent = '\u2014';
+    }
+    tr.appendChild(td);
+    tr.appendChild(numCell(g.diamonds));
+    tr.appendChild(eventsLinkCell({ user_id: g.user_id }, T('gifts.open_events_title')));
+    return tr;
+  }
+
+  var giftGetters = {
+    name: function (r) { return r.name || ''; },
+    count: function (r) { return numOrNull(r.count) !== null ? r.count : r.gifts; },
+    sends: function (r) { return r.sends; },
+    diamonds: function (r) { return r.diamonds; },
+    unique_senders: function (r) { return r.unique_senders; }
+  };
+
+  function renderGifts(list) {
+    var body = $('rows-gifts');
+    body.innerHTML = '';
+    var rows = sorted(list, 'gift', giftGetters);
+    $('gifts-none').hidden = rows.length > 0;
+    markSorted('gift');
+
+    rows.forEach(function (g) {
+      var tr = document.createElement('tr');
+      tr.appendChild(cell(giftLabel(g)));
+      var items = numOrNull(g.count) !== null ? g.count : g.gifts;
+      tr.appendChild(numCell(items));
+      tr.appendChild(numCell(g.sends));
+      tr.appendChild(numCell(g.unique_senders, 'opt'));
+      tr.appendChild(numCell(g.diamonds));
+      tr.appendChild(eventsLinkCell({ gift: giftLabel(g) }, T('gifts.open_events_gift')));
+      body.appendChild(tr);
+    });
+  }
+
+  /* --------------------------------------------------------------- ledger */
+
+  /* One adapter, both shapes, no arithmetic. See the block comment on top. */
+  function ledgerShape(data) {
+    var d = data && typeof data === 'object' ? data : {};
+    var raw = Array.isArray(d.rows) ? d.rows : (Array.isArray(d.gifts) ? d.gifts : []);
+    var rows = raw.map(function (r) {
+      var gifter = r.gifter || {};
+      var sender = r.sender || {};
+      var gift = r.gift || {};
+      var rec = r.recipient || null;
+      var recKnown = rec ? (rec.known === undefined ? true : !!rec.known) : false;
+      var recName = rec
+        ? (rec.name || rec.display_name || rec.username || rec.user_id || null)
+        : null;
+      return {
+        id: r.id,
+        timestamp: r.timestamp,
+        stream_id: r.stream_id,
+        gifter: {
+          user_id: gifter.user_id || sender.user_id || null,
+          name: gifter.name || sender.display_name || sender.username || null,
+          handle: gifter.handle || sender.username || null,
+          resolved: gifter.resolved !== undefined ? gifter.resolved
+            : (sender.resolved !== undefined ? sender.resolved : null),
+          name_source: gifter.name_source || sender.name_source || null
+        },
+        gift: {
+          id: gift.gift_id || gift.id || null,
+          name: gift.name || null,
+          count: numOrNull(gift.count) !== null ? gift.count : r.repeat_count,
+          diamonds: numOrNull(gift.diamonds) !== null ? gift.diamonds : r.diamonds
+        },
+        recipient: (rec && recKnown) ? { user_id: rec.user_id || null, name: recName } : null,
+        no_recipient: !recKnown
+      };
+    });
+    var total = numOrNull(d.total);
+    var limit = numOrNull(d.limit);
+    var offset = numOrNull(d.offset) || 0;
+    var hasMore;
+    if (typeof d.more === 'boolean') {
+      hasMore = d.more;
+    } else if (total !== null && limit !== null) {
+      hasMore = offset + rows.length < total;
+    } else if (limit !== null) {
+      /* No total: one full page is the only evidence there is another. */
+      hasMore = rows.length >= limit;
+    } else {
+      hasMore = false;
+    }
+    return { rows: rows, total: total, limit: limit, offset: offset, hasMore: hasMore };
+  }
+
+  function ledgerHead() {
+    var thead = document.createElement('thead');
+    var tr = document.createElement('tr');
+    [['gifts.date', 'mono'], ['gifts.time_top', 'mono'], ['gifts.gifter', ''], ['gifts.gift', ''],
+      ['gifts.items', 'num'], ['gifts.diamonds', 'num'], ['gifts.recipient', ''],
+      ['gifts.col_open', 'col-act']].forEach(function (pair) {
+      var th = document.createElement('th');
+      th.scope = 'col';
+      if (pair[1]) th.className = pair[1];
+      th.textContent = T(pair[0]);
+      tr.appendChild(th);
+    });
+    thead.appendChild(tr);
+    return thead;
+  }
+
+  function ledgerRow(r) {
+    var tr = document.createElement('tr');
+
+    /* The day is its own column: across five sessions the times repeat, and a
+       row that cannot be attributed to a day cannot be checked. */
+    var tdDate = document.createElement('td');
+    tdDate.className = 'mono';
+    tdDate.textContent = dayStamp(r.timestamp);
+    tr.appendChild(tdDate);
+
+    var tdTime = document.createElement('td');
+    tdTime.className = 'mono';
+    tdTime.textContent = timeStamp(r.timestamp);
+    tdTime.title = stamp(r.timestamp);
+    tr.appendChild(tdTime);
+
+    tr.appendChild(gifterCell(r.gifter));
+
+    var tdGift = document.createElement('td');
+    tdGift.textContent = giftLabel(r.gift);
+    tr.appendChild(tdGift);
+
+    tr.appendChild(numCell(r.gift.count));
+    tr.appendChild(numCell(r.gift.diamonds));
+
+    var tdRec = document.createElement('td');
+    tdRec.className = 'opt';
+    if (r.recipient) {
+      tdRec.textContent = r.recipient.name || T('gifts.unknown_name');
+    } else {
+      /* Missing is shown as missing: muted, italic, and a dash for the value
+         rather than words that look like a name. */
+      var dash = document.createElement('span');
+      dash.className = 'null';
+      dash.textContent = '\u2014 ' + T('gifts.recipient_none');
+      dash.title = T('gifts.recipient_none_title');
+      tdRec.appendChild(dash);
+    }
+    tr.appendChild(tdRec);
+
+    /* Back to the event log, narrowed to this gifter. The row id is in the
+       chip's tooltip so the cell stays one line and the row keeps its 44px
+       rhythm with the three tables above it. */
+    var tdLink = eventsLinkCell({ user_id: r.gifter.user_id }, null);
+    if (r.id !== undefined && r.id !== null) {
+      var a = tdLink.querySelector('a');
+      a.title = T('gifts.open_events_row', { id: String(r.id) });
+    }
+    tr.appendChild(tdLink);
+    return tr;
+  }
+
+  function loadLedger(offset) {
+    var token = ++loadLedger.token;
+    state.ledger.loading = true;
+    state.ledger.error = null;
+    $('ledger-error').hidden = true;
+    $('ledger-none').hidden = true;
+    $('ledger-prev').disabled = true;
+    $('ledger-next').disabled = true;
+    if (!state.ledger.rows.length && offset === 0) {
+      $('rows-ledger').innerHTML = '';
+      $('ledger-at').textContent = T('gifts.loading');
+    }
+    return getJSON(ledgerUrl(offset)).then(function (data) {
+      if (token !== loadLedger.token) return;
+      var shape = ledgerShape(data);
+      state.ledger.loading = false;
+      state.ledger.rows = shape.rows;
+      state.ledger.total = shape.total;
+      state.ledger.limit = shape.limit || 200;
+      state.ledger.offset = shape.offset;
+      state.ledger.hasMore = shape.hasMore;
+      renderLedger();
+    }).catch(function (err) {
+      if (token !== loadLedger.token) return;
+      state.ledger.loading = false;
+      state.ledger.error = err;
+      $('rows-ledger').innerHTML = '';
+      $('ledger-none').hidden = true;
+      $('ledger-error').hidden = false;
+      $('ledger-error').textContent = T('gifts.request_failed_why', {
+        status: String(err.status || '—')
+      }) + ' ' + (err.path || '');
+      $('ledger-at').textContent = '—';
+      $('ledger-prev').disabled = true;
+      $('ledger-next').disabled = true;
+    });
+  }
+  loadLedger.token = 0;
+
+  function renderLedger() {
+    var body = $('rows-ledger');
+    body.innerHTML = '';
+    var rows = state.ledger.rows;
+    $('ledger-none').hidden = rows.length > 0 || !!state.ledger.error;
+    rows.forEach(function (r) { body.appendChild(ledgerRow(r)); });
+
+    markOverflow();
+    var first = rows.length ? state.ledger.offset + 1 : 0;
+    var last = state.ledger.offset + rows.length;
+    if (state.ledger.total !== null) {
+      $('ledger-at').textContent = T('gifts.ledger_at_total', {
+        first: intText(first), last: intText(last), total: intText(state.ledger.total)
+      });
+      $('ledger-prev').disabled = state.ledger.offset <= 0;
+      $('ledger-next').disabled = !state.ledger.hasMore;
+    } else {
+      $('ledger-at').textContent = rows.length
+        ? T('gifts.ledger_at_unknown', { first: intText(first), last: intText(last) })
+        : '';
+      $('ledger-prev').disabled = state.ledger.offset <= 0;
+      $('ledger-next').disabled = !state.ledger.hasMore;
+    }
+  }
+
+  /* --------------------------------------------------------------- filters */
+
+  function syncFilters() {
+    var sel = $('stream');
+    if (sel.value !== state.stream) sel.value = state.stream;
+
+    var buttons = $('presets').querySelectorAll('button[data-preset]');
+    for (var i = 0; i < buttons.length; i++) {
+      buttons[i].setAttribute('aria-pressed', buttons[i].getAttribute('data-preset') === state.preset ? 'true' : 'false');
+    }
+    $('dates').hidden = state.preset !== 'custom';
+    if (state.preset === 'custom') {
+      /* Always mirror the window the page is actually asking for: switching to
+         custom from a session row must show that session's dates, not the ones
+         left over from the last time the fields were touched. */
+      if (state.from) $('from').value = dateInputValue(state.from);
+      if (state.to) $('to').value = dateInputValue(state.to);
+    }
+    $('tz-label').textContent = T('gifts.tz_label', { tz: tzHuman(state.tz) });
+    $('tz-label').title = T('gifts.tz_id', { tz: state.tz });
+    syncExport();
+    syncUrl();
+  }
+
+  function syncExport() {
+    /* Enabled only when there are rows to export: an empty range and a failed
+       request look the same, and neither offers a download. */
+    var ready = !!(state.summary) && numOrNull(totals().gifts) > 0;
+    ['csv', 'xlsx'].forEach(function (fmt) {
+      var a = $('export-' + fmt);
+      /* No href while there is nothing to download: a link with no
+         destination is neither clickable nor a keyboard stop. */
+      if (ready) a.setAttribute('href', exportUrl(fmt));
+      else a.removeAttribute('href');
+      a.setAttribute('aria-disabled', ready ? 'false' : 'true');
+      a.title = T('gifts.export_title', { fmt: fmt.toUpperCase() });
+    });
+  }
+
+  function syncUrl() {
+    try {
+      var u = new URL(window.location.href);
+      u.searchParams.set('stream', state.stream);
+      u.searchParams.set('range', state.preset);
+      if (state.preset === 'custom') {
+        if (state.from) u.searchParams.set('from', state.from);
+        if (state.to) u.searchParams.set('to', state.to);
+      } else {
+        u.searchParams.delete('from');
+        u.searchParams.delete('to');
+      }
+      window.history.replaceState(null, '', u.toString());
+    } catch (err) { /* a nicety, not a requirement */ }
+  }
+
+  function applyWindow() {
+    if (state.preset === 'custom') {
+      var f = fromDateInput($('from').value, false);
+      var t = fromDateInput($('to').value, true);
+      state.from = f;
+      state.to = t;
+    } else {
+      var w = presetWindow(state.preset);
+      state.from = w.from;
+      state.to = w.to;
+    }
+    syncFilters();
+    loadSummary();
+    loadLedger(0);
+  }
+
+  /* ------------------------------------------------------------ boot / nav */
+
+  function readUrl() {
+    var p = new URLSearchParams(window.location.search);
+    state.stream = (p.get('stream') || '').trim() || 'all';
+    var range = (p.get('range') || '').trim();
+    var known = ['today', '7d', '30d', 'month', 'custom'];
+    state.preset = known.indexOf(range) >= 0 ? range : '7d';
+    if (state.preset === 'custom') {
+      if (p.get('from')) $('from').value = dateInputValue(p.get('from'));
+      if (p.get('to')) $('to').value = dateInputValue(p.get('to'));
+    }
+  }
+
+  function loadStreams() {
+    return fetch('/api/overlay/streams', { cache: 'no-store' }).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }).then(function (data) {
+      var rows = Array.isArray(data) ? data : [];
+      var sel = $('stream');
+      rows.forEach(function (row) {
+        if (!row || !row.id || !row.enabled) return;
+        var opt = document.createElement('option');
+        opt.value = String(row.id);
+        opt.textContent = String(row.id);
+        sel.appendChild(opt);
+      });
+    }).catch(function (err) {
+      /* The picker is poorer, not the page: the range still loads. */
+      console.warn('[gifts] stream list failed:', err);
+    });
+  }
+
+  function wire() {
+    $('stream').addEventListener('change', function () {
+      state.stream = this.value || 'all';
+      applyWindow();
+    });
+    $('presets').addEventListener('click', function (ev) {
+      var btn = ev.target.closest('button[data-preset]');
+      if (!btn) return;
+      state.preset = btn.getAttribute('data-preset');
+      applyWindow();
+    });
+    ['from', 'to'].forEach(function (id) {
+      $(id).addEventListener('change', function () {
+        if (!$('from').value || !$('to').value) return;
+        applyWindow();
+      });
+    });
+    $('reload').addEventListener('click', applyWindow);
+    $('state-retry').addEventListener('click', applyWindow);
+    $('ledger-prev').addEventListener('click', function () {
+      loadLedger(Math.max(0, state.ledger.offset - state.ledger.limit));
+    });
+    $('ledger-next').addEventListener('click', function () {
+      loadLedger(state.ledger.offset + state.ledger.limit);
+    });
+    var wraps = document.querySelectorAll('.scroll');
+    for (var w = 0; w < wraps.length; w++) {
+      wraps[w].addEventListener('scroll', markOverflow, { passive: true });
+    }
+    window.addEventListener('resize', markOverflow);
+    var sortButtons = document.querySelectorAll('#tbl-sessions th button, #tbl-gifters th button, #tbl-gifts th button');
+    for (var i = 0; i < sortButtons.length; i++) {
+      sortButtons[i].addEventListener('click', function () {
+        var table = this.getAttribute('data-table');
+        var key = this.getAttribute('data-key');
+        var spec = state.sort[table];
+        if (spec.key === key) {
+          spec.dir = spec.dir === 'asc' ? 'desc' : 'asc';
+        } else {
+          spec.key = key;
+          spec.dir = 'desc';
+        }
+        renderSummary();
+      });
+    }
+  }
+
+  function boot() {
+    readUrl();
+    wire();
+    syncFilters();
+
+    if (state.preset === 'custom') {
+      state.from = fromDateInput($('from').value, false) || presetWindow('7d').from;
+      state.to = fromDateInput($('to').value, true) || presetWindow('7d').to;
+    } else {
+      var w = presetWindow(state.preset);
+      state.from = w.from;
+      state.to = w.to;
+    }
+    syncFilters();
+
+    loadStreams().then(function () {
+      var sel = $('stream');
+      sel.value = state.stream;
+      if (sel.value !== state.stream) sel.value = 'all';
+    });
+
+    loadSummary();
+    loadLedger(0);
+  }
+
+  /* Language changes re-render every figure: the numbers stay the server's, the
+     words around them follow the switch. */
+  function relabel() {
+    if (state.summary) renderSummary();
+    if (state.ledger.rows.length || state.ledger.error) renderLedger();
+    syncFilters();
+  }
+  document.addEventListener('tikbox:langchange', relabel);
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+<script src="/overlays/admin-nav.js" defer></script>
+</body>
+</html>

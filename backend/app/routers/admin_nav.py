@@ -40,13 +40,15 @@ router = APIRouter(tags=["admin-nav"])
 SSO_ITEMS: tuple[tuple[str, str], ...] = (
     ("Home", "/"),
     ("Event log", "/events"),
+    ("Gifts", "/gifts"),
     ("Overlay hub", "/overlays/"),
     ("Settings", "/settings"),
 )
 
-# Only what nginx :80 actually proxies. ``/events`` and ``/overlays/``.
+# Only what nginx :80 actually proxies. ``/events``, ``/gifts`` and ``/overlays/``.
 LAN_ITEMS: tuple[tuple[str, str], ...] = (
     ("Event log", "/events"),
+    ("Gifts", "/gifts"),
     ("Overlay hub", "/overlays/"),
 )
 

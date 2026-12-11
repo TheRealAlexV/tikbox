@@ -38,15 +38,16 @@
   backdrop-filter: blur(6px);
 }
 
-.lang-btn svg {
-  width: 15px;
-  height: 15px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.6;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  opacity: 0.85;
+/* The toggle used to carry a 15px globe SVG. At that size its two strokes fell
+   inside a pixel and rendered as a smudge, so the pill shows the language code
+   and a caret drawn with borders, which stay crisp at any size. */
+.lang-caret {
+  width: 0;
+  height: 0;
+  margin-inline-start: 1px;
+  border-inline: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  opacity: 0.7;
 }
 
 .lang-code {

@@ -46,6 +46,7 @@
   var NAV_KEYS = {
     "/": "nav.home",
     "/events": "nav.events",
+    "/gifts": "nav.gifts",
     "/overlays": "nav.overlays",
     "/overlays/": "nav.overlays",
     "/settings": "nav.settings"
@@ -376,11 +377,10 @@
       '<button type="button" class="lang-btn" aria-haspopup="listbox"' +
       ' aria-expanded="' + (open ? "true" : "false") + '"' +
       ' aria-label="' + escapeAttr(label) + '" title="' + escapeAttr(label) + '">' +
-      '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
-      '<circle cx="12" cy="12" r="9"></circle>' +
-      '<path d="M3 12h18M12 3c2.6 2.6 4 5.7 4 9s-1.4 6.4-4 9' +
-      'c-2.6-2.6-4-5.7-4-9s1.4-6.4 4-9z"></path></svg>' +
       '<span class="lang-code">' + current[0].toUpperCase() + "</span>" +
+      /* A drawn caret rather than a 15px globe: the globe's two strokes
+         landed inside one pixel at this size and read as a smudge. */
+      '<span class="lang-caret" aria-hidden="true"></span>' +
       "</button>";
 
     html += '<ul class="lang-menu" role="listbox" aria-label="' + escapeAttr(label) + '"' +
