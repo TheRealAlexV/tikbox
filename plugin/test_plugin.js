@@ -240,6 +240,36 @@ async function run() {
   await TikBox.callTikBox('/api/healthz', 'GET');
   check(seen[0].opts.headers.Authorization === 'Bearer env-token-bbbbbbbb', 'TIKBOX_ADMIN_TOKEN must override the file token');
 
+  // 5c2. the token file outranks the deprecated inline adminToken
+  TikBox.applyConfig(
+    { baseUrl: 'http://backend.test', adminToken: 'inline-token-cccccccc' },
+    {},
+    'file-token-dddddddd\n'
+  );
+  seen = [];
+  await TikBox.callTikBox('/api/healthz', 'GET');
+  check(seen[0].opts.headers.Authorization === 'Bearer file-token-dddddddd', 'the admin-token.txt file must override the inline adminToken');
+
+  // 5c3. env still outranks the token file
+  TikBox.applyConfig({ baseUrl: 'http://backend.test' }, { TIKBOX_ADMIN_TOKEN: 'env-token-eeeeeeee' }, 'file-token-dddddddd');
+  seen = [];
+  await TikBox.callTikBox('/api/healthz', 'GET');
+  check(seen[0].opts.headers.Authorization === 'Bearer env-token-eeeeeeee', 'TIKBOX_ADMIN_TOKEN must override the token file');
+
+  // 5c4. an unreadable token file with no other source fails closed
+  TikBox.applyConfig({ baseUrl: 'http://backend.test' }, {}, null);
+  check(TikBox.hasToken() === false, 'an unreadable token file with no env/inline token must fail closed');
+  check(TikBox.buildHeaders().Authorization === undefined, 'failing closed must send no Authorization header');
+  const missing = await new Promise((resolve) => {
+    TikBox.readTokenFile(path.join(os.tmpdir(), 'tikbox-no-such-token-file.txt'), (text, why) => resolve({ text, why }));
+  });
+  check(missing.text === null && missing.why === 'missing', 'readTokenFile must report a missing file instead of throwing');
+  const savedAppData = process.env.APPDATA;
+  process.env.APPDATA = 'C:\\Users\\Test\\AppData\\Roaming';
+  check(/com\.alex\.tikbox\.sdPlugin[\\/]admin-token\.txt$/.test(TikBox.tokenFilePath({ tokenFile: '' })),
+    'default token path must end in com.alex.tikbox.sdPlugin/admin-token.txt');
+  if (savedAppData === undefined) delete process.env.APPDATA; else process.env.APPDATA = savedAppData;
+
   // 5d. a 401 surfaces as an alert, not an unhandled rejection
   TikBox.applyConfig({ baseUrl: 'http://backend.test', adminToken: token }, {});
   TikBox.setFetch(async () => ({ status: 401, ok: false, json: async () => ({ detail: 'Unauthorized' }) }));

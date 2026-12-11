@@ -15,10 +15,14 @@
   'use strict';
 
   // ---------------------------------------------------------------- config
-  // Written to disk next to app.js. Never contains a token in the repo; the file
-  // is created by the operator, or TIKBOX_ADMIN_TOKEN is set for a test run.
+  // Written to disk next to app.js. Never contains a token: the admin token is
+  // read at runtime from %APPDATA%\com.alex.tikbox.sdPlugin\admin-token.txt so
+  // it survives a plugin update that rewrites this directory. Precedence is
+  // env TIKBOX_ADMIN_TOKEN > token file > (deprecated) config.json adminToken.
   const DEFAULT_CONFIG = {
     baseUrl: 'http://127.0.0.1:8980',
+    // optional override; empty means the per-user default below
+    tokenFile: '',
     adminToken: '',
     // per-key defaults the property inspector writes over
     smartplugEntity: 'switch.stream_plug',
@@ -77,6 +81,10 @@
 
   let config = Object.assign({}, DEFAULT_CONFIG);
   let tokenConfigured = false;
+  let tokenSource = 'none';
+
+  const PLUGIN_ID = 'com.alex.tikbox.sdPlugin';
+  const TOKEN_FILE_NAME = 'admin-token.txt';
 
   // Every route this plugin can press. The suite proves each one exists by
   // matching method and path in backend/app/routers/, not a line number.
@@ -154,22 +162,93 @@
   }
 
   /**
-   * Merge a config object and an environment bag into the active config.
-   * Precedence: env.TIKBOX_ADMIN_TOKEN > file.adminToken. A token is never
-   * required to start: an empty token just means "not configured".
+   * Where the admin token file lives. Order:
+   *   1. config.tokenFile (explicit override)
+   *   2. TIKBOX_ADMIN_TOKEN_FILE env var (test/CI)
+   *   3. %APPDATA%\com.alex.tikbox.sdPlugin\admin-token.txt
+   *   4. the same path derived from the plugin page URL inside the webview
    */
-  function applyConfig(file, env) {
+  function tokenFilePath(cfg) {
+    const c = cfg || config;
+    if (c && typeof c.tokenFile === 'string' && c.tokenFile.trim()) return c.tokenFile.trim();
+    const env = (typeof process !== 'undefined' && process.env) || {};
+    if (typeof env.TIKBOX_ADMIN_TOKEN_FILE === 'string' && env.TIKBOX_ADMIN_TOKEN_FILE) {
+      return env.TIKBOX_ADMIN_TOKEN_FILE;
+    }
+    if (typeof env.APPDATA === 'string' && env.APPDATA) {
+      return env.APPDATA + '\\' + PLUGIN_ID + '\\' + TOKEN_FILE_NAME;
+    }
+    // Webview: location is <APPDATA>/Elgato/StreamDeck/Plugins/<id>/index.html
+    try {
+      const page = decodeURIComponent((root.location && root.location.pathname) || '').replace(/\\/g, '/');
+      const marker = '/Elgato/StreamDeck/Plugins/' + PLUGIN_ID + '/';
+      const at = page.toLowerCase().lastIndexOf(marker.toLowerCase());
+      if (at >= 0) return page.slice(0, at).replace(/^\//, '') + '/' + PLUGIN_ID + '/' + TOKEN_FILE_NAME;
+    } catch (e) { /* not a webview */ }
+    return '';
+  }
+
+  /**
+   * Read the token file. Node (the test suite) uses fs; the Stream Deck webview
+   * uses XHR because fetch() refuses the file: scheme. Never throws: a missing
+   * or unreadable file comes back as (null, reason) so the caller fails closed.
+   */
+  function readTokenFile(filePath, done) {
+    const cb = typeof done === 'function' ? done : function () {};
+    if (!filePath) { cb(null, 'no path resolved'); return; }
+    if (typeof process !== 'undefined' && process.versions && process.versions.node) {
+      try {
+        cb(require('fs').readFileSync(filePath, 'utf8'), null);
+      } catch (e) {
+        cb(null, e && e.code === 'ENOENT' ? 'missing' : 'unreadable');
+      }
+      return;
+    }
+    try {
+      const url = /^[a-z][a-z0-9+.-]*:/i.test(filePath) ? filePath : 'file:///' + filePath.replace(/\\/g, '/');
+      const xhr = new root.XMLHttpRequest();
+      xhr.open('GET', url, true);
+      xhr.onload = function () {
+        if ((xhr.status === 200 || xhr.status === 0) && typeof xhr.responseText === 'string' && xhr.responseText.trim()) {
+          cb(xhr.responseText, null);
+        } else {
+          cb(null, xhr.status === 404 ? 'missing' : 'unreadable');
+        }
+      };
+      xhr.onerror = function () { cb(null, 'unreadable'); };
+      xhr.send();
+    } catch (e) {
+      cb(null, 'unreadable');
+    }
+  }
+
+  /**
+   * Merge config.json, an environment bag and the token file into the active
+   * config. Precedence: env.TIKBOX_ADMIN_TOKEN > token file > file.adminToken
+   * (deprecated). An absent token is not fatal: the plugin fails closed later.
+   * The source is recorded for logging; the value never is.
+   */
+  function applyConfig(file, env, fileToken) {
     const bag = env || {};
     const fromFile = file || {};
     config = Object.assign({}, DEFAULT_CONFIG, fromFile);
-    if (typeof bag.TIKBOX_ADMIN_TOKEN === 'string' && bag.TIKBOX_ADMIN_TOKEN.length) {
-      config.adminToken = bag.TIKBOX_ADMIN_TOKEN;
-    }
     if (typeof bag.TIKBOX_BASE_URL === 'string' && bag.TIKBOX_BASE_URL.length) {
       config.baseUrl = bag.TIKBOX_BASE_URL;
     }
+    const inline = typeof config.adminToken === 'string' ? config.adminToken.trim() : '';
+    const fromEnv = typeof bag.TIKBOX_ADMIN_TOKEN === 'string' ? bag.TIKBOX_ADMIN_TOKEN.trim() : '';
+    const fromTokenFile = typeof fileToken === 'string' ? fileToken.trim() : '';
+    if (fromEnv) {
+      config.adminToken = fromEnv;
+      tokenSource = 'env TIKBOX_ADMIN_TOKEN';
+    } else if (fromTokenFile) {
+      config.adminToken = fromTokenFile;
+      tokenSource = 'token file';
+    } else {
+      config.adminToken = inline;
+      tokenSource = inline ? 'config.json adminToken (deprecated)' : 'none';
+    }
     config.baseUrl = String(config.baseUrl || DEFAULT_CONFIG.baseUrl).replace(/\/+$/, '');
-    config.adminToken = typeof config.adminToken === 'string' ? config.adminToken.trim() : '';
 
     SECRETS.length = 0;
     if (config.adminToken) SECRETS.push(config.adminToken);
@@ -266,7 +345,7 @@
   const HANDLERS = {
     async 'com.alex.tikbox.connect'(settings, deck, ctx) {
       if (!tokenConfigured) {
-        log('warn', 'missing token: TIKBOX_ADMIN_TOKEN / config.json adminToken is empty');
+        log('warn', 'missing token: env, admin-token.txt and config.json adminToken are all empty');
         if (deck && deck.setTitle) deck.setTitle(ctx, 'No token');
         if (deck && deck.showAlert) deck.showAlert(ctx);
       }
@@ -814,30 +893,57 @@
 
     // config.json is a sibling file; absent is fine (token stays unconfigured)
     const loadConfig = (done) => {
+      const finish = (json) => {
+        applyConfig(json, {});
+        const file = tokenFilePath();
+        readTokenFile(file, (text, why) => {
+          if (typeof text === 'string') {
+            applyConfig(json, {}, text);
+          } else {
+            // Say why and where, never what. If nothing else supplied a token the
+            // next request carries no Authorization header and the key fails closed.
+            log('warn', `token file not readable: ${file || '(no path resolved)'} (${why || 'unknown'})`);
+          }
+          log('info', `admin token source: ${tokenSource}`);
+          if (!tokenConfigured) {
+            log('warn', 'failing closed: no admin token, keys will answer No token');
+          }
+          done();
+        });
+      };
       try {
         win
           .fetch('config.json')
           .then((r) => (r.ok ? r.json() : null))
-          .then((json) => {
-            applyConfig(json, {});
-            log('info', tokenConfigured ? 'admin token configured' : 'missing token: adminToken is empty');
-            done();
-          })
+          .then(finish)
           .catch(() => {
             log('warn', 'config.json not readable; using defaults (missing token)');
-            done();
+            finish(null);
           });
       } catch (e) {
-        done();
+        finish(null);
       }
     };
-    loadConfig(() => {});
+    loadConfig(() => {
+      if (!tokenConfigured) return;
+      // Boot-time proof that the configured credential is accepted, with one
+      // non-secret field name so the log shows what was read. Read-only.
+      callTikBox('/api/ingest/status', 'GET')
+        .then((res) => {
+          const fields = res && res.data && typeof res.data === 'object' ? Object.keys(res.data) : [];
+          log('info', `ingest status: HTTP ${res.status}` +
+            (fields.length ? ` (fields: ${fields.slice(0, 6).join(', ')})` : ''));
+        })
+        .catch(() => log('warn', 'ingest status: request failed'));
+    });
   }
 
   const api = {
     DEFAULT_CONFIG,
     ROUTES,
     applyConfig,
+    tokenFilePath,
+    readTokenFile,
     getConfig,
     hasToken,
     buildHeaders,

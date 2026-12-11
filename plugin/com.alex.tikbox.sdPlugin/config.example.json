@@ -1,6 +1,7 @@
 {
-  "_comment": "Copy to config.json and fill in adminToken. config.json is operator-local; never commit a real token. TIKBOX_ADMIN_TOKEN overrides adminToken when set.",
+  "_comment": "Copy to config.json. config.json is operator-local; never commit a real token. The admin token is read from %APPDATA%\\com.alex.tikbox.sdPlugin\\admin-token.txt (or tokenFile below). Precedence: TIKBOX_ADMIN_TOKEN env > token file > adminToken here (deprecated).",
   "baseUrl": "http://127.0.0.1:8980",
+  "tokenFile": "",
   "adminToken": "",
   "smartplugEntity": "switch.stream_plug",
   "haDomain": "light",
