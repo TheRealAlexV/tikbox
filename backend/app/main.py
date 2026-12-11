@@ -15,7 +15,7 @@ from .config import (
     warn_if_auth_tokens_missing,
 )
 from .auth import bearer_token, verify_ingest_token
-from .db import init_db, record_viewers_in_db
+from .db import init_db, record_viewers_in_db, record_arrival_in_db
 from .event_bus import event_bus
 from .ingest_monitor import ingest_monitor
 from .ingest_guard import dropped_frame_guard
@@ -245,6 +245,21 @@ def create_app() -> FastAPI:
                                     "updated_at": row["updated_at"],
                                 }
                             )
+                        continue
+                    # Arrival sources (member frames) are durable but are not
+                    # events: the row goes to stream_arrivals and is deliberately
+                    # NOT broadcast on /ws, because at room-enter rate it would
+                    # spam every overlay connected to the socket. Handled before
+                    # event validation so an `arrival` frame can never be
+                    # mistaken for a malformed event.
+                    if isinstance(data, dict) and data.get("type") == "arrival":
+                        try:
+                            if record_arrival_in_db(data):
+                                ingest_monitor.on_event()
+                        except Exception as exc:
+                            # A locked database or a bad frame must not close the
+                            # ingest socket: every other stream shares it.
+                            logger.error(f"Could not record arrival frame: {exc}")
                         continue
                     # Parsing is the first operation that reads the frame's
                     # fields and it runs before any write, so a rejection here

@@ -124,7 +124,12 @@ async function withLivePath(fn) {
         )
       );
 
-      assert.strictEqual(frames.length, 0, 'member frames must never become event rows');
+      // The probe path now also forwards one `arrival` frame per member (see
+      // arrivals_frame.test.js); what must never appear is an *event* frame.
+      assert.ok(
+        frames.every((frame) => frame.type === 'arrival'),
+        'member frames must never become event rows'
+      );
       const probe = connector.getStatus().member_probe;
       assert.strictEqual(probe.member_frames, 1);
       assert.strictEqual(probe.member_malformed, 0);

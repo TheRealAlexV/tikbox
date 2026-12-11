@@ -346,6 +346,37 @@ restart time plus up to 3 s — a few gifts, a few chat lines, possibly a streak
 count. The TikTok session itself is untouched by a backend restart, so the room
 does not drop. Plan restarts between beats, not during a gift train.
 
+### 6.9 Where viewers come from (arrival sources)
+
+Every member frame (a viewer entering the room) is forwarded by the daemon as
+one `arrival` frame and stored in `stream_arrivals`. It is **not** an event: no
+`events` row is written and nothing is broadcast on `/ws`, so arrival traffic
+never appears in the event log or reaches an overlay.
+
+Ask for a window with:
+
+```
+curl -s 'http://127.0.0.1:8980/api/events/arrivals?stream=<stream_id>&last=24h'
+```
+
+Each response reports `total`, `unique_users`, `by_source`, `by_client_type`,
+`followers`, `hourly`, and two groupings:
+
+- `recommended` — sources starting with `homepage_hot` (TikTok's own name for
+  the For-You feed) or `follow_recommend` (the recommendation list reached from
+  the Following tab).
+- `unlabelled` — entries whose `clientEnterSource` was absent on the wire. They
+  stay `null`; no label is ever invented for them.
+
+`share` is the **share of observed entries, not of concurrent viewers**: it
+says what fraction of the arrivals we saw came through that surface, never how
+many people were watching. `unique_users` counts a viewer once per source, keyed
+on `user_id` and on the username when the wire omitted the id.
+
+The daemon's in-memory probe (`/api/ingest/status` → `member_probe`) still
+exists and now also reports non-zero `distinct_users_by_source`; the database is
+the durable copy a page or overlay should query.
+
 ---
 
 ## 7. Configuration reference
@@ -541,6 +572,7 @@ Read from `backend/app/routers/` on the date of writing. `auth` = requires
 | `/api/events/stats` | GET | no | same filters minus `limit`/`cursor`/`order`; `total`, `by_type`, `by_gift`, like totals, `range`, `capped` |
 | `/api/events/gifts` | GET | no | gift accounting over the same filters (plus `gifter_limit`/`gifter_offset`): `totals` with `diamonds`, a **payout range** and a **viewer gift-cost range** plus the constants used, `by_gift` (top 20 + `more`), paginated `by_gifter` and `by_gifter_total`. Every money figure is an estimate and carries its label. |
 | `/api/overlay/visibility` | GET / POST | POST only | Overlays Show/Hide |
+| `/api/events/arrivals` | GET | no | arrival sources (§6.9): filters `stream`, `since`/`until` (epoch s, `until` clamped to now) or `last` (`30m`…`7d`, default 24 h); returns `window`, `total`, `unique_users`, `by_source`, `by_client_type`, `followers`, `recommended`, `unlabelled`, `hourly`. `share` is of observed entries, not viewers. |
 | `/api/overlay/clear` | POST | yes | Panic Clear |
 | `/api/overlay/rotator/next` | POST | yes | Rotator Next |
 | `/api/overlay/rotator/pause` | POST | yes | Rotator Pause |

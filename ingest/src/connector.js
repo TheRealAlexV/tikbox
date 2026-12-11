@@ -1231,13 +1231,16 @@ class TikTokConnector {
       this.sendToBackend(normalized);
     });
 
-    // Member frames: a viewer entering the room. This is a measurement probe,
-    // not an event source — `member` is deliberately absent from the stored
-    // event types, and no row is written. Everything is tallied in
-    // `_memberProbe` and surfaced in getStatus().
+    // Member frames: a viewer entering the room. `member` is deliberately
+    // absent from the stored event types, so this path never writes an
+    // `events` row. Each frame is tallied in `_memberProbe` (in-memory, shown
+    // in getStatus()) *and* forwarded as one `arrival` frame so the backend can
+    // persist the arrival-source vocabulary and answer queries over a window.
     this.tiktokLive.on('member', (data) => {
       try {
         this._recordMemberFrame(data);
+        const arrival = this._memberArrivalFrame(data);
+        if (arrival) this.sendToBackend(arrival);
       } catch (err) {
         // Never let one bad frame stop the next. The inner recorder already
         // counts malformed input; this is the last-resort guard.
@@ -1561,6 +1564,48 @@ class TikTokConnector {
     other.last_seen = now;
   }
 
+  // Viewer identity for the distinct-user counts. Observed member frames carry
+  // no reliable top-level `userId`, which is why `distinct_users_by_source` was
+  // exporting `{}` despite ~47 frames: every frame keyed on `undefined` and was
+  // dropped. So the id is taken from the widest set of fields first and, when
+  // none is present, the username is used as the key (prefixed `name:` so it
+  // can never collide with a numeric id).
+  _memberIdentity(data) {
+    const user = data && typeof data.user === 'object' && data.user ? data.user : null;
+    const idRaw =
+      (data && data.userId) ||
+      (user && (user.idStr || user.id)) ||
+      (data && data.uniqueId);
+    const userId =
+      idRaw === undefined || idRaw === null || idRaw === '' ? null : String(idRaw);
+    const nameRaw =
+      (data && data.uniqueId) || (user && (user.uniqueId || user.displayId)) || null;
+    const username = nameRaw ? String(nameRaw) : null;
+    return { user_id: userId, username, key: userId ? userId : username ? `name:${username}` : null };
+  }
+
+  // One durable `arrival` frame per member message. `source` stays the raw wire
+  // string and is `null` when absent: the vocabulary is the point, so nothing is
+  // ever invented. `is_follower` reuses the probe's bucket mapping
+  // (true/false/null). A frame that is not an object yields null and the
+  // recorder has already counted it malformed.
+  _memberArrivalFrame(data) {
+    if (!data || typeof data !== 'object') return null;
+    const sourceRaw = data.clientEnterSource;
+    const clientRaw = data.clientEnterType;
+    const bucket = this._memberFollowBucket(data);
+    const identity = this._memberIdentity(data);
+    return {
+      type: 'arrival',
+      source: typeof sourceRaw === 'string' && sourceRaw !== '' ? sourceRaw : null,
+      client_type: typeof clientRaw === 'string' && clientRaw !== '' ? clientRaw : null,
+      user_id: identity.user_id,
+      username: identity.username,
+      is_follower: bucket === 'follower' ? true : bucket === 'non_follower' ? false : null,
+      timestamp: this._eventTimestamp(data),
+    };
+  }
+
   // Total by construction: a malformed frame is counted and skipped, never
   // thrown, so the next frame still processes.
   _recordMemberFrame(data) {
@@ -1583,7 +1628,7 @@ class TikTokConnector {
       this._memberClientLabel(data.clientEnterType),
       now
     );
-    this._memberAddUser(sourceLabel, data.userId, now);
+    this._memberAddUser(sourceLabel, this._memberIdentity(data).key, now);
     this._memberBump(p.by_follow, this._memberFollowBucket(data), now);
     this._memberRecordSample(
       this._memberTypeLabel(data.enterType),

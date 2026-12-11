@@ -407,6 +407,36 @@ def init_db(db_path: str = DB_PATH) -> None:
             """
         )
 
+        # Arrival sources (member frames): which surface a viewer entered from
+        # (`clientEnterSource`) plus the enter type and follower relation. This
+        # is durable on purpose — the in-memory probe answered "which labels
+        # exist" once and the answer is only useful if a page and an overlay
+        # can query a window of it later. It is still not an `events` row: the
+        # ingest loop stores an arrival frame here and never broadcasts it, so
+        # arrival traffic cannot spam overlays that listen on /ws.
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS stream_arrivals (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                stream_id TEXT NOT NULL,
+                user_id TEXT,
+                username TEXT,
+                source TEXT,
+                client_type TEXT,
+                is_follower INTEGER,
+                timestamp REAL NOT NULL
+            )
+            """
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_arrivals_stream_time "
+            "ON stream_arrivals (stream_id, timestamp)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_arrivals_source_time "
+            "ON stream_arrivals (source, timestamp)"
+        )
+
         # Song Requests
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS song_requests (
@@ -618,3 +648,80 @@ def record_viewers_in_db(frame: dict) -> dict | None:
             (stream_id,),
         ).fetchone()
     return dict(row) if row else None
+
+
+# -------------------------------------------------------------
+# Arrival sources (member frames) — durable, but not events
+# -------------------------------------------------------------
+
+def record_arrival_in_db(frame: dict) -> bool:
+    """Insert one ``arrival`` frame; return False when it carries no timestamp.
+
+    The ingest loop calls this *before* event validation and deliberately does
+    not broadcast the result, so an arrival never reaches ``/ws`` and never
+    writes an ``events`` row. A frame without a usable timestamp is refused
+    rather than stored at 0.0, which would land it in 1970 and pollute every
+    window query.
+    """
+    timestamp = frame.get("timestamp")
+    if isinstance(timestamp, bool) or timestamp is None:
+        return False
+    try:
+        timestamp = float(timestamp)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(timestamp):
+        return False
+
+    stream_id = str(frame.get("stream_id") or "default")
+
+    def _text(value):
+        if value is None:
+            return None
+        text = str(value)
+        return text or None
+
+    is_follower = frame.get("is_follower")
+    if not isinstance(is_follower, bool):
+        # The wire may send 0/1; anything else is unknown.
+        is_follower = None if is_follower is None else bool(is_follower)
+
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT INTO stream_arrivals "
+            "(stream_id, user_id, username, source, client_type, is_follower, timestamp) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                stream_id,
+                _text(frame.get("user_id")),
+                _text(frame.get("username")),
+                _text(frame.get("source")),
+                _text(frame.get("client_type")),
+                None if is_follower is None else int(is_follower),
+                timestamp,
+            ),
+        )
+        conn.commit()
+    return True
+
+
+def fetch_arrivals(stream_id: str | None, since: float, until: float) -> list[dict]:
+    """Every arrival row in ``[since, until]`` for one stream, oldest first.
+
+    Aggregation lives in the router so the arithmetic (shares, per-source
+    distinct users) is testable in one place; this function only applies the
+    window and the stream filter.
+    """
+    clauses = ["timestamp >= ?", "timestamp <= ?"]
+    params: list[Any] = [since, until]
+    if stream_id is not None:
+        clauses.append("stream_id = ?")
+        params.append(stream_id)
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT stream_id, user_id, username, source, client_type, is_follower, "
+            "timestamp FROM stream_arrivals WHERE " + " AND ".join(clauses) +
+            " ORDER BY timestamp ASC, id ASC",
+            params,
+        ).fetchall()
+    return [dict(row) for row in rows]

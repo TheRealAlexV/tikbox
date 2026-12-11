@@ -8,7 +8,7 @@ import json
 import re
 import time
 from .. import config
-from ..db import get_connection
+from ..db import get_connection, fetch_arrivals
 from ..models import TikTokEvent
 
 # events.stream_id is NOT NULL DEFAULT 'default' (see the db.py migration), so a
@@ -288,6 +288,73 @@ def _parse_filters(
 
     filters["cursor"] = None if cursor is None else _decode_cursor(cursor)
     return filters
+
+
+#: Sources TikTok labels as "recommended". ``homepage_hot`` is TikTok's own
+#: string for the For-You (recommended) feed — observed live values were
+#: ``homepage_hot-live_cell`` and ``homepage_hot-video_head``; ``follow_recommend``
+#: is the recommendation list reached from the Following tab (observed value
+#: ``follow_recommend-message``). Matching is by prefix so a new sub-surface
+#: under either one stays classified without another deploy. Nothing else is
+#: guessed: a source outside this list is reported as itself, never rewritten.
+_RECOMMENDED_SOURCE_PREFIXES = ("homepage_hot", "follow_recommend")
+
+_ARRIVAL_DEFAULT_WINDOW_SECONDS = _DEFAULT_WINDOW_SECONDS
+
+
+def _arrival_user_key(row) -> Optional[str]:
+    """Stable per-viewer key: ``user_id`` when present, else the username.
+
+    The wire's member frames do not always carry a top-level ``user_id`` (which
+    is why the in-memory probe once exported an empty map), so a row that only
+    has a username still counts as one viewer. The ``name:`` prefix keeps the
+    two namespaces from colliding.
+    """
+    if row["user_id"]:
+        return str(row["user_id"])
+    if row["username"]:
+        return "name:" + str(row["username"])
+    return None
+
+
+def _parse_arrival_window(stream, since, until, last) -> dict:
+    """Window for ``/api/events/arrivals``, reusing the feed's validators.
+
+    Default is the last 24 h. ``last`` (``30m``, ``7d``) is a shortcut for
+    ``since=now-last``; it is refused together with an explicit ``since`` so the
+    window is never ambiguous. ``until`` is a ceiling, so pinning it to now is a
+    clamp and not an error.
+    """
+    now = time.time()
+    since_value = None if since is None else _parse_float("since", since)
+    until_value = None if until is None else _parse_float("until", until)
+
+    if last is not None:
+        if since_value is not None:
+            _bad("last and since are mutually exclusive")
+        match = _LAST_PATTERN.fullmatch(last)
+        if match is None:
+            _bad("last must look like 30m or 7d")
+        seconds = int(match.group(1)) * _UNIT_SECONDS[match.group(2)]
+        if seconds > _MAX_WINDOW_SECONDS:
+            _bad("last must be 7d or less")
+        since_value = now - seconds
+        until_value = now
+
+    if until_value is None:
+        until_value = now
+    if until_value > now:
+        until_value = now
+    if since_value is None:
+        since_value = until_value - _ARRIVAL_DEFAULT_WINDOW_SECONDS
+    if not (since_value < until_value):
+        _bad("since must be before until")
+
+    return {"stream": _opt_text(stream), "since": since_value, "until": until_value}
+
+
+def _hour_floor(timestamp: float) -> int:
+    return int(timestamp // 3600) * 3600
 
 
 def build_where(filters) -> tuple[str, dict]:
@@ -811,4 +878,125 @@ async def events_gifts(
         "more": max(0, by_gift_total - len(by_gift)),
         "by_gifter": by_gifter,
         "by_gifter_total": unique_gifters,
+    }
+
+
+@router.get("/arrivals")
+def get_arrivals(
+    stream: Optional[str] = Query(None, description="Limit to one stream; omit for all streams"),
+    since: Optional[str] = Query(None, description="Window start, epoch seconds"),
+    until: Optional[str] = Query(None, description="Window end, epoch seconds (clamped to now)"),
+    last: Optional[str] = Query(None, description="Shortcut window: 30m, 6h, 7d (max 7d)"),
+):
+    """Arrival sources over a window, from durable member frames.
+
+    Every number here counts **observed entries**, not viewers: ``share`` is the
+    share of observed entries, not of concurrent viewers, so it says what part
+    of the arrivals we saw came through a given surface — never how many people
+    were watching. ``unique_users`` is a per-source distinct count keyed on
+    ``user_id`` and, when the wire omitted it, on the username.
+
+    ``recommended`` groups the For-You surfaces (see
+    ``_RECOMMENDED_SOURCE_PREFIXES``); ``unlabelled`` is every entry whose
+    ``clientEnterSource`` was absent, which is reported as ``null`` and never
+    guessed into a label.
+    """
+    window = _parse_arrival_window(stream, since, until, last)
+    rows = fetch_arrivals(window["stream"], window["since"], window["until"])
+
+    total = len(rows)
+    all_users = set()
+    by_source: dict = {}
+    by_client: dict = {}
+    followers = {"follower": 0, "non_follower": 0, "unknown": 0}
+    recommended_entries = 0
+    recommended_users = set()
+    recommended_sources: dict = {}
+    unlabelled_entries = 0
+    hourly_counts: dict = {}
+
+    for row in rows:
+        key = _arrival_user_key(row)
+        if key is not None:
+            all_users.add(key)
+
+        source = row["source"]
+        bucket = by_source.setdefault(source, {"entries": 0, "users": set()})
+        bucket["entries"] += 1
+        if key is not None:
+            bucket["users"].add(key)
+
+        client_type = row["client_type"]
+        by_client[client_type] = by_client.get(client_type, 0) + 1
+
+        if row["is_follower"] is None:
+            followers["unknown"] += 1
+        elif row["is_follower"]:
+            followers["follower"] += 1
+        else:
+            followers["non_follower"] += 1
+
+        if source is None:
+            unlabelled_entries += 1
+        elif source.startswith(_RECOMMENDED_SOURCE_PREFIXES):
+            recommended_entries += 1
+            recommended_sources[source] = recommended_sources.get(source, 0) + 1
+            if key is not None:
+                recommended_users.add(key)
+
+        hour = _hour_floor(float(row["timestamp"]))
+        hourly_counts[hour] = hourly_counts.get(hour, 0) + 1
+
+    def _share(count: int) -> float:
+        return round(count / total, 3) if total else 0.0
+
+    start_hour = _hour_floor(window["since"])
+    end_hour = _hour_floor(window["until"])
+    hourly = []
+    hour = start_hour
+    while hour <= end_hour:
+        label = time.strftime("%Y-%m-%dT%H:00:00Z", time.gmtime(hour))
+        hourly.append({"hour": label, "entries": hourly_counts.get(hour, 0)})
+        hour += 3600
+
+    return {
+        "window": {
+            "stream": window["stream"],
+            "since": window["since"],
+            "until": window["until"],
+            "seconds": window["until"] - window["since"],
+        },
+        "total": total,
+        "unique_users": len(all_users),
+        "by_source": [
+            {"source": source, "entries": bucket["entries"], "users": len(bucket["users"])}
+            for source, bucket in sorted(
+                by_source.items(),
+                key=lambda item: (-item[1]["entries"], item[0] or ""),
+            )
+        ],
+        "by_client_type": [
+            {"client_type": client_type, "entries": entries}
+            for client_type, entries in sorted(
+                by_client.items(),
+                key=lambda item: (-item[1], item[0] or ""),
+            )
+        ],
+        "followers": followers,
+        "recommended": {
+            "entries": recommended_entries,
+            "users": len(recommended_users),
+            "share": _share(recommended_entries),
+            "sources": [
+                source
+                for source, _ in sorted(
+                    recommended_sources.items(), key=lambda item: (-item[1], item[0])
+                )
+            ],
+        },
+        "unlabelled": {
+            "entries": unlabelled_entries,
+            "share": _share(unlabelled_entries),
+        },
+        "hourly": hourly,
     }
