@@ -44,6 +44,7 @@ NONAME_STREAM = "gifts-noname"
 SESSION_STREAM = "gifts-session"
 GROUP_STREAM = "gifts-group"
 EDGE_STREAM = "gifts-edge"
+INV_STREAM = "gifts-invariant"
 
 DAY1 = "2026-01-05T10:00:00+00:00"
 DAY2 = "2026-01-06T12:00:00+00:00"
@@ -103,7 +104,7 @@ def client():
 def seeded(client):
     streams = (STREAM, EMPTY_STREAM, REPEAT_STREAM, BULK_STREAM,
                RECIPIENT_STREAM, NONAME_STREAM, SESSION_STREAM, GROUP_STREAM,
-               EDGE_STREAM)
+               EDGE_STREAM, INV_STREAM)
     with get_connection() as conn:
         for sid in streams:
             conn.execute("DELETE FROM events WHERE stream_id = ?", (sid,))
@@ -169,6 +170,33 @@ def seeded(client):
                 "ug", "gina", "Gina", PRICEY, 10, 2, group="g1")
         _insert(conn, GROUP_STREAM, "g1d", "2026-05-01T10:00:03+00:00",
                 "ug", "gina", "Gina", PRICEY, 10, 5, group="g1")
+        # every grouping must tie: duplicate frame (units 0), unpriced frame,
+        # no-group fallback streak, and an unresolved sender with no gift id
+        _insert(conn, INV_STREAM, "i1", "2026-07-01T10:00:00+00:00",
+                "ui", "ivan", "Ivan", PRICEY, 9, 1, group="ig")
+        _insert(conn, INV_STREAM, "i2", "2026-07-01T10:00:01+00:00",
+                "ui", "ivan", "Ivan", PRICEY, 9, 2, group="ig")
+        _insert(conn, INV_STREAM, "i3", "2026-07-01T10:00:02+00:00",
+                "ui", "ivan", "Ivan", PRICEY, 9, 2, group="ig")
+        _insert(conn, INV_STREAM, "i4", "2026-07-01T10:00:03+00:00",
+                "ui", "ivan", "Ivan", PRICEY, None, 1, group="ig2")
+        _insert(conn, INV_STREAM, "i5", "2026-07-01T10:01:00+00:00",
+                "uj", "jane", "Jane", LION, 5, 1)
+        _insert(conn, INV_STREAM, "i6", "2026-07-01T10:01:01+00:00",
+                "uj", "jane", "Jane", LION, 5, 2)
+        conn.execute(
+            "INSERT OR REPLACE INTO events "
+            "(id, event_type, timestamp, user_id, username, display_name, "
+            "raw_payload, processed, is_simulated, stream_id) "
+            "VALUES ('i7', 'gift', ?, '', '', '', ?, 1, 0, ?)",
+            (_ts("2026-07-01T10:02:00+00:00"),
+             json.dumps({"id": "i7", "event_type": "gift",
+                         "timestamp": _ts("2026-07-01T10:02:00+00:00"),
+                         "user_id": "", "username": "",
+                         "data": {"diamond_count": 4, "repeat_count": 3}}),
+             INV_STREAM),
+        )
+
         # a frame with neither a sender identity nor a gift identity
         conn.execute(
             "INSERT OR REPLACE INTO events "
@@ -680,3 +708,35 @@ def test_by_gifter_rows_carry_name_and_handle(client):
     assert alice["handle"] == "alice"
     assert alice["resolved"] is True
     assert alice["user_id"] == "u1"
+
+
+def test_every_grouping_ties_to_the_headline_for_items_and_diamonds(client):
+    body = _summary(client, INV_STREAM, {
+        "from": "2026-07-01T00:00:00Z", "to": "2026-07-02T00:00:00Z",
+    })
+    t = body["totals"]
+    item_sums = [
+        sum(r["count"] for r in body["by_gift"]),
+        sum(r["gifts"] for r in body["by_gifter"]),
+        sum(r["gifts"] for r in body["by_session"]),
+    ]
+    diamond_sums = [
+        sum(r["diamonds"] for r in body["by_gift"]),
+        sum(r["diamonds"] for r in body["by_gifter"]),
+        sum(r["diamonds"] for r in body["by_session"]),
+    ]
+    assert item_sums == [t["gifts"]] * 3
+    assert diamond_sums == [t["diamonds"]] * 3
+    # 2 priced units at 9 + one duplicate frame (0) + 1 unpriced (0 diamonds)
+    # + a 2-unit no-group streak at 5 + a 3-unit unresolved frame at 4
+    assert t["gifts"] == 2 + 1 + 2 + 3
+    assert t["diamonds"] == 18 + 0 + 10 + 12
+    assert t["unknown_price_frames"] == 1
+    assert sum(r["sends"] for r in body["by_gift"]) == t["sends"]
+    # the ledger's per-row figures add up to the same two numbers
+    rows = client.get("/api/gifts/ledger", params={
+        "stream": INV_STREAM, "from": "2026-07-01T00:00:00Z",
+        "to": "2026-07-02T00:00:00Z", "limit": "1000",
+    }).json()["rows"]
+    assert sum(r["gift"]["diamonds"] for r in rows) == t["diamonds"]
+    assert sum(r["gift"]["count"] for r in rows) == t["gifts"]
