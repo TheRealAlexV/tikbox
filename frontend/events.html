@@ -463,6 +463,159 @@
     .acc-more button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
     .acc-count { font-size: 0.75rem; color: var(--soft); }
 
+    /* ------------------------------------------------------ arrivals panel */
+    /* The band answers "how is it going"; this answers "where did they come
+       from", which is the number most likely to be misread, because every
+       figure here counts entries rather than people. A disclosure for the same
+       reason the books are one: the band is a glance, this is a second read. */
+    .arrivals {
+      grid-column: 1 / -1;
+      margin: 0.45rem 0 0;
+      border-top: 1px solid var(--rule);
+    }
+    .arr-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.15rem 0.6rem;
+      padding: 0.32rem 0.8rem;
+    }
+    .arr-head h2 {
+      margin: 0;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      letter-spacing: 0.09em;
+      text-transform: uppercase;
+      color: var(--soft);
+    }
+    .arr-span { font-weight: 400; color: #8f8b95; }
+    .arr-span:not(:empty)::before { content: " · "; }
+    .arr-panel {
+      padding: 0.1rem 0.8rem 0.6rem;
+      /* Capped so the expanded panel never owns the whole screen: at 900 x 700
+         the feed below has to keep rows of its own. */
+      max-height: min(36vh, 22rem);
+      overflow-y: auto;
+    }
+    .arr-panel[hidden] { display: none; }
+    @media (max-width: 1000px) {
+      .arr-panel { max-height: min(28vh, 16rem); }
+    }
+
+    .arr-lead {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.1rem 0.6rem;
+    }
+    /* The headline is the line an operator quotes, so it is the largest thing
+       in the block. The recommended share sits just under it, in the accent,
+       at nearly the same size: it is the answer people came for, and it does
+       not need to shout to be read. */
+    .arr-headline {
+      margin: 0;
+      font-size: 1rem;
+      font-weight: 600;
+      letter-spacing: -0.005em;
+    }
+    .arr-headline .sep { color: #c8c4cc; font-weight: 400; }
+    .arr-headline .arr-people { font-weight: 400; color: #3f3c45; }
+    .arr-asof {
+      margin: 0;
+      font-size: 0.6875rem;
+      font-weight: 600;
+      color: #8a5300;
+      white-space: nowrap;
+    }
+    .arr-asof[hidden] { display: none; }
+    .arr-rec {
+      margin: 0.12rem 0 0;
+      font-size: 0.875rem;
+      font-weight: 600;
+      color: var(--accent);
+    }
+    .arr-rec[hidden] { display: none; }
+    .arr-rec .arr-approx { color: #7d99a1; font-weight: 400; }
+    .arr-rec.arr-none { color: var(--soft); font-weight: 400; }
+    .arr-rec .arr-rec-more {
+      margin-left: 0.4rem;
+      font-size: 0.75rem;
+      font-weight: 400;
+      color: var(--soft);
+    }
+    .arr-frame {
+      margin: 0.1rem 0 0;
+      font-size: 0.6875rem;
+      color: var(--soft);
+    }
+
+    table.arr-src { margin-top: 0.45rem; }
+    table.arr-src td:first-child { white-space: normal; }
+    .arr-unmapped {
+      margin-left: 0.3rem;
+      font-size: 0.625rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #8f8b95;
+    }
+
+    /* The caveat is body copy, not a tooltip: the sentence that keeps this
+       panel honest has to be readable without aiming at anything. */
+    .arr-foot {
+      position: sticky;
+      bottom: -1px;
+      margin-top: 0.35rem;
+      padding: 0.28rem 0 0.1rem;
+      background: var(--paper);
+      border-top: 1px solid var(--rule);
+    }
+    .arr-foot .arr-caveat { margin: 0; }
+    .arr-foot .arr-caveat + .arr-caveat { margin-top: 0.12rem; }
+    .arr-caveat {
+      margin: 0.35rem 0 0;
+      font-size: 0.6875rem;
+      line-height: 1.35;
+      color: #6f6b76;
+      font-style: italic;
+    }
+    .arr-caveat[hidden] { display: none; }
+    .arr-warn { color: #8a5300; }
+    .arr-follow {
+      margin: 0.26rem 0 0;
+      font-size: 0.75rem;
+      color: var(--soft);
+    }
+    .arr-follow[hidden] { display: none; }
+    .arr-follow .n { font-weight: 600; color: var(--ink); }
+    .arr-scope {
+      margin: 0.1rem 0 0;
+      font-size: 0.6875rem;
+      color: #8f8b95;
+    }
+
+    .arr-spark-wrap { margin-top: 0.5rem; }
+    .arr-spark-wrap[hidden] { display: none; }
+    .arr-spark svg { display: block; width: 100%; height: 46px; }
+    .arr-axis {
+      display: flex;
+      justify-content: space-between;
+      margin: 0.1rem 0 0;
+    }
+    .arr-empty {
+      margin: 0.3rem 0 0;
+      font-size: 0.8125rem;
+      color: var(--soft);
+    }
+    .arr-empty[hidden] { display: none; }
+    .arr-err {
+      margin: 0.3rem 0 0;
+      font-size: 0.75rem;
+      color: #a3123a;
+    }
+    .arr-err[hidden] { display: none; }
+
     .ghost {
       margin: 0.15rem 0 0;
       font-size: 0.8125rem;
@@ -1074,6 +1227,67 @@
           <span class="acc-count" id="acc-gifter-count"></span>
         </p>
       </section>
+
+      <!-- Where viewers came from, collapsed by default. Sibling to the books,
+           because it answers a different question than either column above:
+           the counts say how many arrivals, this says through which surface. -->
+      <section class="arrivals" id="arrivals" aria-labelledby="arrivals-title">
+        <div class="arr-head">
+          <h2 id="arrivals-title">how viewers arrived<span class="arr-span" id="arrivals-span"></span></h2>
+          <button type="button" class="acc-tog" id="arr-tog" aria-expanded="false"
+                  aria-controls="arr-panel">
+            <span class="caret" aria-hidden="true">▸</span><span>source split</span>
+          </button>
+        </div>
+        <div class="arr-panel" id="arr-panel" hidden>
+          <div class="arr-lead">
+            <p class="arr-headline" id="arr-headline">—</p>
+            <p class="arr-asof" id="arr-asof" hidden></p>
+          </div>
+          <p class="arr-rec" id="arr-rec" hidden></p>
+          <p class="arr-frame" id="arr-frame">arrivals in this window — people entering, not people watching</p>
+          <p class="arr-scope" id="arr-scope">not narrowed by the filters below — this reads the stream and the window, nothing else</p>
+
+          <p class="arr-empty" id="arr-empty" hidden>No arrivals recorded yet. The source labels only appear once people start joining.</p>
+
+          <div id="arr-body" hidden>
+            <table class="acct arr-src" id="arr-src">
+              <caption class="vhide">entries by arrival source</caption>
+              <colgroup>
+                <col style="width:52%"><col style="width:16%"><col style="width:16%"><col style="width:16%">
+              </colgroup>
+              <thead>
+                <tr>
+                  <th scope="col">source</th>
+                  <th scope="col">entries</th>
+                  <th scope="col">people</th>
+                  <th scope="col">share</th>
+                </tr>
+              </thead>
+              <tbody id="arr-src-rows"></tbody>
+            </table>
+
+            <p class="arr-follow" id="arr-follow" hidden></p>
+
+            <div class="arr-spark-wrap" id="arr-spark-wrap" hidden>
+              <p class="acc-h">arrivals per hour</p>
+              <div class="arr-spark" id="arr-spark"></div>
+              <p class="arr-axis mono" id="arr-axis">
+                <span id="arr-first-hour"></span><span id="arr-last-hour"></span>
+              </p>
+            </div>
+          </div>
+
+          <p class="arr-err" id="arr-err" hidden></p>
+
+          <!-- Outside #arr-body on purpose: the caveat is the panel's honesty
+               footer, so it survives the empty state too and never scrolls. -->
+          <div class="arr-foot" id="arr-foot">
+            <p class="arr-caveat" id="arr-caveat">TikTok labels each entry, not each viewer; unlabelled entries are counted, not hidden.</p>
+            <p class="arr-caveat arr-warn" id="arr-warn" hidden>A third or more of arrivals were unlabelled, so treat the split as indicative.</p>
+          </div>
+        </div>
+      </section>
     </div>
 
     <p class="band-msg" id="band-msg">Loading the summary…</p>
@@ -1332,6 +1546,25 @@
     var accMoreWrapEl = document.getElementById('acc-more-wrap');
     var accMoreEl = document.getElementById('acc-more');
     var accCountEl = document.getElementById('acc-gifter-count');
+    var arrTogEl = document.getElementById('arr-tog');
+    var arrPanelEl = document.getElementById('arr-panel');
+    var arrSpanEl = document.getElementById('arrivals-span');
+    var arrHeadlineEl = document.getElementById('arr-headline');
+    var arrAsofEl = document.getElementById('arr-asof');
+    var arrRecEl = document.getElementById('arr-rec');
+    var arrFrameEl = document.getElementById('arr-frame');
+    var arrScopeEl = document.getElementById('arr-scope');
+    var arrEmptyEl = document.getElementById('arr-empty');
+    var arrBodyEl = document.getElementById('arr-body');
+    var arrErrEl = document.getElementById('arr-err');
+    var arrSrcEl = document.getElementById('arr-src');
+    var arrSrcRowsEl = document.getElementById('arr-src-rows');
+    var arrWarnEl = document.getElementById('arr-warn');
+    var arrFollowEl = document.getElementById('arr-follow');
+    var arrSparkWrapEl = document.getElementById('arr-spark-wrap');
+    var arrSparkEl = document.getElementById('arr-spark');
+    var arrFirstHourEl = document.getElementById('arr-first-hour');
+    var arrLastHourEl = document.getElementById('arr-last-hour');
     var pagerEl = document.getElementById('pager');
     var loadMoreEl = document.getElementById('load-more');
     var pagerNoteEl = document.getElementById('pager-note');
@@ -2441,6 +2674,443 @@
       loadAccounting(0);
     }
 
+    /* --------------------------------------------------------- arrivals */
+
+    /* The arrivals endpoint answers a different question than either column
+       above, so none of the filter state is sent with it: only the stream and
+       the window, which is what it documents. Every count from it is an
+       *entry* -- someone joining the room, counted once per arrival -- never a
+       person watching and never a concurrent viewer. The panel says that in
+       words instead of hoping it is understood. */
+    var ARRIVALS_PATH = '/api/events/arrivals';
+
+    /* Ten minutes. A split older than that is describing a different stream
+       than the one on screen, and must say so rather than pass as current. */
+    var ARRIVAL_STALE_MS = 10 * 60 * 1000;
+
+    /* TikTok's internal surface ids, said in words. Anything absent from this
+       map is printed exactly as the server sent it, in mono, with a muted note:
+       an unrecognised label is information, and dropping it would be a lie. */
+    var ARRIVAL_SOURCES = {
+      'homepage_hot-live_cell': 'Recommended feed \u00b7 live cell',
+      'homepage_hot-video_head': 'Recommended feed \u00b7 video head',
+      'follow_recommend-message': 'Follow recommendation',
+      'message-live_cover': 'Message \u00b7 live cover',
+      'live_merge-live_cover': 'Live merge',
+      'live_merge-toplive_live_cover': 'Live merge',
+      'push-push': 'Push notification',
+      'homepage_follow-live_cover': 'Following feed',
+      'others_homepage-following_list': 'Following list',
+      'others_homepage-others_photo': 'Profile or other'
+    };
+
+    var SVG_NS = 'http://www.w3.org/2000/svg';
+
+    var arr = {
+      open: false,
+      token: 0,
+      data: null,   // last answer: by_source, followers, recommended, hourly
+      error: '',
+      range: '',    // the f.range this answer was read under
+      at: 0
+    };
+
+    function arrivalsUrl() {
+      var p = new URLSearchParams();
+      if (stream && stream !== 'all') p.set('stream', stream);
+      /* The same rolling window as the counts and the books, so the three
+         panels can never describe different spans of the same minute. */
+      rollingWindow(p);
+      return ARRIVALS_PATH + '?' + p.toString();
+    }
+
+    function pctText(part, whole) {
+      if (!whole || whole <= 0 || part === null) return '\u2014';
+      return Math.round((part / whole) * 100) + '%';
+    }
+
+    /* "last 24 h" for the heading, from the window the server actually used:
+       asking for "all history" still gets a 24 h default back, and the block
+       must name the span it really covers. */
+    function spanWords(seconds) {
+      var s = Number(seconds);
+      if (!isFinite(s) || s <= 0) return '';
+      if (s < 3600) return 'last ' + Math.round(s / 60) + ' m';
+      if (s === 3600) return 'last hour';
+      if (s < 86400) return 'last ' + Math.round(s / 3600) + ' h';
+      if (s === 86400) return 'last 24 h';
+      return 'last ' + Math.round(s / 86400) + ' d';
+    }
+
+    /* Local wall clock, because "when" in this panel is a question about the
+       operator's own day and not about UTC. */
+    function hourLabel(ms) {
+      var d = new Date(ms);
+      var hh = d.getHours();
+      var mm = d.getMinutes();
+      return (hh < 10 ? '0' : '') + hh + ':' + (mm < 10 ? '0' : '') + mm;
+    }
+
+    /* A 24 h window ends at the same clock time it started, so "20:00" on both
+       ends of the axis would read as one hour, not a day. When the ends fall on
+       different days the label names the day too. */
+    function hourLabelFor(ms, withDay) {
+      if (!withDay) return hourLabel(ms);
+      var d = new Date(ms);
+      return d.getDate() + ' ' + d.toLocaleDateString(undefined, { month: 'short' })
+        + ' ' + hourLabel(ms);
+    }
+
+    function arrCell(text, cls) {
+      var td = document.createElement('td');
+      if (cls) td.className = cls;
+      td.textContent = text;
+      return td;
+    }
+
+    /* A source is either a known surface, a raw id the page has no words for,
+       or the honest absence of a label. The second case is the one that has to
+       be loud enough to notice and quiet enough not to alarm: mono, verbatim,
+       and marked. */
+    function arrivalSourceCell(row) {
+      var td = document.createElement('td');
+      var raw = row && row.source;
+      if (raw === null || raw === undefined || raw === '') {
+        td.textContent = 'Not labelled';
+        return td;
+      }
+      var key = String(raw);
+      if (Object.prototype.hasOwnProperty.call(ARRIVAL_SOURCES, key)) {
+        td.textContent = ARRIVAL_SOURCES[key];
+        return td;
+      }
+      if (key === 'unknown') {
+        /* The server can report the literal string "unknown" *and* an absent
+           label in the same window. Both read as "Not labelled", so the raw
+           value rides along quietly: two rows that look identical would look
+           like a bug, and merging them would invent a people count. */
+        td.textContent = 'Not labelled';
+        var rawNote = document.createElement('span');
+        rawNote.className = 'arr-unmapped mono';
+        rawNote.textContent = 'unknown';
+        rawNote.title = 'the server sent the literal label "unknown"';
+        td.appendChild(rawNote);
+        return td;
+      }
+      var code = document.createElement('span');
+      code.className = 'mono';
+      code.textContent = key;
+      var note = document.createElement('span');
+      note.className = 'arr-unmapped';
+      note.textContent = 'unmapped';
+      note.title = 'this surface is not in the page\u2019s dictionary yet, so it is shown as the server sent it';
+      td.appendChild(code);
+      td.appendChild(note);
+      return td;
+    }
+
+    /* Bars, no axes, no motion: the shape is the question ("did people
+       arrive all day, or all at once"), and the exact hours are already in the
+       table above. Only the first and last hour are labelled, so the bars
+       cannot be read as a timeline of anything else. */
+    function paintSpark(hourly) {
+      arrSparkEl.replaceChildren();
+      var pts = [];
+      var src = Array.isArray(hourly) ? hourly : [];
+      for (var i = 0; i < src.length; i++) {
+        var h = src[i] && typeof src[i] === 'object' ? src[i] : null;
+        if (!h) continue;
+        /* The server names an hour as an ISO string ("2026-12-11T01:00:00Z"),
+           not as epoch seconds, so Date.parse comes first; a bare number is
+           still accepted in case that ever changes. */
+        var ms = typeof h.hour === 'string' ? Date.parse(h.hour) : msFromStamp(h.hour);
+        if (!isFinite(ms)) ms = 0;
+        var n = readCount(h.entries);
+        if (!ms || n === null) continue;
+        pts.push({ ms: ms, n: n });
+      }
+      if (!pts.length) {
+        arrSparkWrapEl.hidden = true;
+        return;
+      }
+      pts.sort(function (a, b) { return a.ms - b.ms; });
+      arrSparkWrapEl.hidden = false;
+
+      var W = 600, H = 46, pad = 3;
+      var max = 1;
+      for (i = 0; i < pts.length; i++) if (pts[i].n > max) max = pts[i].n;
+      var t0 = pts[0].ms;
+      var t1 = pts[pts.length - 1].ms;
+      var slot = W / pts.length;
+      var gap = Math.min(2, slot * 0.2);
+
+      var svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', 'arrivals per hour, ' + pts.length
+        + (pts.length === 1 ? ' hour' : ' hours') + ', peak ' + fmtInt(max));
+
+      /* One bar per hour bucket, because an hour is a bucket and not a point
+         on a curve: a line would say people arrived "between" hours. A bucket
+         with entries is never drawn thinner than 2 units, so one arrival does
+         not vanish next to a peak of 40; an empty hour draws nothing at all. */
+      for (i = 0; i < pts.length; i++) {
+        if (pts[i].n <= 0) continue;
+        var h = Math.max(2, (pts[i].n / max) * (H - pad));
+        var bar = document.createElementNS(SVG_NS, 'rect');
+        bar.setAttribute('class', 'arr-bar');
+        bar.setAttribute('x', String(Math.round((i * slot + gap / 2) * 10) / 10));
+        bar.setAttribute('y', String(Math.round((H - 1 - h) * 10) / 10));
+        bar.setAttribute('width', String(Math.round((slot - gap) * 10) / 10));
+        bar.setAttribute('height', String(Math.round(h * 10) / 10));
+        bar.setAttribute('fill', '#0b5466');
+        var tip = document.createElementNS(SVG_NS, 'title');
+        tip.textContent = hourLabel(pts[i].ms) + ' \u00b7 ' + fmtInt(pts[i].n)
+          + (pts[i].n === 1 ? ' arrival' : ' arrivals');
+        bar.appendChild(tip);
+        svg.appendChild(bar);
+      }
+
+      var base = document.createElementNS(SVG_NS, 'line');
+      base.setAttribute('x1', '0');
+      base.setAttribute('y1', String(H - 0.5));
+      base.setAttribute('x2', String(W));
+      base.setAttribute('y2', String(H - 0.5));
+      base.setAttribute('stroke', '#dedad2');
+      base.setAttribute('stroke-width', '1');
+      base.setAttribute('vector-effect', 'non-scaling-stroke');
+      svg.appendChild(base);
+
+      arrSparkEl.appendChild(svg);
+      var withDay = new Date(t0).toDateString() !== new Date(t1).toDateString();
+      arrFirstHourEl.textContent = hourLabelFor(t0, withDay);
+      arrLastHourEl.textContent = hourLabelFor(t1, withDay);
+      arrFirstHourEl.title = new Date(t0).toString();
+      arrLastHourEl.title = new Date(t1).toString();
+    }
+
+    function arrivalsTitle(w) {
+      var span = spanWords(w && w.seconds);
+      arrSpanEl.textContent = span;
+    }
+
+    function paintArrivals() {
+      if (!arr.open) return;
+
+      var d = arr.data;
+      var w = d && d.window && typeof d.window === 'object' ? d.window : {};
+      var total = readCount(d && d.total);
+      var people = readCount(d && d.unique_users);
+
+      arrErrEl.hidden = !arr.error;
+      arrErrEl.textContent = arr.error || '';
+      arrivalsTitle(w);
+
+      if (!d) {
+        arrHeadlineEl.hidden = false;
+        arrHeadlineEl.textContent = arr.error || 'Reading the arrivals\u2026';
+        arrRecEl.hidden = true;
+        arrBodyEl.hidden = true;
+        arrEmptyEl.hidden = true;
+        arrAsofEl.hidden = true;
+        arrScopeEl.hidden = true;
+        return;
+      }
+
+      /* The window the server answered for is the one thing that decides
+         whether these numbers describe now. A panel showing yesterday's split
+         as current is the failure this line exists to prevent. */
+      var untilMs = msFromStamp(w.until);
+      var age = untilMs ? Math.max(0, Date.now() - untilMs) : 0;
+      if (untilMs && age > ARRIVAL_STALE_MS) {
+        arrAsofEl.hidden = false;
+        arrAsofEl.textContent = 'as of ' + agePhrase(age);
+        arrAsofEl.title = 'this window ended at ' + new Date(untilMs).toString();
+      } else {
+        arrAsofEl.hidden = true;
+      }
+
+      if (total === 0) {
+        arrHeadlineEl.hidden = true;
+        arrRecEl.hidden = true;
+        arrBodyEl.hidden = true;
+        arrEmptyEl.hidden = false;
+        arrScopeEl.hidden = false;
+        return;
+      }
+
+      arrHeadlineEl.hidden = false;
+      arrEmptyEl.hidden = true;
+      arrScopeEl.hidden = false;
+      arrBodyEl.hidden = false;
+
+      arrHeadlineEl.replaceChildren();
+      var nArrivals = document.createElement('span');
+      nArrivals.textContent = fmtInt(total) + (total === 1 ? ' arrival' : ' arrivals');
+      arrHeadlineEl.appendChild(nArrivals);
+      var sep = document.createElement('span');
+      sep.className = 'sep';
+      sep.textContent = ' \u00b7 ';
+      arrHeadlineEl.appendChild(sep);
+      var nPeople = document.createElement('span');
+      nPeople.className = 'arr-people';
+      nPeople.textContent = people === null
+        ? 'people unknown'
+        : fmtInt(people) + (people === 1 ? ' person' : ' people');
+      arrHeadlineEl.appendChild(nPeople);
+
+      /* The recommended-feed share: the answer most people came for. Stated
+         plainly, with its own counts beside it, because an operator asked what
+         "the share" was measured over. */
+      var rec = d.recommended && typeof d.recommended === 'object' ? d.recommended : {};
+      var recEntries = readCount(rec.entries);
+      var recUsers = readCount(rec.users);
+      var recShare = numOrNull(rec.share);
+      if (recShare === null && recEntries !== null && total > 0) recShare = recEntries / total;
+      if (recEntries === 0) {
+        /* Zero is not "approximately 0%": nothing came through the For-You
+           surfaces, and that is worth one plain sentence. */
+        arrRecEl.hidden = false;
+        arrRecEl.className = 'arr-rec arr-none';
+        arrRecEl.textContent = 'no arrivals from the recommended feed in this window';
+      } else if (recShare === null) {
+        arrRecEl.hidden = true;
+      } else {
+        arrRecEl.className = 'arr-rec';
+        arrRecEl.hidden = false;
+        arrRecEl.replaceChildren();
+        var approx = document.createElement('span');
+        approx.className = 'arr-approx';
+        approx.textContent = '\u2248 ';
+        approx.title = 'rounded to the nearest whole percent';
+        arrRecEl.appendChild(approx);
+        arrRecEl.appendChild(document.createTextNode(
+          Math.round(recShare * 100) + '% arrived from the recommended feed'));
+        if (recEntries !== null) {
+          var more = document.createElement('span');
+          more.className = 'arr-rec-more';
+          more.textContent = fmtInt(recEntries) + (recEntries === 1 ? ' entry' : ' entries')
+            + (recUsers === null ? '' : ' from ' + fmtInt(recUsers) + (recUsers === 1 ? ' person' : ' people'));
+          arrRecEl.appendChild(more);
+        }
+      }
+
+      var rows = Array.isArray(d.by_source) ? d.by_source : [];
+      arrSrcRowsEl.replaceChildren();
+      for (var i = 0; i < rows.length; i++) {
+        var r = rows[i] && typeof rows[i] === 'object' ? rows[i] : {};
+        var entries = readCount(r.entries);
+        var users = readCount(r.users);
+        var tr = document.createElement('tr');
+        tr.appendChild(arrivalSourceCell(r));
+        tr.appendChild(arrCell(entries === null ? '\u2014' : fmtInt(entries), ''));
+        tr.appendChild(arrCell(users === null ? '\u2014' : fmtInt(users), 'm'));
+        tr.appendChild(arrCell(pctText(entries, total), 'm'));
+        arrSrcRowsEl.appendChild(tr);
+      }
+      arrSrcEl.hidden = rows.length === 0;
+
+      /* Unlabelled is counted, not hidden: when a third or more of the entries
+         carry no label, the split is a description of the labelled part only
+         and the panel is obliged to say so. */
+      var un = d.unlabelled && typeof d.unlabelled === 'object' ? d.unlabelled : {};
+      var unShare = numOrNull(un.share);
+      if (unShare === null) {
+        var unEntries = readCount(un.entries);
+        if (unEntries !== null && total > 0) unShare = unEntries / total;
+      }
+      arrWarnEl.hidden = !(unShare !== null && unShare > 0.3);
+
+      var fol = d.followers && typeof d.followers === 'object' ? d.followers : {};
+      var follower = readCount(fol.follower);
+      var nonFollower = readCount(fol.non_follower);
+      var unknownFollow = readCount(fol.unknown);
+      arrFollowEl.replaceChildren();
+      if (follower === null && nonFollower === null) {
+        arrFollowEl.hidden = true;
+      } else {
+        arrFollowEl.hidden = false;
+        var label = document.createElement('span');
+        label.textContent = 'follower status \u00b7 ';
+        arrFollowEl.appendChild(label);
+        var pairs = [];
+        if (follower !== null) pairs.push([follower, 'follower']);
+        if (nonFollower !== null) pairs.push([nonFollower, 'non-follower']);
+        if (unknownFollow !== null && unknownFollow > 0) pairs.push([unknownFollow, 'unknown']);
+        for (i = 0; i < pairs.length; i++) {
+          if (i) arrFollowEl.appendChild(document.createTextNode(' \u00b7 '));
+          var num = document.createElement('span');
+          num.className = 'n';
+          num.textContent = fmtInt(pairs[i][0]);
+          arrFollowEl.appendChild(num);
+          arrFollowEl.appendChild(document.createTextNode(
+            ' ' + pairs[i][1] + (pairs[i][0] === 1 ? '' : 's')));
+        }
+      }
+
+      paintSpark(d.hourly);
+    }
+
+    function loadArrivals() {
+      var token = ++arr.token;
+      var rangeAtRead = f.range;
+      arr.error = '';
+      return fetch(arrivalsUrl(), { cache: 'no-store' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          if (token !== arr.token) return; // an older question, or another view
+          arr.data = data && typeof data === 'object' ? data : null;
+          arr.range = rangeAtRead;
+          arr.at = Date.now();
+          paintArrivals();
+        })
+        .catch(function (err) {
+          if (token !== arr.token) return;
+          console.warn('[events] arrivals failed:', err);
+          /* The last answer stays on screen, because it is still the last thing
+             the server said -- but the window it described is now old, and the
+             stale line above says so on its own. */
+          arr.error = 'The arrival sources could not be read (' + errText(err) + ').'
+            + (arr.data ? ' Showing the last answer that worked.' : '');
+          paintArrivals();
+        });
+    }
+
+    /* Same rule as the books: never repaint under someone's hands. */
+    function arrivalsBusy() {
+      var el = document.activeElement;
+      return !!(el && arrPanelEl.contains && arrPanelEl.contains(el));
+    }
+
+    function resetArrivals() {
+      arr.token++;
+      arr.data = null;
+      arr.error = '';
+      if (!arr.open) return;
+      paintArrivals();
+      loadArrivals();
+    }
+
+    function toggleArrivals(open) {
+      arr.open = open;
+      arrPanelEl.hidden = !open;
+      arrTogEl.setAttribute('aria-expanded', open ? 'true' : 'false');
+      arrTogEl.setAttribute('aria-label', open ? 'hide the arrival source split' : 'show the arrival source split');
+      arrTogEl.querySelector('.caret').textContent = open ? '\u25be' : '\u25b8';
+      if (!open) return;
+      paintArrivals();
+      loadArrivals();
+    }
+
+    function autoRefreshArrivals() {
+      if (!arr.open || arrivalsBusy()) return;
+      loadArrivals();
+    }
+
     /* ------------------------------------------------------------ the bar */
 
     function buildBar() {
@@ -2737,6 +3407,10 @@
          the moment a filter changes -- and it says so by re-reading, not by
          leaving yesterday's totals under today's filter. */
       if (acc.open) resetAccounting();
+      /* The arrivals split ignores the filters, so only a different window is
+         a different question for it: the stream it already follows is handled
+         where the stream changes. */
+      if (arr.open && arr.range !== f.range) resetArrivals();
     }
 
     /* --------------------------------------------------------------- the URL */
@@ -2961,6 +3635,10 @@
         toggleAccounting(!acc.open);
       });
 
+      arrTogEl.addEventListener('click', function () {
+        toggleArrivals(!arr.open);
+      });
+
       /* The payout cells choose range or midpoint by width, so a resize across
          that line repaints them instead of leaving a range squeezed into a
          narrow column. */
@@ -2984,6 +3662,7 @@
         if (document.visibilityState !== 'visible') return;
         refreshStats();
         autoRefreshAccounting();
+        autoRefreshArrivals();
         if (panelEl.hidden === false) refreshGiftOptions();
       });
 
@@ -3018,6 +3697,7 @@
         if (document.visibilityState === 'visible') {
           refreshStats();
           autoRefreshAccounting();
+          autoRefreshArrivals();
           if (panelEl.hidden === false) refreshGiftOptions();
         }
         scheduleStats();
@@ -3134,6 +3814,8 @@
       startView();
       refreshSummary();
       if (acc.open) resetAccounting();
+      /* A different stream is a different set of arrivals entirely. */
+      if (arr.open) resetArrivals();
     }
 
     selectEl.addEventListener('change', function () {
@@ -3616,6 +4298,7 @@
          open: a manual refresh that left the accounting untouched would be a
          control that half works. */
       if (acc.open) resetAccounting();
+      if (arr.open) loadArrivals();
     });
 
     /* -------------------------------------------------------------- socket */

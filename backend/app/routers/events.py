@@ -292,12 +292,15 @@ def _parse_filters(
 
 #: Sources TikTok labels as "recommended". ``homepage_hot`` is TikTok's own
 #: string for the For-You (recommended) feed — observed live values were
-#: ``homepage_hot-live_cell`` and ``homepage_hot-video_head``; ``follow_recommend``
-#: is the recommendation list reached from the Following tab (observed value
-#: ``follow_recommend-message``). Matching is by prefix so a new sub-surface
-#: under either one stays classified without another deploy. Nothing else is
-#: guessed: a source outside this list is reported as itself, never rewritten.
-_RECOMMENDED_SOURCE_PREFIXES = ("homepage_hot", "follow_recommend")
+#: ``homepage_hot-live_cell`` and ``homepage_hot-video_head``. Matching is by
+#: prefix so a new sub-surface under it stays classified without another
+#: deploy. Nothing else is guessed: a source outside this list is reported as
+#: itself, never rewritten.
+#: ``follow_recommend`` is deliberately excluded: it is a different surface
+#: (the recommendation list reached from the Following tab, observed value
+#: ``follow_recommend-message``), the page renders it as its own row, and the
+#: rollup must agree with that table.
+_RECOMMENDED_SOURCE_PREFIXES = ("homepage_hot",)
 
 _ARRIVAL_DEFAULT_WINDOW_SECONDS = _DEFAULT_WINDOW_SECONDS
 

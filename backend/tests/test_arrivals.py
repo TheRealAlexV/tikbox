@@ -28,12 +28,6 @@ from backend.app.main import app
 
 INGEST_TOKEN = "arrivals-token-0123456789abcdef"
 
-RECOMMENDED_SOURCES = (
-    "homepage_hot-live_cell",
-    "homepage_hot-video_head",
-    "follow_recommend-message",
-)
-
 
 @pytest.fixture
 def client(monkeypatch):
@@ -117,20 +111,59 @@ def test_totals_by_source_and_shares(client):
 
     assert body["followers"] == {"follower": 2, "non_follower": 2, "unknown": 3}
 
-    # Recommended = homepage_hot* and follow_recommend*, share over total.
-    assert body["recommended"]["entries"] == 4
+    # Recommended = homepage_hot* only. follow_recommend-message is a different
+    # surface and stays its own row in by_source, so it must not be folded in.
+    assert body["recommended"]["entries"] == 3
     assert body["recommended"]["users"] == 3
-    assert body["recommended"]["share"] == round(4 / 7, 3)
+    assert body["recommended"]["share"] == round(3 / 7, 3)
     assert set(body["recommended"]["sources"]) == {
         "homepage_hot-live_cell",
         "homepage_hot-video_head",
-        "follow_recommend-message",
     }
 
     assert body["unlabelled"]["entries"] == 2
     assert body["unlabelled"]["share"] == round(2 / 7, 3)
 
     assert sum(point["entries"] for point in body["hourly"]) == 7
+
+
+def test_follow_recommend_is_not_counted_as_recommended(client):
+    """``follow_recommend`` is a different surface: own row, never in recommended.
+
+    The page renders a ``Follow recommendation`` row and a rollup that sums only
+    the recommended (hot) feed; folding ``follow_recommend`` into the rollup made
+    the two disagree by exactly that row's count.
+    """
+    now = time.time()
+    rows = [
+        ("homepage_hot-live_cell", "click", True, "u1", now - 300),
+        ("homepage_hot-video_head", "click", True, "u2", now - 200),
+        ("follow_recommend-message", "draw", None, "u3", now - 150),
+        ("follow_recommend-message", "draw", None, "u4", now - 100),
+        ("follow_recommend-message", "draw", None, "u5", now - 50),
+    ]
+    with _seed("arrivals-follow-rec", rows):
+        body = client.get(
+            "/api/events/arrivals",
+            params={
+                "stream": "arrivals-follow-rec",
+                "since": now - 3600,
+                "until": now,
+            },
+        ).json()
+
+    assert body["total"] == 5
+    assert body["recommended"]["entries"] == 2
+    assert body["recommended"]["users"] == 2
+    assert body["recommended"]["share"] == round(2 / 5, 3)
+    assert set(body["recommended"]["sources"]) == {
+        "homepage_hot-live_cell",
+        "homepage_hot-video_head",
+    }
+
+    by_source = {item["source"]: item for item in body["by_source"]}
+    assert by_source["follow_recommend-message"]["entries"] == 3
+    assert by_source["follow_recommend-message"]["users"] == 3
 
 
 def test_same_user_twice_is_two_entries_one_user(client):
