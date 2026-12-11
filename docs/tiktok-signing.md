@@ -163,7 +163,7 @@ What the daemon does now (`ingest/src/connector.js`):
 | not live / room unavailable | `not live`, `offline`, `user_not_found`, … | same ladder, then 10 min forever |
 | rate limited / 429 | status 429 or `rate limit` / `too many requests` | never faster than 15 min |
 | bad credentials / signature | status 401/403 or `unauthorized` / `invalid api key` / `signature` | 1 h |
-| budget exhausted | local counter, not the vendor | 10 min recheck, **no outbound request** |
+| budget refused | a window counter at zero, or a wait still running | waits exactly the time the budget names, **no outbound request**; reported as `budget_exhausted` only when a counter is at zero, else `waiting` |
 
 A successful connect resets the ladder to 15s. Worst case for an offline room is
 4 attempts + 144 ten-minute rechecks = **148 attempts/day**, about 10% of the free tier, which
@@ -171,10 +171,22 @@ leaves the budget for a stream that actually starts.
 
 ### The local attempt budget
 
-- One rolling **24h** window of outbound connect-attempt timestamps, counted **before** the
-  connect is attempted, so a refused attempt costs no vendor request.
-- Default cap **1,200/day** (`TIKBOX_ATTEMPT_CAP`), i.e. 300 short of the vendor's 1,500, so
-  retries and other Euler tooling keep headroom. Set it lower, never higher than your plan.
+- Three rolling windows (minute, hour, day) of outbound connect-attempt timestamps, counted
+  **before** the connect is attempted, so a refused attempt costs no vendor request.
+- Caps follow the credential, not a plan tier guessed in code: a **keyed** credential gets the
+  Euler Community numbers **5/min, 60/h and 1,500/day**, while an anonymous, keyless one keeps
+  the IP-scoped **3/min, 30/h and 100/day**. `TIKBOX_ATTEMPT_MINUTE_CAP`,
+  `TIKBOX_ATTEMPT_HOUR_CAP` and `TIKBOX_ATTEMPT_CAP` override them; set them lower, never
+  higher than the plan allows. The daemon reports the cap it enforced as `attempts_cap` in each
+  status frame, and the settings page meters against that instead of its own constant.
+- The counters are per credential (that is what the sign server limits), but a wait
+  (`next_allowed_at`) is stored **per stream** inside the same file. A room that goes offline and
+  defers its next try by an hour therefore no longer refuses another room on the same key before
+  its first attempt. The one-connection-per-account lock is unchanged.
+- A pre-migration file may still carry a top-level `next_allowed_at`. It is **ignored** on load:
+  the file is account-scoped, so the value cannot be attributed to the stream that wrote it, and
+  honouring it globally is exactly the starvation this per-stream split removes. The first
+  attempt after the upgrade is therefore allowed once the counters permit it.
 - Persisted to `data/ingest-attempts-<handle>.json` (`TIKBOX_ATTEMPT_BUDGET_PATH` overrides).
   Written atomically (temp file + rename); a restart reloads the spent count instead of
   starting fresh. `data/` is git-ignored. `deploy/tikbox-ingest.service` grants

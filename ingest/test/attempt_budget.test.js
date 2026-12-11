@@ -49,6 +49,29 @@ check('the default day cap is the measured 100, not the vendor 1500', () => {
   assert.strictEqual(new AttemptBudget({}).cap, 100);
 });
 
+check('a keyed credential gets the Community caps, anonymous keeps the IP caps', () => {
+  // 1,500 requests/day is the Community plan the operator holds; the retired
+  // 3/30/100 numbers were the anonymous, IP-scoped allowance and refused work
+  // the keyed plan allows.
+  const keyed = new AttemptBudget({ keyed: true, env: {} });
+  assert.strictEqual(keyed.cap, 1500);
+  assert.strictEqual(keyed.minuteCap, 5);
+  assert.strictEqual(keyed.hourCap, 60);
+  const anonymous = new AttemptBudget({ keyed: false, env: {} });
+  assert.strictEqual(anonymous.cap, 100);
+  assert.strictEqual(anonymous.minuteCap, 3);
+  assert.strictEqual(anonymous.hourCap, 30);
+  const tuned = new AttemptBudget({
+    keyed: true,
+    env: {
+      TIKBOX_ATTEMPT_CAP: '900',
+      TIKBOX_ATTEMPT_MINUTE_CAP: '2',
+      TIKBOX_ATTEMPT_HOUR_CAP: '40',
+    },
+  });
+  assert.deepStrictEqual([tuned.cap, tuned.minuteCap, tuned.hourCap], [900, 2, 40]);
+});
+
 check('the persisted file lives under data/, never inside node_modules', () => {
   const pKeyless = defaultAttemptBudgetPath('');
   assert.ok(!pKeyless.includes('node_modules'), pKeyless);

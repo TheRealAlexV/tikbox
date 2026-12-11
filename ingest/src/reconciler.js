@@ -23,6 +23,7 @@ const path = require('node:path');
 const log = require('./redact');
 const { TikTokConnector, defaultAttemptBudgetPath } = require('./connector');
 const { AttemptBudget } = require('./attempt_budget');
+const { resolveKeyPool, maskKey } = require('./key_pool');
 const { BackendSocket } = require('./backend_socket');
 
 const DEFAULT_POLL_MS = 15_000;
@@ -102,8 +103,11 @@ class StreamReconciler {
       options.configUrl || process.env.TIKBOX_CONFIG_URL || configUrlFromWsUrl(backendWsUrl);
     this.ingestToken = options.ingestToken || process.env.TIKBOX_INGEST_TOKEN || '';
     this.pollIntervalMs = Number(options.pollIntervalMs) || DEFAULT_POLL_MS;
-    this.globalEulerKey =
-      options.eulerApiKey !== undefined ? options.eulerApiKey : process.env.EULER_API_KEY || '';
+    this.globalEulerKeys = resolveKeyPool(
+      { eulerApiKey: options.eulerApiKey, eulerApiKeys: options.eulerApiKeys },
+      process.env
+    );
+    this.globalEulerKey = this.globalEulerKeys[0] || '';
     // Injectable for tests: no real socket, no real HTTP.
     this.sharedSocket =
       options.sharedSocket || new BackendSocket({ url: backendWsUrl, token: this.ingestToken });
@@ -228,6 +232,13 @@ class StreamReconciler {
     return row.streamer_handle;
   }
 
+  // The daemon's pool, with `globalEulerKey` still honoured as the single key it
+  // has always been (tests and older callers set it directly).
+  globalKeyPool() {
+    if (this.globalEulerKeys.length <= 1) return this.globalEulerKey ? [this.globalEulerKey] : [];
+    return this.globalEulerKeys;
+  }
+
   _startConnector(streamId, want) {
     const perStreamKey = want.has_key ? readPerStreamKey(streamId) : '';
     if (want.has_key && !perStreamKey) {
@@ -236,11 +247,23 @@ class StreamReconciler {
           'file was not readable; using EULER_API_KEY.'
       );
     }
-    const eulerApiKey = perStreamKey || this.globalEulerKey;
-    const budget = new AttemptBudget({
-      filePath: attemptBudgetPathForCredential(eulerApiKey),
-      cap: process.env.TIKBOX_ATTEMPT_CAP,
-    });
+    // A per-stream key file is a pool of one; without one, the stream may walk
+    // the daemon's staged pool, rotating between attempts.
+    const eulerApiKeys = perStreamKey ? [perStreamKey] : this.globalKeyPool();
+    const eulerApiKey = eulerApiKeys[0] || '';
+    // One budget per key, each in its own file: the counters are per credential
+    // and the account lock is per credential file too. With a single key the
+    // reconciler still owns the budget so it can seed it before start.
+    const budget =
+      eulerApiKeys.length <= 1
+        ? new AttemptBudget({
+            filePath: attemptBudgetPathForCredential(eulerApiKey),
+            streamId,
+            keyed: Boolean(eulerApiKey),
+            apiKey: eulerApiKey,
+            cap: process.env.TIKBOX_ATTEMPT_CAP,
+          })
+        : null;
 
     const connector = this.createConnector({
       streamId,
@@ -248,8 +271,9 @@ class StreamReconciler {
       backendWsUrl: this.backendWsUrl,
       ingestToken: this.ingestToken,
       eulerApiKey,
+      eulerApiKeys,
       sharedSocket: this.sharedSocket,
-      attemptBudget: budget,
+      ...(budget ? { attemptBudget: budget } : {}),
     });
     const entry = {
       connector,
@@ -257,30 +281,44 @@ class StreamReconciler {
       has_key: want.has_key,
       key_fingerprint: want.key_fingerprint ?? null,
     };
-    if (this.seedBudgets && budget.filePath) {
+    const budgets = budget
+      ? [budget]
+      : typeof connector.credentialBudgets === 'function'
+        ? connector.credentialBudgets()
+        : [];
+    if (this.seedBudgets && budgets.some((candidate) => candidate.filePath)) {
       // Ask the sign server what is left before the first attempt: a deleted or
       // stale local file must not look like a fresh allowance. Registered first
       // so a stop during the seed cannot be lost, then started.
       this.connectors.set(streamId, entry);
-      budget
-        .seedFromRateLimits(this.fetchImpl)
-        .catch((err) => this.log.warn(`[Ingest] rate_limits seed failed: ${err.message}`))
-        .then(() => {
-          if (this.connectors.get(streamId) !== entry) return; // stopped meanwhile
-          try {
-            connector.start();
-          } catch (err) {
-            this.connectors.delete(streamId);
-            this.log.error(`[Ingest] Stream ${streamId} failed to start: ${err.message}`);
-          }
-        });
+      Promise.all(
+        budgets.map((candidate) =>
+          candidate
+            .seedFromRateLimits(this.fetchImpl)
+            .catch((err) => this.log.warn(`[Ingest] rate_limits seed failed: ${err.message}`))
+        )
+      ).then(() => {
+        if (this.connectors.get(streamId) !== entry) return; // stopped meanwhile
+        try {
+          connector.start();
+        } catch (err) {
+          this.connectors.delete(streamId);
+          this.log.error(`[Ingest] Stream ${streamId} failed to start: ${err.message}`);
+        }
+      });
     } else {
       connector.start();
       this.connectors.set(streamId, entry);
     }
-    // Never log the key, only which source supplied one.
+    // Never log a key value, only which source supplied one and how many keys
+    // the stream may rotate through.
     const keySource = perStreamKey ? 'per-stream' : this.globalEulerKey ? 'global' : 'none';
-    this.log.info(`[Ingest] Stream ${streamId} started for @${want.streamer_handle} (key: ${keySource})`);
+    const rotation = eulerApiKeys.length > 1
+      ? `, keys: ${eulerApiKeys.map((key) => maskKey(key)).join('/')}`
+      : '';
+    this.log.info(
+      `[Ingest] Stream ${streamId} started for @${want.streamer_handle} (key: ${keySource}${rotation})`
+    );
   }
 
   _stopConnector(streamId, reason) {

@@ -3,6 +3,16 @@ const path = require('node:path');
 const WebSocket = require('ws');
 const log = require('./redact');
 const { AttemptBudget } = require('./attempt_budget');
+const { resolveKeyPool, maskKey } = require('./key_pool');
+const {
+  KeyStickiness,
+  PoolGuard,
+  PIN_TTL_MS,
+  MAX_SWITCHES_PER_DAY,
+  SWITCH_COOLDOWN_MS,
+  POOL_COOLDOWN_MS,
+  ANOMALY_ATTEMPTS,
+} = require('./key_stickiness');
 
 // Retry ladder for the TikTok connection. A flat retry spends the sign budget
 // in hours and then stops *everything*, including a room that later goes live.
@@ -10,9 +20,36 @@ const { AttemptBudget } = require('./attempt_budget');
 // failures at first, then 5, 15 and 60. The budget's rolling windows are the
 // hard gate; this ladder is only the spacing between a single stream's tries.
 const BACKOFF_STEPS_MS = [60_000, 300_000, 900_000, 3_600_000];
-const NOT_LIVE_RECHECK_MS = 3_600_000; // top ladder step: a room can wait an hour
+// A failure that may have spent a vendor request keeps the conservative top:
+// an unknown/auth failure can cost a sign request, so 5s flat would be 17,280
+// attempts a day against a measured 1,500.
+const LADDER_TOP_MS = 3_600_000;
+
+// Member-frame measurement probe. `WebcastMemberMessage` is the richest
+// per-viewer frame (clientEnterSource / enterType / clientEnterType plus the
+// user's follow info) and is the only in-repo lead for a For-You-Page traffic
+// signal. We do not yet know which values appear, so this is discovery, not a
+// feature: everything is tallied in memory over a rolling 24 h window, nothing
+// is written to the events table. Caps keep a busy stream bounded.
+const MEMBER_WINDOW_MS = 24 * 60 * 60 * 1000;
+const MEMBER_LABEL_MAX = 200;
+const MEMBER_SAMPLE_MAX = 20;
+const MEMBER_USERS_PER_SOURCE_MAX = 1000;
+const MEMBER_PRUNE_INTERVAL_MS = 60_000;
+// An offline room costs the vendor *nothing*: the library's status check runs
+// before the signed fetch, so `not_live` never spends a sign request. The old
+// 60-minute top step therefore bought no budget and only delayed discovery of
+// a room that went live. Probe it in minutes instead, then settle at a steady
+// interval an operator can tune.
+const NOT_LIVE_STEPS_MS = [60_000, 120_000, 300_000];
+const DEFAULT_OFFLINE_RECHECK_MS = 300_000;
+const NOT_LIVE_RECHECK_MS = DEFAULT_OFFLINE_RECHECK_MS; // steady offline recheck
 const RATE_LIMITED_MIN_MS = 900_000; // 15 min: never poke a throttled API faster
 const AUTH_FAILURE_MS = 3_600_000; // 1 h: a bad key or signature will not fix itself
+// `attempts_wasted` looks back over the same span the daily budget window uses,
+// so the two numbers are comparable.
+const WASTED_WINDOW_MS = 24 * 60 * 60 * 1000;
+
 // Silence must never reconnect. A live room sends nothing for minutes at a
 // time, and the library emits `disconnected`/`disconnecting` when the socket
 // actually dies -- that path is already gated by the persisted attempt budget.
@@ -48,7 +85,14 @@ function classifyConnectError(err) {
   if (status === 401 || status === 403 || /unauthori[sz]ed|forbidden|invalid api key|signature/i.test(text)) {
     return 'auth';
   }
-  if (/not live|offline|room (is )?(not|no longer)|user_not_found|does not exist/i.test(text)) {
+  if (
+    /not live|offline|room (is )?(not|no longer)|user_not_found|does not exist/i.test(text) ||
+    // The vendor's own wording when a room is not broadcasting right now:
+    // "The requested user isn't online :(". It is a normal offline room, not an
+    // unknown failure, so it must take the offline ladder and be labelled
+    // "streamer is offline".
+    /\bisn['\u2019]t online\b|\bis not online\b/i.test(text)
+  ) {
     return 'not_live';
   }
   return 'unknown';
@@ -65,6 +109,13 @@ function serverWaitHint(err, now = Date.now()) {
   };
 }
 
+// Steady offline recheck. Env wins so an operator can retune a deployment
+// without a code change; garbage falls back to the 5-minute default.
+function offlineRecheckMs(env = process.env) {
+  const n = Number(env && env.TIKBOX_OFFLINE_RECHECK_MS);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : DEFAULT_OFFLINE_RECHECK_MS;
+}
+
 // Delay before the next connect attempt, given how many have failed in a row.
 // Pure so the ladder can be tested without waiting real minutes. A rate limit
 // is never scheduled earlier than the server said: `retryAfter` and a later
@@ -72,10 +123,15 @@ function serverWaitHint(err, now = Date.now()) {
 function computeBackoffDelayMs(consecutiveFailures, classification = 'unknown', hint = {}) {
   if (classification === 'auth') return AUTH_FAILURE_MS;
   const failures = Math.max(1, consecutiveFailures);
+  if (classification === 'not_live') {
+    return failures <= NOT_LIVE_STEPS_MS.length
+      ? NOT_LIVE_STEPS_MS[failures - 1]
+      : offlineRecheckMs(hint.env);
+  }
   const step =
     failures <= BACKOFF_STEPS_MS.length
       ? BACKOFF_STEPS_MS[failures - 1]
-      : NOT_LIVE_RECHECK_MS;
+      : LADDER_TOP_MS;
   if (classification !== 'rate_limited') return step;
 
   const now = Number.isFinite(hint.now) ? hint.now : Date.now();
@@ -85,14 +141,15 @@ function computeBackoffDelayMs(consecutiveFailures, classification = 'unknown', 
   return Math.max(floor, retryAfter, resetDelta, 0);
 }
 
-function defaultAttemptBudgetPath(eulerApiKey) {
+function defaultAttemptBudgetPath(eulerApiKey, dataDir) {
   const key = typeof eulerApiKey === 'string' ? eulerApiKey.trim() : '';
+  const dir = dataDir || path.join(__dirname, '..', '..', 'data');
   if (!key) {
-    return path.join(__dirname, '..', '..', 'data', 'ingest-attempts-keyless.json');
+    return path.join(dir, 'ingest-attempts-keyless.json');
   }
   const digest = crypto.createHash('sha256').update(key).digest('hex').slice(0, 12);
   // ingest/src -> ingest -> repo root; data/ is the runtime dir and is ignored.
-  return path.join(__dirname, '..', '..', 'data', `ingest-attempts-key-${digest}.json`);
+  return path.join(dir, `ingest-attempts-key-${digest}.json`);
 }
 
 // tiktok-live-connector >= 2.x is published as an ES module: its main entry
@@ -140,6 +197,64 @@ function likeRoomTotal(data) {
   return Number.isFinite(total) && total >= 0 ? total : 0;
 }
 
+// Every event is stamped with the message's own creation time, not the moment
+// this daemon happened to read it. v3 carries it in `common.createTime` as a
+// string int64 of MILLISECONDS, which the legacy simplifier flattens onto the
+// event (`data.createTime`); event timestamps are epoch SECONDS as floats.
+//
+// Without this, a backlog delivered in one burst after a reconnect all shared
+// the same second, and six messages sent over an hour read as "just now".
+//
+// A value is only trusted when it can plausibly be a send time: non-zero,
+// numeric, no earlier than 2016 and no more than five minutes ahead of this
+// host's clock. Anything else falls back to `Date.now() / 1000` and is counted
+// in the status frame, so a broken field is visible rather than silent.
+const EARLIEST_PLAUSIBLE_MS = 1451606400000; // 2016-01-01T00:00:00Z
+const MAX_CLOCK_SKEW_MS = 300_000;
+
+function eventTimestampSeconds(data, nowMs) {
+  const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const raw = data && data.createTime;
+  // int64 on the wire can arrive as a string or a Long; both stringify cleanly.
+  const text = raw === null || raw === undefined ? '' : String(raw).trim();
+  const ms = Number(text);
+  const plausible =
+    text !== '' &&
+    Number.isFinite(ms) &&
+    ms >= EARLIEST_PLAUSIBLE_MS &&
+    ms <= now + MAX_CLOCK_SKEW_MS;
+  return { seconds: plausible ? ms / 1000 : now / 1000, fallback: !plausible };
+}
+
+// Emote (sticker) images are rendered by the browser from a URL that arrived on
+// the wire, so the scheme and the origin both have to be constrained here: a
+// foreign URL would let a chat frame point the page at any origin. Only https on
+// a TikTok-owned CDN is stored; anything else is dropped and counted.
+const EMOTE_URL_HOSTS = [
+  'tiktokcdn.com',
+  'tiktokcdn-us.com',
+  'tiktok.com',
+  'ibytedtos.com',
+  'byteoversea.com',
+];
+
+function sanitiseEmoteUrl(raw) {
+  if (typeof raw !== 'string' || raw.length === 0) return null;
+  let url;
+  try {
+    url = new URL(raw);
+  } catch (err) {
+    return null;
+  }
+  if (url.protocol !== 'https:') return null;
+  const host = url.hostname.toLowerCase();
+  // Dot boundary, not a bare suffix: 'eviltiktokcdn.com' must not pass.
+  const allowed = EMOTE_URL_HOSTS.some(
+    (domain) => host === domain || host.endsWith(`.${domain}`)
+  );
+  return allowed ? url.toString() : null;
+}
+
 // A count off the room-user frame, or null when the value is absent or not a
 // finite number. Unlike the like helpers there is no safe fallback: storing 0
 // would claim an empty room, so the caller skips the frame instead.
@@ -149,11 +264,24 @@ function finiteCount(value) {
   return Number.isFinite(num) ? Math.trunc(num) : null;
 }
 
+// A refusal reason that means a counter is spent, as opposed to a wait the
+// budget is still serving (`next-attempt-not-allowed-yet`). Only the former is
+// exhaustion; conflating them labelled a never-attempted stream "Budget spent".
+function isCounterRefusal(reason) {
+  return typeof reason === 'string' && reason.endsWith('-attempt-budget-exhausted');
+}
+
 class TikTokConnector {
   constructor(options = {}) {
     this.streamerHandle = options.streamerHandle || process.env.TIKBOX_STREAMER_HANDLE || 'therealalexv';
     this.backendWsUrl = options.backendWsUrl || process.env.TIKBOX_BACKEND_INGEST_WS || 'ws://127.0.0.1:8980/ingest';
-    this.eulerApiKey = options.eulerApiKey || process.env.EULER_API_KEY || '';
+    // Every key this stream may sign with, in rotation order. A per-stream key
+    // file is a pool of one; the daemon's staged pool arrives as an array.
+    this.eulerApiKeys = resolveKeyPool(
+      { eulerApiKey: options.eulerApiKey, eulerApiKeys: options.eulerApiKeys },
+      process.env
+    );
+    this.eulerApiKey = this.eulerApiKeys[0] || '';
     // The backend authenticates the handshake with this header. It is never
     // appended to backendWsUrl: a URL token lands in the access log.
     this.ingestToken = options.ingestToken || process.env.TIKBOX_INGEST_TOKEN || '';
@@ -170,19 +298,50 @@ class TikTokConnector {
     // fixed interval instead of the ladder.
     this.reconnectIntervalMs = options.reconnectIntervalMs || 5000;
     this._reconnectOverrideMs = options.reconnectIntervalMs || null;
-    // Counts outbound TikTok connect attempts so a dead night cannot spend the
-    // whole signer budget. Default cap leaves headroom under the vendor's 1500.
-    this.attemptBudget =
-      options.attemptBudget ||
-      new AttemptBudget({
+    // One credential = one budget file = one account lock. `keys_total` is how
+    // many allowances this stream can walk; the counters stay independent
+    // because the file path hashes the key.
+    const budgetDir = options.budgetDir || null;
+    const cap = process.env.TIKBOX_ATTEMPT_CAP || options.attemptCap;
+    this._credentials = (this.eulerApiKeys.length ? this.eulerApiKeys : ['']).map((key) => ({
+      key,
+      id: maskKey(key),
+      budget: new AttemptBudget({
         filePath:
-          options.attemptBudgetPath ||
-          process.env.TIKBOX_ATTEMPT_BUDGET_PATH ||
-          defaultAttemptBudgetPath(this.eulerApiKey),
-        cap: process.env.TIKBOX_ATTEMPT_CAP || options.attemptCap,
-      });
+          this.eulerApiKeys.length <= 1
+            ? options.attemptBudgetPath ||
+              process.env.TIKBOX_ATTEMPT_BUDGET_PATH ||
+              defaultAttemptBudgetPath(key, budgetDir)
+            : defaultAttemptBudgetPath(key, budgetDir),
+        streamId: this.streamId,
+        keyed: Boolean(key),
+        apiKey: key,
+        cap,
+        // Same clock as the connector, so a test's injected time drives both.
+        now: options.now,
+      }),
+    }));
+    // A caller that built the budget itself (single-key deployments, tests)
+    // keeps ownership of it; a pool has one budget per key by construction.
+    if (options.attemptBudget && this._credentials.length === 1) {
+      this._credentials[0].budget = options.attemptBudget;
+    }
+    // Index of the credential the last attempt used. Rotation starts here, so a
+    // stream stays on a key that still has capacity and only moves when it
+    // cannot afford another attempt.
+    this._credentialIndex = 0;
+    this._keyId = this._credentials[0].id;
+    this.attemptBudget = this._credentials[0].budget;
     this._consecutiveFailures = 0;
     this._lastFailureClass = null;
+    // The attempt whose connect() promise has not settled yet, with the charge
+    // it made. A superseding attempt refunds it, and a late settlement of a
+    // stale attempt must not touch the budget or the connection state.
+    this._activeAttempt = null;
+    // One entry per connect attempt that ended in a failure classification,
+    // with its timestamp. `attempts_wasted` is this log pruned to the trailing
+    // 24h in getStatus, so it can be compared with the budget's own day window.
+    this._failureLog = [];
     // Injectable so tests can drive connect failures and reconnects without a
     // live TikTok session.
     this.WebcastPushConnection = options.WebcastPushConnection || WebcastPushConnection;
@@ -197,12 +356,60 @@ class TikTokConnector {
     this._stopped = false;
     this._lastError = null;
     this._budgetExhausted = false;
+    // When a refused attempt may next run, in epoch ms; 0 means no wait. A wait
+    // is not an exhaustion, so it gets its own state and its own field.
+    this._waitUntil = 0;
     this._accountInUse = null;
     // Clock is injectable so the silence-after-throw test does not sleep.
     this._clock = typeof options.now === 'function' ? options.now : Date.now;
+    // Sticky pin per stream, plus the pool-wide abuse guards. Both files live
+    // beside the attempt counters, so a test's temp dir keeps its own state and
+    // a deployment's `data/` keeps one shared state. No file path (an injected
+    // in-memory budget) means memory-only: a unit test must never write into
+    // the deployment's data dir, and an unrelated 30-minute pool cool-down in a
+    // test would otherwise block the live daemon.
+    const stateDir = budgetDir
+      || (this._credentials[0].budget.filePath
+        ? path.dirname(this._credentials[0].budget.filePath)
+        : null);
+    this._stickiness = options.stickiness || new KeyStickiness({
+      filePath: options.stickinessPath !== undefined
+        ? options.stickinessPath
+        : stateDir
+          ? path.join(stateDir, 'key-stickiness.json')
+          : null,
+      now: this._clock,
+    });
+    this._pool = options.poolGuard || new PoolGuard({
+      filePath: options.poolGuardPath !== undefined
+        ? options.poolGuardPath
+        : stateDir
+          ? path.join(stateDir, 'pool-attempts.json')
+          : null,
+      ceiling: options.poolCeiling,
+      now: this._clock,
+    });
     // Mirrors the backend's `last_event_at`: the last moment a TikTok event
     // reached any handler.
     this.lastEventAt = 0;
+    // Events that carried no usable send time and were stamped with the read
+    // clock instead. Surfaced in the status frame: a non-zero count means the
+    // wire field is missing or the clocks disagree, and those rows are "now".
+    this._timestampFallbacks = 0;
+    // Emote subscriptions: emitted as chat events with `emote_only: true`. A
+    // silent zero is the bug this counter exists to expose — before the `emote`
+    // subscription a room full of stickers produced no row, no log, no counter.
+    this._emoteEvents = 0;
+    // Emotes that arrived with nothing usable (no list, empty list, no image, or
+    // every URL refused). They are still emitted as `[emote]` so the message is
+    // visible, and counted so the degradation is visible too.
+    this._emoteMalformed = 0;
+    // Emotes whose image URL was present but not https on a TikTok-owned host.
+    this._emoteUrlRejected = 0;
+    // Social frames whose follow/share marker was absent or unknown. Counted
+    // instead of guessed: a zero here means every social frame was classified,
+    // not that nobody followed.
+    this._socialUnclassified = 0;
     // Set by an absorbed library throw, cleared by the next event. Reported as
     // `state: suspect` in the status frame; it never triggers a teardown, a
     // reconnect, or a timer of any kind.
@@ -211,6 +418,21 @@ class TikTokConnector {
     // Floor for the teardown escape hatch: one teardown-triggered reconnect per
     // 15 minutes per stream, whatever reason a future caller gives.
     this._lastTeardownReconnectAt = null;
+    // In-memory member-frame probe (see the constants above). Counts are pruned
+    // to the rolling window lazily; nothing here is persisted and no member
+    // frame is ever sent to the backend as an event row.
+    this._memberProbe = {
+      window_start: 0,
+      last_prune: 0,
+      member_frames: 0,
+      member_malformed: 0,
+      by_enter_source: new Map(),
+      by_enter_type: new Map(),
+      by_client_enter_type: new Map(),
+      distinct_users_by_source: new Map(),
+      by_follow: new Map(),
+      samples: new Map(),
+    };
   }
 
   start() {
@@ -266,47 +488,476 @@ class TikTokConnector {
     }
   }
 
-  initTikTokConnection() {
-    if (this._stopped) return;
-    // One account, one socket. A second stream row on the same credential waits
-    // its turn instead of opening a duplicate connection against the same
-    // budget (one account, and for an anonymous key one IP, is one allowance).
-    if (!this.attemptBudget.acquireAccount(this.streamId)) {
-      const owner = this.attemptBudget.accountOwner();
+  // --- Credential rotation --------------------------------------------------
+  // Rank the usable keys by what they have left today, most first, tie-broken
+  // by rotation order from the key the last attempt used. Round-robin alone
+  // lets one key sit idle while another is drained to zero; ranking spreads the
+  // pool evenly and still starts on the key already in hand when capacities
+  // tie, so a stream stays put instead of flapping between equal keys.
+  // `exclude` drops one credential from ranking: the pinned key is already
+  // spent or locked when a rotation asks for "the best of the rest".
+  _selectCredential(exclude = -1) {
+    const creds = this._credentials;
+    const count = creds.length;
+    const start = this._credentialIndex >= 0 && this._credentialIndex < count
+      ? this._credentialIndex
+      : 0;
+    const refusals = [];
+    const locked = [];
+    const candidates = [];
+    for (let step = 0; step < count; step += 1) {
+      const index = (start + step) % count;
+      if (index === exclude) continue;
+      const credential = creds[index];
+      // One connection per credential file, and the lock is per file: two
+      // streams on two keys are two independent allowances and may connect at
+      // the same time, while two streams on one key still take turns.
+      const owner = credential.budget.accountOwner();
+      if (owner && owner !== this.streamId) {
+        locked.push(index);
+        continue;
+      }
+      let remainingDay = 0;
+      try {
+        const snapshot = credential.budget.status();
+        remainingDay = Number.isFinite(snapshot.remaining_day) ? snapshot.remaining_day : 0;
+      } catch (err) {
+        // An unreadable counter must not remove the key: ranking it last still
+        // lets tryConsume make the real decision.
+        remainingDay = 0;
+      }
+      candidates.push({ index, credential, remainingDay, order: step });
+    }
+    // Array.sort is stable, but the explicit order tiebreak makes the
+    // equal-capacity case round-robin by construction rather than by runtime.
+    candidates.sort((a, b) => b.remainingDay - a.remainingDay || a.order - b.order);
+    for (const { index, credential } of candidates) {
+      // A refused attempt costs no vendor request and no budget, so a locked or
+      // refused key is skipped without being charged.
+      const verdict = credential.budget.tryConsume();
+      if (!verdict.allowed) {
+        refusals.push({
+          index,
+          credential,
+          verdict,
+          exhausted: isCounterRefusal(verdict.reason),
+        });
+        continue;
+      }
+      if (!credential.budget.acquireAccount(this.streamId)) {
+        // Unreachable single-threaded, but never connect with an unheld seat.
+        locked.push(index);
+        continue;
+      }
+      return { ok: true, index, credential, verdict };
+    }
+    return { ok: false, refusals, locked };
+  }
+
+  // --- Sticky pin ------------------------------------------------------------
+  // The pin is the whole point: while it is younger than 24 h and the key still
+  // has day capacity, the stream signs with that key and nothing else. A time
+  // wait, a 429 or a transient failure makes it *wait* (the ladder below); it
+  // does not become a reason to look like a different client.
+  _resolveSelection() {
+    const now = this._clock();
+    const pin = this._stickiness.get(this.streamId);
+    if (!pin) {
+      // First attempt: pin whatever the capacity-balanced ranking chose.
+      const selection = this._selectCredential();
+      if (selection.ok) {
+        this._stickiness.pin(this.streamId, selection.credential.id);
+        log.info(
+          `[Ingest] Stream ${this.streamId} pinned to Euler key ${selection.credential.id} ` +
+            `for ${Math.round(PIN_TTL_MS / 3_600_000)} h.`
+        );
+      }
+      return selection;
+    }
+    const index = this._credentials.findIndex((credential) => credential.id === pin.key_id);
+    if (index < 0) {
+      // The pinned key left the pool (removed from env). Not exhaustion: the
+      // credential was retired. Re-pin to the best remaining key.
+      const selection = this._selectCredential();
+      if (selection.ok) {
+        this._stickiness.rotate(this.streamId, {
+          from: pin.key_id,
+          to: selection.credential.id,
+          reason: 'retired',
+        });
+        log.info(
+          `[Ingest] Stream ${this.streamId} re-pinned ${pin.key_id} -> ` +
+            `${selection.credential.id} (pinned key retired from the pool).`
+        );
+      }
+      return selection;
+    }
+    const credential = this._credentials[index];
+    const snapshot = this._safeSnapshot(credential);
+    const ageMs = now - (Number.isFinite(pin.pinned_at) ? pin.pinned_at : 0);
+    const fresh = ageMs >= 0 && ageMs < PIN_TTL_MS;
+    if (snapshot.remaining_day > 0) {
+      // Still has day capacity: stay. A pin older than 24 h is simply renewed
+      // (pinned_at reset, no switch recorded) rather than sent back through the
+      // ranking -- the least churn is the whole point.
+      if (!fresh) {
+        this._stickiness.pin(this.streamId, pin.key_id);
+        log.info(
+          `[Ingest] Stream ${this.streamId} renewed its Euler key pin ` +
+            `${pin.key_id} for another ${Math.round(PIN_TTL_MS / 3_600_000)} h.`
+        );
+      }
+      return this._tryPinned(index, credential);
+    }
+    // The pinned counter is spent: one rotation, guarded.
+    return this._rotateFromPin(pin, index, credential, null, 'exhausted');
+  }
+
+  _safeSnapshot(credential) {
+    try {
+      const snapshot = credential.budget.status();
+      const remaining = Number(snapshot.remaining_day);
+      // Infinity is a legitimate cap (tests use it), so only NaN/negative is
+      // "unknown" -- and unknown must not retire a key.
+      return { remaining_day: Number.isNaN(remaining) ? 1 : Math.max(0, remaining) };
+    } catch (err) {
+      // An unreadable counter must not remove the key: let tryConsume decide.
+      return { remaining_day: 1 };
+    }
+  }
+
+  // The hard pin: try the pinned key and only the pinned key. A refusal is a
+  // wait (state 'waiting'), never a rotation -- that is the behaviour change.
+  _tryPinned(index, credential) {
+    // One connection per credential file: a seat held by another stream is a
+    // refusal *before* any charge, so a locked key spends no attempt.
+    const owner = credential.budget.accountOwner();
+    if (owner && owner !== this.streamId) {
+      return this._rotateFromPin({ key_id: credential.id }, index, credential, null, 'locked');
+    }
+    const verdict = credential.budget.tryConsume();
+    if (!verdict.allowed) {
+      const exhausted = isCounterRefusal(verdict.reason);
+      if (exhausted) {
+        // remaining_day looked positive but the counter refused: treat as spent.
+        return this._rotateFromPin({ key_id: credential.id }, index, credential, verdict, 'exhausted');
+      }
+      return {
+        ok: false,
+        refusals: [{ index, credential, verdict, exhausted: false }],
+        locked: [],
+        pinnedOnly: true,
+      };
+    }
+    if (!credential.budget.acquireAccount(this.streamId)) {
+      // Unreachable single-threaded, but never connect with an unheld seat.
+      return { ok: false, refusals: [], locked: [index], pinnedOnly: true };
+    }
+    return { ok: true, index, credential, verdict };
+  }
+
+  // Rotate away from the pinned key, through the abuse guards. Exhaustion
+  // overrides the 5-minute cooldown (otherwise a stream dies on a spent key);
+  // the switch ceiling binds even then, because churn is what looks automated.
+  _rotateFromPin(pin, fromIndex, credential, verdict, reason) {
+    const now = this._clock();
+    const switches = this._stickiness.switchesToday(this.streamId, now);
+    if (switches >= MAX_SWITCHES_PER_DAY) {
+      return this._refuseRotation(fromIndex, credential, verdict, reason, 'switch_cap_reached');
+    }
+    const last = this._stickiness.lastSwitchAt(this.streamId);
+    const withinCooldown = last !== null && now - last < SWITCH_COOLDOWN_MS;
+    if (reason !== 'exhausted' && withinCooldown) {
+      return this._refuseRotation(fromIndex, credential, verdict, reason, 'switch_cooldown');
+    }
+    const selection = this._selectCredential(fromIndex);
+    if (!selection.ok) {
+      // Nothing else can serve an attempt: report the pool as it is. A locked
+      // key is reported as account-in-use, not as a spent budget.
+      if (reason === 'locked') {
+        return { ok: false, refusals: [], locked: [fromIndex], pinnedOnly: true };
+      }
+      if (!verdict) {
+        const refused = credential.budget.tryConsume();
+        return {
+          ok: false,
+          refusals: [{ index: fromIndex, credential, verdict: refused, exhausted: isCounterRefusal(refused.reason) }],
+          locked: [],
+          pinnedOnly: true,
+        };
+      }
+      return {
+        ok: false,
+        refusals: [{ index: fromIndex, credential, verdict, exhausted: isCounterRefusal(verdict && verdict.reason) }],
+        locked: reason === 'locked' ? [fromIndex] : [],
+        pinnedOnly: true,
+      };
+    }
+    this._stickiness.rotate(this.streamId, {
+      from: pin.key_id,
+      to: selection.credential.id,
+      reason,
+    });
+    log.info(
+      `[Ingest] Stream ${this.streamId} rotated ${pin.key_id} -> ` +
+        `${selection.credential.id} (${reason}); the new key is pinned.`
+    );
+    return selection;
+  }
+
+  // A rotation was needed but a guard said no. Stay on the pinned key, say why
+  // in the log, and retry on a spacing that cannot become a connect storm.
+  _refuseRotation(fromIndex, credential, verdict, reason, block) {
+    const now = this._clock();
+    const exhausted = isCounterRefusal(verdict && verdict.reason) || reason === 'exhausted';
+    const ms = exhausted ? LADDER_TOP_MS : SWITCH_COOLDOWN_MS;
+    this._accountInUse = reason === 'locked'
+      ? (credential.budget.accountOwner() || 'another stream')
+      : null;
+    this._budgetExhausted = exhausted;
+    this._waitUntil = exhausted ? 0 : now + ms;
+    this._lastError = reason === 'locked'
+      ? `account in use by stream ${this._accountInUse}`
+      : exhausted
+        ? 'the pinned key is counter-exhausted and the switch guard refused'
+        : `key switch refused: ${block}`;
+    log.warn(
+      `[Ingest] Stream ${this.streamId} stays on Euler key ${credential.id}: ` +
+        `${block}${reason === 'locked' ? ', key held by another stream' : ''}` +
+        `${exhausted ? ', and its day counter is spent' : ''}. ` +
+        `Retrying in ~${Math.round(ms / 60_000)} min.`
+    );
+    this._scheduleReconnect(ms, exhausted ? 'budget_exhausted' : block);
+    return { ok: false, handled: true };
+  }
+
+  // A new attempt replaces one whose connect() never settled (a scheduled
+  // reconnect fired while the old promise was still pending). That attempt is
+  // abandoned: refund the charge it made -- it produced nothing and spent no
+  // vendor request -- and mark it, so its late settlement is ignored and cannot
+  // refund a second time.
+  _supersedeInFlightAttempt() {
+    const prior = this._activeAttempt;
+    if (!prior) return;
+    this._activeAttempt = null;
+    if (prior.settled) return;
+    prior.settled = true;
+    prior.superseded = true;
+    if (prior.attemptId && prior.budget) prior.budget.refund(prior.attemptId);
+  }
+
+  // The chosen key is sticky: this pointer is what `signApiKey` and every
+  // failure handler (`deferFor`, `releaseAccount`) act on until the next attempt.
+  _activateCredential(selection) {
+    this._credentialIndex = selection.index;
+    this.eulerApiKey = selection.credential.key;
+    this.attemptBudget = selection.credential.budget;
+    if (this._keyId !== selection.credential.id) {
+      this._keyId = selection.credential.id;
+      log.info(
+        `[Ingest] Stream ${this.streamId} rotated to Euler key ${selection.credential.id} ` +
+          `(${selection.index + 1}/${this._credentials.length}).`
+      );
+    }
+  }
+
+  // A connect attempt that ended in a failure classification spent a vendor
+  // request (or was refused by the room) without producing a connection. That
+  // is the waste `attempts_wasted` makes visible; a socket that connected and
+  // later dropped is not counted, because it did produce a connection.
+  _recordWastedAttempt(classification) {
+    const at = this._clock();
+    this._failureLog.push({ at, class: classification || 'unknown' });
+    const cutoff = at - WASTED_WINDOW_MS;
+    while (this._failureLog.length && this._failureLog[0].at < cutoff) {
+      this._failureLog.shift();
+    }
+  }
+
+  _wastedAttempts() {
+    const cutoff = this._clock() - WASTED_WINDOW_MS;
+    const byClass = {};
+    let total = 0;
+    for (const entry of this._failureLog) {
+      if (entry.at < cutoff) continue;
+      total += 1;
+      byClass[entry.class] = (byClass[entry.class] || 0) + 1;
+    }
+    return { total, byClass };
+  }
+
+  _reportPoolCooldown(remainingMs) {
+    const minutes = Math.max(1, Math.ceil(remainingMs / 60_000));
+    this._accountInUse = null;
+    this._budgetExhausted = false;
+    this._waitUntil = this._clock() + remainingMs;
+    this._lastError = `pool cooled down after every key was throttled; ${minutes} min left`;
+    this._scheduleReconnect(remainingMs, 'pool_cooled_down');
+  }
+
+  _reportPoolGate(gate) {
+    const now = this._clock();
+    const ms = Math.max(Number(gate.retryAfterMs) || 0, 1_000);
+    this._accountInUse = null;
+    this._budgetExhausted = false;
+    this._waitUntil = now + ms;
+    this._lastError = `pool attempt ceiling reached (${gate.attempts_hour}/${gate.ceiling} in the last hour)`;
+    log.warn(
+      `[Ingest] Stream ${this.streamId} refused: the pool has spent ` +
+        `${gate.attempts_hour}/${gate.ceiling} connect attempts in the last hour. ` +
+        `Next attempt possible in ~${Math.ceil(ms / 60_000)} min.`
+    );
+    this._scheduleReconnect(ms, 'pool_ceiling');
+  }
+
+  _reportNoCredential(selection) {
+    const now = this._clock();
+    if (!selection.refusals.length) {
+      // Every usable key is held by another stream. One connection per
+      // credential; wait for the seat rather than open a duplicate socket.
+      const owner = selection.locked.length
+        ? this._credentials[selection.locked[0]].budget.accountOwner()
+        : null;
       this._accountInUse = owner || 'another stream';
+      this._budgetExhausted = false;
+      this._waitUntil = 0;
       this._lastError = `account in use by stream ${this._accountInUse}`;
       log.warn(
-        `[Ingest] Not connecting @${this.streamerHandle}: account is already held by ` +
-          `stream ${this._accountInUse}. One connection per account; retrying in ` +
+        `[Ingest] Not connecting @${this.streamerHandle}: every key is already held ` +
+          `(stream ${this._accountInUse}). One connection per key; retrying in ` +
           `${Math.round(ACCOUNT_IN_USE_RECHECK_MS / 1000)}s.`
       );
       this._scheduleReconnect(ACCOUNT_IN_USE_RECHECK_MS, 'account_in_use');
       return;
     }
     this._accountInUse = null;
-    // Budget gate next: an attempt we cannot afford is not made at all, so a
-    // dead night cannot spend tomorrow's signing capacity. A refused attempt
-    // costs no vendor request.
-    const budget = this.attemptBudget.tryConsume();
-    if (!budget.allowed) {
-      const minutes = Math.ceil(budget.retryAfterMs / 60000);
-      log.warn(
-        `[Ingest] Connect-attempt budget refused (${budget.reason}, ${budget.used}/${budget.cap} ` +
-          `in the last 24h, ${budget.remaining_minute ?? '?'}/min left). Not connecting to ` +
-          `@${this.streamerHandle}. Next attempt possible in ~${minutes} min. Raise ` +
-          `TIKBOX_ATTEMPT_CAP only if the Euler plan allows more.`
-      );
-      this._budgetExhausted = true;
-      this._lastError = budget.reason;
-      // Wait exactly as long as the budget says, not a guessed constant: a
-      // 429's retryAfter may be twenty seconds or an hour.
-      this._scheduleReconnect(Math.max(budget.retryAfterMs, 1_000), 'budget_exhausted');
+    const refusals = selection.refusals.map((refusal) => {
+      const snapshot = refusal.credential.budget.status();
+      const retryAfterMs = Math.max(Number(refusal.verdict.retryAfterMs) || 0, 0);
+      return {
+        ...refusal,
+        snapshot,
+        // The earliest moment this key could grant an attempt: a recorded wait
+        // if there is one, otherwise the end of the spent window.
+        until: Math.max(snapshot.next_allowed_at || 0, now + retryAfterMs, now + 1_000),
+      };
+    });
+    // Exhaustion needs every key spent. One key in a time wait still means
+    // "waiting", not "Budget spent".
+    const exhausted =
+      refusals.length === this._credentials.length &&
+      refusals.every((refusal) => refusal.exhausted);
+    const earliest = Math.min(...refusals.map((refusal) => refusal.until));
+    const waitMs = Math.max(earliest - now, 1_000);
+    const first = refusals[0];
+    this._budgetExhausted = exhausted;
+    this._waitUntil = exhausted ? 0 : earliest;
+    this._lastError = exhausted
+      ? first.verdict.reason
+      : 'waiting until the next attempt is allowed';
+    const ids = refusals
+      .map((refusal) => `${refusal.credential.id} ${refusal.snapshot.used}/${refusal.snapshot.cap}`)
+      .join(', ');
+    const detail = exhausted
+      ? 'every key is counter-exhausted; raise TIKBOX_ATTEMPT_CAP or add a key.'
+      : 'a wait, not a spent budget; no counter is at zero.';
+    const minutes = Math.ceil(waitMs / 60000);
+    log.warn(
+      `[Ingest] Connect-attempt budget refused on ${refusals.length} of ` +
+        `${this._credentials.length} key(s) ` +
+        `(${ids}). Not connecting to @${this.streamerHandle}. Next attempt possible in ` +
+        `~${minutes} min: ${detail}`
+    );
+    this._scheduleReconnect(waitMs, exhausted ? 'budget_exhausted' : 'waiting');
+  }
+
+  credentialBudgets() {
+    return this._credentials.map((credential) => credential.budget);
+  }
+
+  // Keys with capacity left and no wait in force. A key held by another stream
+  // still counts: it is available to that stream, and the lock is not capacity.
+  _keysAvailable() {
+    const now = this._clock();
+    let available = 0;
+    for (const { budget } of this._credentials) {
+      const snapshot = budget.status();
+      const waiting = snapshot.next_allowed_at && snapshot.next_allowed_at > now;
+      if (
+        !waiting &&
+        snapshot.remaining_minute > 0 &&
+        snapshot.remaining_hour > 0 &&
+        snapshot.remaining_day > 0
+      ) {
+        available += 1;
+      }
+    }
+    return available;
+  }
+
+  // Every credential is in a server-asked wait at the same time. Only used to
+  // distinguish an IP-level block from one throttled key.
+  _allKeysParked() {
+    const now = this._clock();
+    return this._credentials.every(({ budget }) => {
+      try {
+        const snapshot = budget.status();
+        return Boolean(snapshot.next_allowed_at && snapshot.next_allowed_at > now);
+      } catch (err) {
+        return false;
+      }
+    });
+  }
+
+  initTikTokConnection() {
+    if (this._stopped) return;
+    // Before ranking keys, give back a charge from an attempt that never
+    // settled (see _supersedeInFlightAttempt).
+    this._supersedeInFlightAttempt();
+    // A cooled-down pool is not poked at all: every key being parked at once is
+    // an IP-level block, and retrying it is how a suspension happens.
+    const now = this._clock();
+    const cooledMs = this._pool.cooledDownRemaining(now);
+    if (cooledMs > 0) {
+      this._reportPoolCooldown(cooledMs);
       return;
     }
+    // Rotation happens here, between attempts, never mid-connection: the key a
+    // stream connects with stays with that connection for its life, because
+    // `signApiKey` is read once below and `this.attemptBudget` then points at
+    // that key's counters until the next attempt.
+    const selection = this._resolveSelection();
+    if (!selection || selection.handled) return;
+    if (!selection.ok) {
+      this._reportNoCredential(selection);
+      return;
+    }
+    // The pool ceiling is independent of every per-key cap, so three keys
+    // cannot triple the request rate. A refused attempt costs nothing: give
+    // back the charge the selection just made and let go of the account seat.
+    const gate = this._pool.tryConsume(now);
+    if (!gate.allowed) {
+      if (selection.verdict.attempt_id) selection.credential.budget.refund(selection.verdict.attempt_id);
+      selection.credential.budget.releaseAccount(this.streamId);
+      this._reportPoolGate(gate);
+      return;
+    }
+    this._activateCredential(selection);
+    const attempt = {
+      attemptId: selection.verdict.attempt_id,
+      budget: selection.credential.budget,
+      settled: false,
+      superseded: false,
+    };
+    this._activeAttempt = attempt;
+    const budget = selection.verdict;
+    this._accountInUse = null;
     this._budgetExhausted = false;
+    this._waitUntil = 0;
     log.info(
       `[Ingest] Initializing TikTok Live connector for @${this.streamerHandle} ` +
-        `(connect attempt ${budget.used}/${budget.cap}, ${budget.remaining} left today)...`
+        `(key ${selection.credential.id}, connect attempt ${budget.used}/${budget.cap}, ` +
+        `${budget.remaining} left today)...`
     );
 
     // v2.5.0 reads the Euler key from `signApiKey` (or the SIGN_API_KEY env
@@ -354,7 +1005,7 @@ class TikTokConnector {
 
       const normalized = {
         event_type: 'chat',
-        timestamp: Date.now() / 1000,
+        timestamp: this._eventTimestamp(data),
         user_id: data.userId || data.uniqueId,
         username: data.uniqueId,
         display_name: data.nickname || data.uniqueId,
@@ -374,6 +1025,62 @@ class TikTokConnector {
         is_simulated: false
       };
       this.sendToBackend(normalized);
+    });
+
+    // Emote / sticker message. `WebcastEmoteChatMessage` carries no text field at
+    // all (`emoteList` instead), so the vendored shim emits it as `emote`, not
+    // `chat` (vendor/tiktok-live-connector-legacy.mjs:313-314), and the shim has
+    // already flattened `emoteList` onto `emotes` as
+    // `[{ emoteId, emoteImageUrl }]`. Nothing subscribed, so every emote vanished
+    // silently. It is normalised into the chat shape so the existing pipeline,
+    // schema and filters apply unchanged.
+    this.tiktokLive.on('emote', (data) => {
+      try {
+        // Every field read that can fail happens before a counter moves, so a
+        // throw cannot count the same degradation twice.
+        const { emotes, comment, malformed, rejected } = this._buildEmotes(data);
+        const frame = {
+          event_type: 'chat',
+          timestamp: this._eventTimestamp(data),
+          user_id: data.userId || data.uniqueId,
+          username: data.uniqueId,
+          display_name: data.nickname || data.uniqueId,
+          profile_picture_url: data.profilePictureUrl || null,
+          data: {
+            comment,
+            emotes,
+            is_command: false,
+            emote_only: true,
+          },
+          is_simulated: false,
+        };
+        this._noteEvent();
+        this._emoteEvents += 1;
+        if (malformed) this._emoteMalformed += 1;
+        this._emoteUrlRejected += rejected;
+        this.sendToBackend(frame);
+      } catch (err) {
+        // Last resort: a payload whose own field access throws must still not
+        // cost the batch (the vendor isolates per message; this mirrors it for
+        // the handler itself). Emit the bare fallback and count the damage.
+        this._emoteMalformed += 1;
+        this._emoteEvents += 1;
+        this.sendToBackend({
+          event_type: 'chat',
+          timestamp: Date.now() / 1000,
+          user_id: null,
+          username: null,
+          display_name: null,
+          profile_picture_url: null,
+          data: {
+            comment: '[emote]',
+            emotes: [],
+            is_command: false,
+            emote_only: true,
+          },
+          is_simulated: false,
+        });
+      }
     });
 
     // Per-connection map from the simplified gift object to the raw v3 message.
@@ -417,7 +1124,7 @@ class TikTokConnector {
 
       const normalized = {
         event_type: 'gift',
-        timestamp: Date.now() / 1000,
+        timestamp: this._eventTimestamp(data),
         user_id: data.userId || data.uniqueId,
         username: data.uniqueId,
         display_name: data.nickname || data.uniqueId,
@@ -452,7 +1159,7 @@ class TikTokConnector {
       this._noteEvent();
       const normalized = {
         event_type: 'like',
-        timestamp: Date.now() / 1000,
+        timestamp: this._eventTimestamp(data),
         user_id: data.userId || data.uniqueId,
         username: data.uniqueId,
         display_name: data.nickname || data.uniqueId,
@@ -479,7 +1186,7 @@ class TikTokConnector {
       this._noteEvent();
       const normalized = {
         event_type: 'follow',
-        timestamp: Date.now() / 1000,
+        timestamp: this._eventTimestamp(data),
         user_id: data.userId || data.uniqueId,
         username: data.uniqueId,
         display_name: data.nickname || data.uniqueId,
@@ -490,12 +1197,30 @@ class TikTokConnector {
       this.sendToBackend(normalized);
     });
 
+    // Share event. Same `WebcastSocialMessage` source as follow; the shim
+    // separates them on the display-text marker, so without this handler a
+    // share would be classified upstream and then dropped here.
+    this.tiktokLive.on('share', (data) => {
+      this._noteEvent();
+      const normalized = {
+        event_type: 'share',
+        timestamp: this._eventTimestamp(data),
+        user_id: data.userId || data.uniqueId,
+        username: data.uniqueId,
+        display_name: data.nickname || data.uniqueId,
+        profile_picture_url: data.profilePictureUrl || null,
+        data: { action: 'share' },
+        is_simulated: false
+      };
+      this.sendToBackend(normalized);
+    });
+
     // Subscribe event
     this.tiktokLive.on('subscribe', (data) => {
       this._noteEvent();
       const normalized = {
         event_type: 'subscribe',
-        timestamp: Date.now() / 1000,
+        timestamp: this._eventTimestamp(data),
         user_id: data.userId || data.uniqueId,
         username: data.uniqueId,
         display_name: data.nickname || data.uniqueId,
@@ -504,6 +1229,27 @@ class TikTokConnector {
         is_simulated: false
       };
       this.sendToBackend(normalized);
+    });
+
+    // Member frames: a viewer entering the room. This is a measurement probe,
+    // not an event source — `member` is deliberately absent from the stored
+    // event types, and no row is written. Everything is tallied in
+    // `_memberProbe` and surfaced in getStatus().
+    this.tiktokLive.on('member', (data) => {
+      try {
+        this._recordMemberFrame(data);
+      } catch (err) {
+        // Never let one bad frame stop the next. The inner recorder already
+        // counts malformed input; this is the last-resort guard.
+        this._memberProbe.member_malformed += 1;
+      }
+    });
+
+    // Social frames whose follow/share marker was absent or unknown. Counted
+    // instead of guessed: a zero here means every social frame was classified,
+    // not that nobody followed.
+    this.tiktokLive.on('socialUnclassified', () => {
+      this._socialUnclassified += 1;
     });
 
     // Concurrent viewer count. `WebcastRoomUserSeqMessage` arrives about every
@@ -524,6 +1270,8 @@ class TikTokConnector {
         // NULL and the summary reports it as null.
         total_users: finiteCount(data && data.totalUser),
         anonymous: finiteCount(data && data.anonymous),
+        // A viewer count is a live gauge, not a stored event: it is stamped
+        // with the read clock on purpose.
         timestamp: Date.now() / 1000,
       });
     });
@@ -532,15 +1280,25 @@ class TikTokConnector {
     this.tiktokLive.connect()
       .then((state) => {
         if (this._stopped) return;
+        if (attempt.superseded) return; // a later attempt owns the socket now
+        attempt.settled = true;
+        if (this._activeAttempt === attempt) this._activeAttempt = null;
         this.isConnectedToTiktok = true;
         this._consecutiveFailures = 0;
         this._lastFailureClass = null;
         this._budgetExhausted = false;
+        this._waitUntil = 0;
         this._lastError = null;
         log.info(`[Ingest] Successfully connected to TikTok live stream for room: ${state.roomId}`);
       })
       .catch((err) => {
         if (this._stopped) return;
+        // A superseded attempt already had its charge refunded by the attempt
+        // that replaced it. Settling late must not touch the budget (a second
+        // refund) or the state (it is not the live attempt).
+        if (attempt.superseded) return;
+        attempt.settled = true;
+        if (this._activeAttempt === attempt) this._activeAttempt = null;
         this.isConnectedToTiktok = false;
         this._lastError = log.redactString(
           err && err.message ? err.message : String(err)
@@ -548,6 +1306,13 @@ class TikTokConnector {
         this._consecutiveFailures += 1;
         const classification = classifyConnectError(err);
         this._lastFailureClass = classification;
+        this._recordWastedAttempt(classification);
+        // An offline room never reaches the signed fetch, so it spent no vendor
+        // request: give the charge back. A refund is exactly-once, and a
+        // connection is never refunded because this branch did not connect.
+        if (classification === 'not_live' && attempt.attemptId) {
+          attempt.budget.refund(attempt.attemptId);
+        }
         // The socket never came up; let another stream row on this account take
         // the next attempt. The shared budget still spaces the attempts.
         this.attemptBudget.releaseAccount(this.streamId);
@@ -562,6 +1327,18 @@ class TikTokConnector {
         // retries deterministic) but never from a server-asked wait.
         if (!this._reconnectOverrideMs || classification === 'rate_limited') {
           this.attemptBudget.deferFor(delayMs);
+        }
+        // Every key throttled at once is the signature of an IP-level block.
+        // Stop poking the signer from this host for 30 minutes; a single 429 on
+        // one key is already parked above and needs nothing more.
+        if (classification === 'rate_limited' && this._allKeysParked()) {
+          const until = this._pool.coolDown(this._clock(), POOL_COOLDOWN_MS);
+          this._poolCooledDownAt = this._clock();
+          log.warn(
+            `[Ingest] pool_cooled_down: every Euler key is throttled at once. No attempts ` +
+              `from this host until ${new Date(until).toISOString()}. An all-key 429 is an ` +
+              `IP-level block; hammering it is how an account is suspended.`
+          );
         }
         log.warn(
           `[Ingest] Failed to connect to TikTok Live for @${this.streamerHandle} ` +
@@ -616,6 +1393,267 @@ class TikTokConnector {
         '[Ingest] An event arrived after an absorbed library throw; the connection is no longer suspect.'
       );
     }
+  }
+
+  // The event's own send time, or the read clock when the wire value is absent
+  // or implausible. A fallback is counted so the status frame can show that the
+  // stored times are this host's clock and not the message's.
+  _eventTimestamp(data) {
+    const { seconds, fallback } = eventTimestampSeconds(data);
+    if (fallback) this._timestampFallbacks += 1;
+    return seconds;
+  }
+
+  // ---- Member-frame measurement probe -------------------------------------
+  // `member` frames are tallied only in memory over a rolling 24 h window.
+  // Nothing here writes an event row; the probe exists to discover which
+  // enter-source/type labels actually appear before any feature is built on
+  // them. Every map is capped and every helper is total (never throws).
+
+  _pruneMemberProbe(now) {
+    const p = this._memberProbe;
+    if (!p.window_start) {
+      p.window_start = now;
+      p.last_prune = now;
+      return;
+    }
+    if (now - p.window_start >= MEMBER_WINDOW_MS) {
+      // The whole window has elapsed with no recent frame: drop it and start
+      // a fresh one. (Rolling eviction below keeps a continuously busy probe
+      // bounded between resets.)
+      p.member_frames = 0;
+      p.by_enter_source.clear();
+      p.by_enter_type.clear();
+      p.by_client_enter_type.clear();
+      p.distinct_users_by_source.clear();
+      p.by_follow.clear();
+      p.samples.clear();
+      p.window_start = now;
+      p.last_prune = now;
+      return;
+    }
+    if (now - p.last_prune < MEMBER_PRUNE_INTERVAL_MS) return;
+    p.last_prune = now;
+    const cutoff = now - MEMBER_WINDOW_MS;
+    for (const [key, entry] of p.by_enter_source) {
+      if (entry.last_at < cutoff) {
+        p.member_frames -= entry.count;
+        p.by_enter_source.delete(key);
+      }
+    }
+    if (p.member_frames < 0) p.member_frames = 0;
+    for (const map of [p.by_enter_type, p.by_client_enter_type, p.by_follow]) {
+      for (const [key, entry] of map) {
+        if (entry.last_at < cutoff) map.delete(key);
+      }
+    }
+    for (const [label, users] of p.distinct_users_by_source) {
+      for (const [id, at] of users) {
+        if (at < cutoff) users.delete(id);
+      }
+      if (!users.size) p.distinct_users_by_source.delete(label);
+    }
+    for (const [key, sample] of p.samples) {
+      if (sample.last_seen < cutoff) p.samples.delete(key);
+    }
+  }
+
+  // Absent -> "<none>", a string stays raw, anything else -> "<unknown>".
+  // Proto3 decodes an unset string as "", which is indistinguishable from an
+  // absent field on the wire, so it counts as absent too.
+  _memberClientLabel(value) {
+    if (value === undefined || value === null || value === '') return '<none>';
+    return typeof value === 'string' ? value : '<unknown>';
+  }
+
+  // `enterType` is an int32 on the wire, so a finite number labels as itself.
+  _memberTypeLabel(value) {
+    if (value === undefined || value === null || value === '') return '<none>';
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+    if (typeof value === 'string') return value;
+    return '<unknown>';
+  }
+
+  // Increment one label bucket, folding past `MEMBER_LABEL_MAX` into "<other>".
+  // Returns the label the frame actually landed under.
+  _memberBump(map, label, now) {
+    let entry = map.get(label);
+    if (!entry && map.size >= MEMBER_LABEL_MAX - 1) {
+      label = '<other>';
+      entry = map.get(label);
+      if (!entry) {
+        entry = { count: 0, last_at: now };
+        map.set(label, entry);
+      }
+    } else if (!entry) {
+      entry = { count: 0, last_at: now };
+      map.set(label, entry);
+    }
+    entry.count += 1;
+    entry.last_at = now;
+    return label;
+  }
+
+  _memberAddUser(label, userId, now) {
+    if (userId === undefined || userId === null || userId === '') return;
+    const p = this._memberProbe;
+    let users = p.distinct_users_by_source.get(label);
+    if (!users && p.distinct_users_by_source.size >= MEMBER_LABEL_MAX - 1) {
+      label = '<other>';
+      users = p.distinct_users_by_source.get(label);
+    }
+    if (!users) {
+      users = new Map();
+      p.distinct_users_by_source.set(label, users);
+    }
+    const id = String(userId);
+    if (!users.has(id) && users.size >= MEMBER_USERS_PER_SOURCE_MAX) return;
+    users.set(id, now);
+  }
+
+  _memberFollowBucket(data) {
+    const info = data && typeof data.followInfo === 'object' ? data.followInfo : null;
+    let status = info && info.followStatus;
+    if (status !== undefined && status !== null && status !== '') {
+      const n = typeof status === 'number' ? status : Number(status);
+      if (Number.isFinite(n)) return n >= 1 ? 'follower' : 'non_follower';
+    }
+    // Some payloads carry the relation directly instead of followStatus.
+    const direct = data && (data.isFollowerOfAnchor ?? data.userIdentity?.isFollowerOfAnchor);
+    if (typeof direct === 'boolean') return direct ? 'follower' : 'non_follower';
+    return 'unknown';
+  }
+
+  _memberRecordSample(enterType, source, clientEnterType, now) {
+    const p = this._memberProbe;
+    const key = `${enterType}\u0000${source}\u0000${clientEnterType}`;
+    const existing = p.samples.get(key);
+    if (existing) {
+      existing.count += 1;
+      existing.last_seen = now;
+      return;
+    }
+    if (p.samples.size < MEMBER_SAMPLE_MAX - 1) {
+      p.samples.set(key, {
+        enter_type: enterType,
+        client_enter_source: source,
+        client_enter_type: clientEnterType,
+        first_seen: now,
+        last_seen: now,
+        count: 1,
+      });
+      return;
+    }
+    let other = p.samples.get('\u0000<other>');
+    if (!other) {
+      other = {
+        enter_type: '<other>',
+        client_enter_source: '<other>',
+        client_enter_type: '<other>',
+        first_seen: now,
+        last_seen: now,
+        count: 0,
+      };
+      p.samples.set('\u0000<other>', other);
+    }
+    // Each distinct triple past the cap is one overflow occurrence.
+    other.count += 1;
+    other.last_seen = now;
+  }
+
+  // Total by construction: a malformed frame is counted and skipped, never
+  // thrown, so the next frame still processes.
+  _recordMemberFrame(data) {
+    const p = this._memberProbe;
+    const now = this._clock();
+    this._pruneMemberProbe(now);
+    if (!data || typeof data !== 'object') {
+      p.member_malformed += 1;
+      return;
+    }
+    p.member_frames += 1;
+    const sourceLabel = this._memberBump(
+      p.by_enter_source,
+      this._memberClientLabel(data.clientEnterSource),
+      now
+    );
+    this._memberBump(p.by_enter_type, this._memberTypeLabel(data.enterType), now);
+    this._memberBump(
+      p.by_client_enter_type,
+      this._memberClientLabel(data.clientEnterType),
+      now
+    );
+    this._memberAddUser(sourceLabel, data.userId, now);
+    this._memberBump(p.by_follow, this._memberFollowBucket(data), now);
+    this._memberRecordSample(
+      this._memberTypeLabel(data.enterType),
+      this._memberClientLabel(data.clientEnterSource),
+      this._memberClientLabel(data.clientEnterType),
+      now
+    );
+  }
+
+  _memberProbeStatus() {
+    const p = this._memberProbe;
+    const countsToObject = (map) =>
+      Object.fromEntries([...map].map(([key, entry]) => [key, entry.count]));
+    const distinct = {};
+    for (const [label, users] of p.distinct_users_by_source) {
+      distinct[label] = users.size;
+    }
+    const followers = { follower: 0, non_follower: 0, unknown: 0 };
+    for (const [label, entry] of p.by_follow) {
+      if (label in followers) followers[label] = entry.count;
+    }
+    return {
+      window_start: p.window_start || null,
+      window_ms: MEMBER_WINDOW_MS,
+      member_frames: p.member_frames,
+      member_malformed: p.member_malformed,
+      by_enter_source: countsToObject(p.by_enter_source),
+      by_enter_type: countsToObject(p.by_enter_type),
+      by_client_enter_type: countsToObject(p.by_client_enter_type),
+      distinct_users_by_source: distinct,
+      followers_vs_not: followers,
+      sample_log: [...p.samples.values()]
+        .sort((a, b) => a.first_seen - b.first_seen)
+        .slice(0, MEMBER_SAMPLE_MAX)
+        .map((entry) => ({ ...entry })),
+    };
+  }
+
+  // Turns the shim's flattened `emotes` list into the stored shape and a plain
+  // text label. `EmoteModel` has no name field (emoteId, image, uuid, emoteType,
+  // createTime, …), so the label names the id: `[emote 1234]`. The shim already
+  // picked `image.urlList[0]`, the only URL it surfaces. A missing list, a bad
+  // entry, an image-less emote or a refused URL degrades to no entry and the
+  // `[emote]` label instead of throwing.
+  _buildEmotes(data) {
+    const list = data && Array.isArray(data.emotes) ? data.emotes : null;
+    const emotes = [];
+    const labels = [];
+    let rejected = 0;
+    if (list) {
+      for (const item of list) {
+        if (!item || typeof item !== 'object') continue;
+        const id =
+          item.emoteId === undefined || item.emoteId === null
+            ? ''
+            : String(item.emoteId).trim();
+        if (id) labels.push(`[emote ${id}]`);
+        const offered =
+          item.emoteImageUrl !== undefined && item.emoteImageUrl !== null;
+        const url = sanitiseEmoteUrl(item.emoteImageUrl);
+        if (offered && url === null) rejected += 1;
+        if (id && url) emotes.push({ id, url });
+      }
+    }
+    return {
+      emotes,
+      comment: labels.length ? labels.join(' ') : '[emote]',
+      malformed: emotes.length === 0,
+      rejected,
+    };
   }
 
   // Called by the CrashGuard subscription for every throw it absorbed. This is
@@ -711,6 +1749,9 @@ class TikTokConnector {
    */
   stop() {
     this._stopped = true;
+    // A promise that never settled still holds a charge for a connect that can
+    // no longer happen; hand it back (exactly once, guarded in the budget).
+    this._supersedeInFlightAttempt();
     if (this._reconnectTimer) {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
@@ -746,12 +1787,43 @@ class TikTokConnector {
 
   getStatus() {
     const budget = this.attemptBudget.status();
+    const wasted = this._wastedAttempts();
+    const now = this._clock();
+    const pin = this._stickiness.get(this.streamId);
+    const pinAgeS = pin && Number.isFinite(pin.pinned_at) && pin.pinned_at > 0
+      ? Math.max(0, Math.floor((now - pin.pinned_at) / 1000))
+      : null;
+    const switchesToday = this._stickiness.switchesToday(this.streamId, now);
+    const pool = this._pool.status(now);
+    const keys = this._credentials.map((credential) => {
+      let snapshot = null;
+      try {
+        snapshot = credential.budget.status();
+      } catch (err) {
+        snapshot = null; // an unreadable counter must not break the frame
+      }
+      const used = snapshot && Number.isFinite(snapshot.used) ? snapshot.used : 0;
+      return {
+        key_id: credential.id,
+        used,
+        cap: snapshot ? snapshot.cap : null,
+        remaining_day: snapshot ? snapshot.remaining_day : null,
+        // Guard 5: a spike is either a bug or abuse, so it is visible, not
+        // blocked. `used` is the same rolling 24 h counter the budget spends.
+        anomaly: used > ANOMALY_ATTEMPTS,
+        // Guard 4: a 429 parks this key; the deadline is when it may sign again.
+        parked_until: snapshot && snapshot.next_allowed_at ? snapshot.next_allowed_at : null,
+      };
+    });
     let state = 'connecting';
     if (this._stopped) state = 'stopped';
     else if (this.isConnectedToTiktok && this._suspect) state = 'suspect';
     else if (this.isConnectedToTiktok) state = 'connected';
     else if (this._accountInUse) state = 'account_in_use';
+    // A spent counter is exhaustion; a wait is a time gate. They are reported
+    // apart so the page can say "Budget spent" only when it is true.
     else if (this._budgetExhausted) state = 'budget_exhausted';
+    else if (this._waitUntil && this._clock() < this._waitUntil) state = 'waiting';
     else if (this._consecutiveFailures > 0) state = 'backoff';
     return {
       id: this.streamId,
@@ -761,15 +1833,66 @@ class TikTokConnector {
       last_error: this._lastError,
       attempts_used_today: budget.used,
       attempts_cap: budget.cap,
+      // Attempts in the trailing 24h that ended in a failure classification
+      // (not_live, auth, rate_limited, unknown) instead of a connection. The
+      // split is included so the operator can see what the waste was.
+      attempts_wasted: wasted.total,
+      attempts_wasted_by_class: wasted.byClass,
       budget_exhausted: Boolean(this._budgetExhausted),
       remaining_minute: budget.remaining_minute,
       remaining_hour: budget.remaining_hour,
       remaining_day: budget.remaining_day,
-      next_allowed_at: budget.next_allowed_at,
-      retry_after_ms: budget.retry_after_ms,
+      // Charges given back because the attempt turned out to be free (the room
+      // was offline). A stream can probe for a whole day without spending it.
+      refunded_today: budget.refunded_today || 0,
+      // How long an offline room waits between probes at the ladder's steady
+      // step; env-tunable via TIKBOX_OFFLINE_RECHECK_MS.
+      offline_recheck_ms: offlineRecheckMs(),
+      // While a stream waits, the deadline is the earliest any key could grant
+      // an attempt, not the last-used key's own wait: that is when the stream
+      // will actually retry.
+      next_allowed_at: this._waitUntil || budget.next_allowed_at,
+      retry_after_ms: this._waitUntil
+        ? Math.max(0, this._waitUntil - this._clock())
+        : budget.retry_after_ms,
       last_failure_class: this._lastFailureClass,
       account_owner: this._accountInUse || null,
+      // Which key this stream signed with, and how much of the pool is left.
+      // The value is the masked id only: a status frame is logged and stored.
+      key_id: this._keyId,
+      keys_total: this._credentials.length,
+      keys_available: this._keysAvailable(),
+      // Sticky pin, and the switch guards that bound it (the settings page
+      // renders all of these).
+      key_pinned_at: pin && Number.isFinite(pin.pinned_at) && pin.pinned_at > 0 ? pin.pinned_at : null,
+      key_pin_age_s: pinAgeS,
+      switches_today: switchesToday,
+      switch_cap_reached: switchesToday >= MAX_SWITCHES_PER_DAY,
+      keys,
+      // Pool-wide abuse guards: 60 attempts/hour across every key, and a
+      // 30-minute cool-down when all keys are throttled at once.
+      pool_attempts_hour: pool.attempts_hour,
+      pool_ceiling: pool.ceiling,
+      pool_cooled_down: pool.cooled_down,
+      pool_cooled_until: pool.cooled_until,
       last_event_at: this.lastEventAt || null,
+      // Events whose wire send time was absent or implausible and were stamped
+      // with the read clock instead. Non-zero means those rows say "now".
+      timestamp_fallbacks: this._timestampFallbacks,
+      // Emote frames normalised into chat events, and the two ways that
+      // normalisation degraded: nothing usable in the payload, and an image URL
+      // refused by the https + TikTok-host allowlist.
+      emote_events: this._emoteEvents,
+      emote_malformed: this._emoteMalformed,
+      emote_url_rejected: this._emoteUrlRejected,
+      // WebcastSocialMessage frames the shim could not classify as follow or
+      // share. Non-zero means those frames were dropped (never guessed), not
+      // that the room had no follows.
+      social_unclassified: this._socialUnclassified,
+      // In-memory member-frame probe. Bounded, never persisted, and not an
+      // event: it exists to discover which enter-source labels (a For-You
+      // signal) actually appear on the wire.
+      member_probe: this._memberProbeStatus(),
       // Frames the vendored legacy shim could not parse and dropped, and the
       // per-method split of that count. Process-wide (the vendor counter is
       // module-level), surfaced per stream so the operator sees it in the same
@@ -786,7 +1909,10 @@ module.exports = {
   classifyConnectError,
   defaultAttemptBudgetPath,
   BACKOFF_STEPS_MS,
+  NOT_LIVE_STEPS_MS,
   NOT_LIVE_RECHECK_MS,
+  DEFAULT_OFFLINE_RECHECK_MS,
+  offlineRecheckMs,
   RATE_LIMITED_MIN_MS,
   AUTH_FAILURE_MS,
   TEARDOWN_RECONNECT_FLOOR_MS,

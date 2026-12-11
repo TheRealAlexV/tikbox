@@ -20,6 +20,7 @@ const {
   computeBackoffDelayMs,
   classifyConnectError,
   BACKOFF_STEPS_MS,
+  NOT_LIVE_STEPS_MS,
   NOT_LIVE_RECHECK_MS,
   RATE_LIMITED_MIN_MS,
   AUTH_FAILURE_MS,
@@ -108,18 +109,18 @@ function settle() {
 }
 
 async function main() {
-  check('the first four failures use 60s, 5min, 15min, 60min', () => {
+  check('an offline room probes after 60s, 2min, then a 5 minute steady step', () => {
     const seq = [1, 2, 3, 4].map((n) => computeBackoffDelayMs(n, 'not_live'));
-    assert.deepStrictEqual(seq, [60_000, 300_000, 900_000, 3_600_000]);
-    assert.deepStrictEqual(seq, BACKOFF_STEPS_MS);
+    assert.deepStrictEqual(seq, [60_000, 120_000, 300_000, 300_000]);
+    assert.deepStrictEqual(NOT_LIVE_STEPS_MS, [60_000, 120_000, 300_000]);
   });
 
-  check('an offline room settles at a 60 minute recheck, not a 5s hammer', () => {
+  check('a free offline probe settles at 5 minutes, not an hour', () => {
     const seq = [5, 6, 7, 50].map((n) => computeBackoffDelayMs(n, 'not_live'));
-    assert.deepStrictEqual(seq, [3_600_000, 3_600_000, 3_600_000, 3_600_000]);
-    assert.strictEqual(NOT_LIVE_RECHECK_MS, 3_600_000);
-    // 5s flat would be 17,280/day against a measured 100/day signing budget.
-    assert.ok(86_400_000 / NOT_LIVE_RECHECK_MS <= 144);
+    assert.deepStrictEqual(seq, [300_000, 300_000, 300_000, 300_000]);
+    assert.strictEqual(NOT_LIVE_RECHECK_MS, 300_000);
+    // `not_live` costs no vendor request (the offline check runs before the
+    // signed fetch), so this step is a discovery-latency knob, not a saver.
   });
 
   check('an unknown failure follows the same ladder', () => {
@@ -162,8 +163,12 @@ async function main() {
       const last = delays[delays.length - 1];
       if (last) budgetClock.t += last + 1_000;
     }
-    assert.deepStrictEqual(delays, [60_000, 300_000, 900_000, 3_600_000, 3_600_000]);
-    assert.strictEqual(connector.getAttemptBudgetStatus().used, 5);
+    assert.deepStrictEqual(delays, [60_000, 120_000, 300_000, 300_000, 300_000]);
+    // Every failure here was `not_live`, which costs the vendor nothing, so the
+    // charges were refunded: the day budget is untouched.
+    const status = connector.getAttemptBudgetStatus();
+    assert.strictEqual(status.used, 0);
+    assert.strictEqual(status.refunded_today, 5);
   });
 
   await checkAsync('a successful connect resets the backoff to the fast step', async () => {
@@ -188,7 +193,7 @@ async function main() {
     fail = true;
     connector.initTikTokConnection();
     await settle();
-    assert.deepStrictEqual(delays, [60_000, 300_000, 900_000, 60_000]);
+    assert.deepStrictEqual(delays, [60_000, 120_000, 300_000, 60_000]);
   });
 
   await checkAsync('a rate-limited failure jumps straight to the 15 minute floor', async () => {
