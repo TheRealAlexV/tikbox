@@ -36,6 +36,16 @@ def test_fresh_db_creates_streams_and_schema_meta(tmp_path):
             "sort_order",
             "created_at",
             "updated_at",
+            # Tenancy columns added with the stream access-code foundation.
+            "access_code_hash",
+            "code_version",
+            "access_code_updated_at",
+            "overlay_key_required",
+            "overlay_local_url",
+            # The connector's numeric live room id, learned at connect time and
+            # persisted from the status report; the stamp backs room_id_fresh.
+            "last_room_id",
+            "last_room_id_at",
         }
         assert streams_cols["euler_api_key"][3] == 0  # nullable: NULL means global key
         assert streams_cols["enabled"][4] == "1"

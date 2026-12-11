@@ -958,20 +958,34 @@ class TTSEngine:
         self.viewer_settings = ViewerSettingsManager(db_path=db_path)
         self.audio_cache: "OrderedDict[str, bytes]" = OrderedDict()
         self._audio_tiers: "OrderedDict[str, str]" = OrderedDict()
+        # Which stream each cached buffer was synthesized for. The read route
+        # uses it to refuse another stream's audio; an untagged (legacy) id
+        # reads as 'default', the stream every pre-tenancy synthesizer meant.
+        self._audio_streams: "OrderedDict[str, str]" = OrderedDict()
         self._last_tier: str = "synthetic_tone"
         self.rate_limiter = TokenBucket()
         self.ducking_listeners: List[Callable[[Dict[str, Any]], None]] = []
 
-    def _cache_audio(self, audio_id: str, audio_data: bytes) -> None:
-        """Stores audio in a bounded LRU cache."""
+    def _cache_audio(
+        self, audio_id: str, audio_data: bytes, stream_id: Optional[str] = None
+    ) -> None:
+        """Stores audio in a bounded LRU cache, tagged with its stream."""
         self.audio_cache[audio_id] = audio_data
         self.audio_cache.move_to_end(audio_id)
+        self._audio_streams[audio_id] = stream_id or "default"
+        self._audio_streams.move_to_end(audio_id)
         while len(self.audio_cache) > MAX_AUDIO_CACHE_ENTRIES:
             self.audio_cache.popitem(last=False)
+        while len(self._audio_streams) > MAX_AUDIO_CACHE_ENTRIES:
+            self._audio_streams.popitem(last=False)
 
     def audio_tier(self, audio_id: str) -> Optional[str]:
         """Which tier produced the cached buffer, or None once it is evicted."""
         return self._audio_tiers.get(audio_id)
+
+    def audio_stream(self, audio_id: str) -> Optional[str]:
+        """The stream a cached buffer was synthesized for, or None if evicted."""
+        return self._audio_streams.get(audio_id)
 
     def register_ducking_listener(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         self.ducking_listeners.append(callback)
@@ -1145,7 +1159,7 @@ class TTSEngine:
 
         # 6. Store in bounded audio cache
         audio_id = str(uuid.uuid4())
-        self._cache_audio(audio_id, audio_data)
+        self._cache_audio(audio_id, audio_data, stream_id)
         self._audio_tiers[audio_id] = self._last_tier
         while len(self._audio_tiers) > MAX_AUDIO_CACHE_ENTRIES:
             self._audio_tiers.popitem(last=False)

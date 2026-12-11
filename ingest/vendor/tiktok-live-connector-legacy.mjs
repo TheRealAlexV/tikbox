@@ -34,12 +34,20 @@
 // `WebcastSubNotifyMessage` case emits `subscribe` (it never had one, so
 // `subscribe` could not fire at all).
 //
+// Patch 5: `WebcastGiftMessage` lifts the recipient off the v3 `toUser` struct
+// (v3.d.ts:6976) onto `toUserId`/`toUsername`/`toNickname` and drops the bulky
+// User object, which nothing upstream ever read, so a guest-to-guest gift was
+// indistinguishable from a gift to the anchor. An absent or malformed `toUser`
+// leaves all three undefined and the gift message itself intact: the sender is
+// never substituted for the recipient.
+//
 // This is a temporary vendor. Delete this file, drop ingest/vendor/, and switch
 // the import in src/index.js back to `tiktok-live-connector/legacy` once
 // upstream guards getTopViewerAttributes and reads `ranks`. Diff against the
 // installed dist/legacy.js is exactly the header, the room-user case, the
 // getTopViewerAttributes guard, the per-message drop guard, the emote case, the
-// social follow/share discriminator and the subscribe case.
+// social follow/share discriminator, the subscribe case, the gift recipient
+// lift, and the two co-host/guest-box link cases.
 // ---------------------------------------------------------------------------
 import { TikTokLiveConnection } from "tiktok-live-connector";
 //#region src/lib/client/legacy/data-converter.ts
@@ -115,6 +123,23 @@ function simplifyObject(type, originalObject) {
 					Object.assign(webcastObject, webcastObject.giftExtra);
 					delete webcastObject.giftExtra;
 				}
+				// PATCH: proto v3 carries the recipient as `toUser` (v3.d.ts:6976), a
+				// whole User struct that nothing upstream reads, so a gift from one
+				// boxed guest to another looked identical to a gift to the anchor.
+				// Lift the three stored fields and drop the rest. `toUser` stays
+				// absent-safe: a gift with no recipient keeps no recipient fields and
+				// is still emitted. `user` (the sender) is already flattened above by
+				// getUserAttributes, so it can never be mistaken for the recipient.
+				if (webcastObject.toUser && typeof webcastObject.toUser === "object") {
+					const toUser = webcastObject.toUser;
+					// `id` decodes to the string "0" when it is unset (ts-proto default),
+					// so "0" means "no identity", not a user.
+					const toUserId = toUser.idStr || (toUser.id && toUser.id !== "0" ? toUser.id : "");
+					if (toUserId) webcastObject.toUserId = toUserId;
+					if (toUser.displayId) webcastObject.toUsername = toUser.displayId;
+					if (toUser.nickname) webcastObject.toNickname = toUser.nickname;
+				}
+				delete webcastObject.toUser;
 				if (webcastObject.monitorExtra?.indexOf("{") === 0) try {
 					webcastObject.monitorExtra = JSON.parse(webcastObject.monitorExtra);
 				} catch (err) {
@@ -360,6 +385,17 @@ var WebcastPushConnection = class extends TikTokLiveConnection {
 			case "WebcastEnvelopeMessage":
 				this.emit("envelope", simplifiedObj);
 				if (simplifiedObj.displayType?.toLowerCase()?.includes("ttlive_superfanbox") || simplifiedObj.envelopeInfo?.businessType === 19) this.emit("superFanBox", simplifiedObj);
+				break;
+			// Co-host / multi-guest. The simplifier flattens one level and drops
+			// the nested roster, seat list and per-user map these frames are
+			// entirely made of, so the RAW decoded message is emitted: the
+			// caller derives transitions from fields the simplifier would have
+			// taken away. Emitted under `decodedData` too, unchanged.
+			case "WebcastLinkLayerMessage":
+				this.emit("linkLayer", message.decodedData?.data || {});
+				break;
+			case "WebcastLinkMicLayoutStateMessage":
+				this.emit("linkMicLayout", message.decodedData?.data || {});
 				break;
 		}
 	}

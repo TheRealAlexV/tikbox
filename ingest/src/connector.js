@@ -25,6 +25,18 @@ const BACKOFF_STEPS_MS = [60_000, 300_000, 900_000, 3_600_000];
 // attempts a day against a measured 1,500.
 const LADDER_TOP_MS = 3_600_000;
 
+// A rejected WebSocket upgrade answers with a `handshake-msg: DEVICE_BLOCKED`
+// header, which the library turns into an Error whose message is "Error
+// connecting to WebSocket with message: DEVICE_BLOCKED". The refusal belongs to
+// the anonymous device identity (the `ttwid` cookie + `device_id` the library
+// mints per connection), not to the Euler key, the room or the account: the
+// failing attempt and the succeeding one used the same pinned key 60 s apart.
+// So this class gets a short fixed ladder that never reaches the 5/15/60-minute
+// rungs (an hour parked on a transient device rejection would take a live stream
+// off the air), and it never charges the paid attempt budget.
+const DEVICE_BLOCKED_STEPS_MS = [15_000, 30_000, 60_000];
+const DEVICE_BLOCKED_TOP_MS = 60_000;
+
 // Member-frame measurement probe. `WebcastMemberMessage` is the richest
 // per-viewer frame (clientEnterSource / enterType / clientEnterType plus the
 // user's follow info) and is the only in-repo lead for a For-You-Page traffic
@@ -82,6 +94,14 @@ function classifyConnectError(err) {
   ) {
     return 'rate_limited';
   }
+  // A device handshake refusal is first-class, and it is checked ahead of the
+  // auth and unknown buckets: it is neither. The text arrives as the library's
+  // "Error connecting to WebSocket with message: DEVICE_BLOCKED" (the header the
+  // upgrade was rejected with), so the token can sit inside a longer message and
+  // its case is not stable. Treat any spelling of device-blocked as that class.
+  if (/device[_\s-]?blocked/i.test(text) || /device[_\s-]?blocked/i.test(name)) {
+    return 'device_blocked';
+  }
   if (status === 401 || status === 403 || /unauthori[sz]ed|forbidden|invalid api key|signature/i.test(text)) {
     return 'auth';
   }
@@ -123,6 +143,15 @@ function offlineRecheckMs(env = process.env) {
 function computeBackoffDelayMs(consecutiveFailures, classification = 'unknown', hint = {}) {
   if (classification === 'auth') return AUTH_FAILURE_MS;
   const failures = Math.max(1, consecutiveFailures);
+  // A device rejection is not a spent resource, so a short fixed ladder is
+  // enough: 15 s, 30 s, then 60 s and stay there. Aiming at the 5/15/60-minute
+  // rungs would park a live stream for an hour over a transient refusal of the
+  // anonymous device identity.
+  if (classification === 'device_blocked') {
+    return failures <= DEVICE_BLOCKED_STEPS_MS.length
+      ? DEVICE_BLOCKED_STEPS_MS[failures - 1]
+      : DEVICE_BLOCKED_TOP_MS;
+  }
   if (classification === 'not_live') {
     return failures <= NOT_LIVE_STEPS_MS.length
       ? NOT_LIVE_STEPS_MS[failures - 1]
@@ -177,6 +206,7 @@ const { WebcastGiftMessage } = require('tiktok-live-connector');
 // returns the same object. Reported in getStatus so an operator can see frames
 // lost to a defect without tailing the journal.
 const { messageDropStats } = require('../vendor/tiktok-live-connector-legacy.mjs');
+const { LinkEventTracker, LINK_LAYER, LINK_MIC_LAYOUT } = require('./link_events');
 
 // A like frame's increment and the room's cumulative total, read from the field
 // names proto v3 actually delivers (`count`, `total`) with the library README's
@@ -187,6 +217,42 @@ const { messageDropStats } = require('../vendor/tiktok-live-connector-legacy.mjs
 // cumulative total known"). A real 0 is kept as 0: the wire is saying this
 // message added nothing, and the backend already reads a non-positive
 // like_count as a no-op, so SUM(like_count) stays exact.
+// Who a gift was addressed to. Proto v3 carries it as `toUser` on
+// WebcastGiftMessage (tiktok-live-proto v3.d.ts:6976); there is no `toUserId`,
+// `giftReceiver` or `receiverUserId` field on that message, and `giftStruct` /
+// `common` carry no recipient at all. The raw message is read first because it
+// is the wire truth and survives every simplifier change; the vendored shim's
+// Patch 5 lift (`toUserId`/`toUsername`/`toNickname`) is the fallback for the
+// one case where the raw decode failed but the frame was still emitted.
+//
+// A frame with no recipient yields null for all three. It is NEVER filled from
+// the sender: "gifted by a boxed guest to another guest" and "gifted to the
+// anchor" must stay distinguishable from "recipient not recorded".
+function giftRecipient(raw, simplified) {
+  const toUser = (raw && raw.toUser) || null;
+  // `id` decodes to the string '0' when unset (ts-proto default), so '0' is
+  // "no identity", never a user id.
+  const rawId =
+    toUser && typeof toUser === 'object'
+      ? toUser.idStr || (toUser.id && toUser.id !== '0' ? toUser.id : '')
+      : '';
+  if (rawId) {
+    return {
+      to_user_id: String(rawId),
+      to_username: toUser.displayId || null,
+      to_display_name: toUser.nickname || null,
+    };
+  }
+  if (simplified && simplified.toUserId) {
+    return {
+      to_user_id: String(simplified.toUserId),
+      to_username: simplified.toUsername || null,
+      to_display_name: simplified.toNickname || null,
+    };
+  }
+  return { to_user_id: null, to_username: null, to_display_name: null };
+}
+
 function likeIncrement(data) {
   const count = Number(data.count ?? data.likeCount);
   return Number.isFinite(count) && count >= 0 ? count : 1;
@@ -274,6 +340,11 @@ function isCounterRefusal(reason) {
 class TikTokConnector {
   constructor(options = {}) {
     this.streamerHandle = options.streamerHandle || process.env.TIKBOX_STREAMER_HANDLE || 'therealalexv';
+    // The numeric TikTok live room id, learned from the library's connect()
+    // state and never guessed from the handle. Null until the first successful
+    // connect; kept across reconnects because it is the only copy the backend
+    // gets (Euler's details endpoint takes it, not an @handle).
+    this._roomId = null;
     this.backendWsUrl = options.backendWsUrl || process.env.TIKBOX_BACKEND_INGEST_WS || 'ws://127.0.0.1:8980/ingest';
     // Every key this stream may sign with, in rotation order. A per-stream key
     // file is a pool of one; the daemon's staged pool arrives as an array.
@@ -342,6 +413,12 @@ class TikTokConnector {
     // with its timestamp. `attempts_wasted` is this log pruned to the trailing
     // 24h in getStatus, so it can be compared with the budget's own day window.
     this._failureLog = [];
+    // Device handshake rejections, one timestamp each. They are kept OUT of
+    // `_failureLog` on purpose: nothing here costs the paid vendor budget, so
+    // counting them as `attempts_wasted` would claim a wasted attempt that never
+    // happened. They still need to be visible, so they get their own trailing
+    // 24 h counter (`device_blocked_today`).
+    this._deviceBlockedLog = [];
     // Injectable so tests can drive connect failures and reconnects without a
     // live TikTok session.
     this.WebcastPushConnection = options.WebcastPushConnection || WebcastPushConnection;
@@ -410,6 +487,14 @@ class TikTokConnector {
     // instead of guessed: a zero here means every social frame was classified,
     // not that nobody followed.
     this._socialUnclassified = 0;
+    // Co-host / guest-box transitions from the link-layer frames. The tracker
+    // keeps the last roster per group channel so a transition is a measured
+    // diff and a replayed frame is not a second event.
+    this._linkTracker = new LinkEventTracker({ now: this._clock });
+    // One timer, armed to the earliest pending roster change, so a leave that
+    // is the last frame of a session still emits after its settle window even
+    // when no further frame arrives to flush it.
+    this._linkSettleTimer = null;
     // Set by an absorbed library throw, cleared by the next event. Reported as
     // `state: suspect` in the status frame; it never triggers a teardown, a
     // reconnect, or a timer of any kind.
@@ -774,6 +859,29 @@ class TikTokConnector {
     }
   }
 
+  // A device handshake refusal. Deliberately NOT routed through
+  // `_recordWastedAttempt`: it spends no vendor request (the upgrade is refused
+  // before the signed fetch) and the operator cannot influence it, so it must
+  // not inflate the "wasted attempts" picture of the paid budget. It gets its own
+  // trailing 24 h counter instead, so it stays visible.
+  _recordDeviceBlocked() {
+    const at = this._clock();
+    this._deviceBlockedLog.push(at);
+    const cutoff = at - WASTED_WINDOW_MS;
+    while (this._deviceBlockedLog.length && this._deviceBlockedLog[0] < cutoff) {
+      this._deviceBlockedLog.shift();
+    }
+  }
+
+  _deviceBlockedToday() {
+    const cutoff = this._clock() - WASTED_WINDOW_MS;
+    let count = 0;
+    for (const at of this._deviceBlockedLog) {
+      if (at >= cutoff) count += 1;
+    }
+    return count;
+  }
+
   _wastedAttempts() {
     const cutoff = this._clock() - WASTED_WINDOW_MS;
     const byClass = {};
@@ -984,6 +1092,11 @@ class TikTokConnector {
       connectionOptions.signApiKey = this.eulerApiKey;
     }
 
+    // A new connection object re-receives the CURRENT roster on subscribe.
+    // Forgetting the msgIds is right (a new socket can legitimately redeliver
+    // one), forgetting the rosters is not: it would turn that replay into a
+    // second cohost_start. reset() clears exactly the msgId memory.
+    this._linkTracker.reset();
     this.tiktokLive = new this.WebcastPushConnection(this.streamerHandle, connectionOptions);
 
     // Chat event
@@ -1083,6 +1196,13 @@ class TikTokConnector {
       }
     });
 
+    // Co-host and guest-box transitions. The vendored shim emits the DECODED
+    // proto object for these two methods (the simplifier strips the nested
+    // roster); everything downstream of that is in link_events.js, which
+    // returns zero or more normalized frames. Nothing here re-reads the room.
+    this.tiktokLive.on('linkLayer', (raw) => this._handleLinkFrame(LINK_LAYER, raw));
+    this.tiktokLive.on('linkMicLayout', (raw) => this._handleLinkFrame(LINK_MIC_LAYOUT, raw));
+
     // Per-connection map from the simplified gift object to the raw v3 message.
     // The library emits `decodedData(method, simplifiedObj, payload)` first and
     // the `gift` event with that same simplified object second
@@ -1129,6 +1249,7 @@ class TikTokConnector {
         username: data.uniqueId,
         display_name: data.nickname || data.uniqueId,
         profile_picture_url: data.profilePictureUrl || null,
+        ...giftRecipient(raw, data),
         data: {
           gift_id: Number.parseInt(data.giftId, 10) || 0,
           gift_name: (gift && gift.name) || `Gift #${data.giftId || 0}`,
@@ -1292,6 +1413,14 @@ class TikTokConnector {
         this._budgetExhausted = false;
         this._waitUntil = 0;
         this._lastError = null;
+        // The library hands back the numeric room id here. This is the only
+        // place it exists, so it is captured before anything else can fail and
+        // rides the status frame to the backend (which persists it). A missing
+        // field leaves the previous id in place rather than clearing it: the
+        // last known room is still the right one for the last known stream.
+        if (state && state.roomId !== undefined && state.roomId !== null) {
+          this._roomId = String(state.roomId);
+        }
         log.info(`[Ingest] Successfully connected to TikTok live stream for room: ${state.roomId}`);
       })
       .catch((err) => {
@@ -1309,11 +1438,21 @@ class TikTokConnector {
         this._consecutiveFailures += 1;
         const classification = classifyConnectError(err);
         this._lastFailureClass = classification;
-        this._recordWastedAttempt(classification);
+        const deviceBlocked = classification === 'device_blocked';
+        // A device handshake refusal keeps its own counter instead of the
+        // wasted-attempt log: it never reached the signed fetch, so nothing paid
+        // for it and `attempts_wasted` must not claim otherwise.
+        if (deviceBlocked) this._recordDeviceBlocked();
+        else this._recordWastedAttempt(classification);
         // An offline room never reaches the signed fetch, so it spent no vendor
         // request: give the charge back. A refund is exactly-once, and a
         // connection is never refunded because this branch did not connect.
-        if (classification === 'not_live' && attempt.attemptId) {
+        // `device_blocked` is refused at the WebSocket upgrade, before the
+        // signed request, so the daily attempt budget is untouched there too:
+        // the operator cannot influence the anonymous device identity, and
+        // charging a paid attempt for it would make a free failure look like
+        // budget waste.
+        if ((classification === 'not_live' || deviceBlocked) && attempt.attemptId) {
           attempt.budget.refund(attempt.attemptId);
         }
         // The socket never came up; let another stream row on this account take
@@ -1328,8 +1467,34 @@ class TikTokConnector {
         // account, the other connector must not retry in the gap either. A test
         // override is exempt from the ladder spacing (it only exists to make
         // retries deterministic) but never from a server-asked wait.
-        if (!this._reconnectOverrideMs || classification === 'rate_limited') {
+        // `device_blocked` is exempt: the refusal is per anonymous device
+        // identity, not per key, so parking the shared key would stop another
+        // stream for a reason that has nothing to do with it. This stream's own
+        // wait is carried by `_waitUntil` below and reported as next_allowed_at.
+        if ((!this._reconnectOverrideMs || classification === 'rate_limited') && !deviceBlocked) {
           this.attemptBudget.deferFor(delayMs);
+        }
+        if (deviceBlocked) {
+          // Report the retry time even though no budget deferral was made: the
+          // settings page renders "next attempt in Ns" from next_allowed_at.
+          this._waitUntil = this._clock() + delayMs;
+          // Drop the instance so the next attempt builds a fresh
+          // WebcastPushConnection rather than reusing this one. In 2.5.0 that is
+          // where the anonymous identity is minted: `getWebConfig()` gives each
+          // instance a new `device_id` (`generateDeviceId()`) and a new
+          // `WebcastCookieJar`, which is what fetches the `ttwid` cookie. So
+          // recreating the object does regenerate the identity the server
+          // refused. If a future library version hoists either the device id or
+          // the cookie jar to module scope, this recreation stops helping and
+          // the retry ladder alone is what remains.
+          this.tiktokLive = null;
+          log.warn(
+            `[Ingest] DEVICE_BLOCKED (device handshake) — retrying in ` +
+              `${Math.round(delayMs / 1000)}s with a fresh device id; ` +
+              `not a key or account problem.`
+          );
+          this._scheduleReconnect(delayMs, classification);
+          return;
         }
         // Every key throttled at once is the signature of an IP-level block.
         // Stop poking the signer from this host for 30 minutes; a single 429 on
@@ -1373,6 +1538,22 @@ class TikTokConnector {
         classification,
         serverWaitHint(info)
       );
+      if (classification === 'device_blocked') {
+        // Same rule as a rejected upgrade: the wait belongs to this stream's
+        // anonymous device identity, so the shared key is not parked, the
+        // failure is not charged, and the instance is dropped so the next
+        // attempt mints a new device id.
+        this._recordDeviceBlocked();
+        this._waitUntil = this._clock() + delayMs;
+        this.tiktokLive = null;
+        log.warn(
+          `[Ingest] DEVICE_BLOCKED (device handshake) — retrying in ` +
+            `${Math.round(delayMs / 1000)}s with a fresh device id; ` +
+            `not a key or account problem.`
+        );
+        this._scheduleReconnect(delayMs, classification);
+        return;
+      }
       this.attemptBudget.deferFor(delayMs);
       log.warn(
         `[Ingest] TikTok Live disconnected (${classification}). Scheduling reconnect...`
@@ -1383,6 +1564,73 @@ class TikTokConnector {
     this.tiktokLive.on('error', (err) => {
       log.error('[Ingest] TikTok Live error:', err);
     });
+  }
+
+  // ---- Co-host / guest-box events -----------------------------------------
+  // One frame can describe several transitions (a roster diff can both start a
+  // session and admit a guest), so the tracker returns a list. Each returned
+  // event is stamped and sent exactly once, here.
+  _handleLinkFrame(method, raw) {
+    let events;
+    try {
+      events = this._linkTracker.handle(method, raw);
+    } catch (err) {
+      // The tracker already isolates malformed frames; this guards the guard so
+      // a link frame can never cost the connection.
+      log.warn('[Ingest] Link frame handler failed:', err && err.message);
+      return;
+    }
+    this._emitLinkEvents(events);
+    this._armLinkSettle();
+  }
+
+  // Emit whatever the tracker has settled (or is emitting immediately) and
+  // stamp each row exactly once.
+  _emitLinkEvents(events) {
+    if (!events || !events.length) return;
+    for (const event of events) {
+      this._noteEvent();
+      const { create_time: createTime, ...rest } = event;
+      this.sendToBackend(
+        Object.assign({}, rest, {
+          timestamp: this._eventTimestamp({ createTime }),
+          is_simulated: false,
+        })
+      );
+    }
+  }
+
+  // Public so a test with an injected clock can advance time and drain, and so
+  // the settle timer below has one entry point.
+  flushLinkEvents() {
+    if (this._stopped) return;
+    let events;
+    try {
+      events = this._linkTracker.flush(this._clock());
+    } catch (err) {
+      log.warn('[Ingest] Link settle flush failed:', err && err.message);
+      return;
+    }
+    this._emitLinkEvents(events);
+    this._armLinkSettle();
+  }
+
+  // Arm one timer for the earliest pending roster change. Re-armed after every
+  // frame and every flush; cleared when nothing is pending.
+  _armLinkSettle() {
+    if (this._linkSettleTimer) {
+      clearTimeout(this._linkSettleTimer);
+      this._linkSettleTimer = null;
+    }
+    if (this._stopped) return;
+    const due = this._linkTracker.nextDueAt();
+    if (due === null) return;
+    const delay = Math.max(0, due - this._clock());
+    this._linkSettleTimer = setTimeout(() => {
+      this._linkSettleTimer = null;
+      this.flushLinkEvents();
+    }, delay);
+    if (typeof this._linkSettleTimer.unref === 'function') this._linkSettleTimer.unref();
   }
 
   // Every TikTok event touches this. The last event time is published in the
@@ -1801,6 +2049,10 @@ class TikTokConnector {
       clearTimeout(this._reconnectTimer);
       this._reconnectTimer = null;
     }
+    if (this._linkSettleTimer) {
+      clearTimeout(this._linkSettleTimer);
+      this._linkSettleTimer = null;
+    }
     this._suspect = false;
     if (this._wsRetryTimer) {
       clearTimeout(this._wsRetryTimer);
@@ -1873,6 +2125,11 @@ class TikTokConnector {
     return {
       id: this.streamId,
       state,
+      // The numeric live room id the connector learned at connect time, or
+      // null before the first connect. The backend persists this on
+      // ``streams.last_room_id`` only when it changes; Euler's analytics
+      // endpoint requires it as a path segment.
+      room_id: this._roomId || null,
       suspect: Boolean(this._suspect),
       absorbed_library_throws: this.absorbedThrows,
       last_error: this._lastError,
@@ -1901,6 +2158,10 @@ class TikTokConnector {
         ? Math.max(0, this._waitUntil - this._clock())
         : budget.retry_after_ms,
       last_failure_class: this._lastFailureClass,
+      // Device handshake refusals in the trailing 24 h. They are not counted in
+      // attempts_wasted or against the attempt budget, so this is the only place
+      // that shows how often the anonymous device identity was refused.
+      device_blocked_today: this._deviceBlockedToday(),
       account_owner: this._accountInUse || null,
       // Which key this stream signed with, and how much of the pool is left.
       // The value is the masked id only: a status frame is logged and stored.
@@ -1944,6 +2205,10 @@ class TikTokConnector {
       // status row rather than in the journal.
       dropped_messages: messageDropStats.dropped,
       dropped_by_method: { ...messageDropStats.byMethod },
+      // Roster changes suppressed as flaps (they reverted inside the settle
+      // window). Counted so silent suppression is visible instead of looking
+      // like a lost event.
+      flapped_today: this._linkTracker.stats.flapped_today,
     };
   }
 }
@@ -1954,6 +2219,8 @@ module.exports = {
   classifyConnectError,
   defaultAttemptBudgetPath,
   BACKOFF_STEPS_MS,
+  DEVICE_BLOCKED_STEPS_MS,
+  DEVICE_BLOCKED_TOP_MS,
   NOT_LIVE_STEPS_MS,
   NOT_LIVE_RECHECK_MS,
   DEFAULT_OFFLINE_RECHECK_MS,

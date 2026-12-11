@@ -377,7 +377,7 @@ def test_relative_next_survives_the_login_round_trip(streamer_secret, login_read
     client = TestClient(_stream_login_app())
 
     start = client.get(
-        "/stream/login", params={"next": "/stream/events"}, follow_redirects=False
+        "/stream/login/tiktok", params={"next": "/stream/events"}, follow_redirects=False
     )
     assert start.status_code == 302
     state = _state_from(start.headers["location"])
@@ -423,7 +423,7 @@ def test_unsafe_next_falls_back_to_stream(
     assert page.headers["location"] == "/stream/login"
 
     # And the login ignores it if it is sent straight there.
-    start = client.get("/stream/login", params={"next": hostile}, follow_redirects=False)
+    start = client.get("/stream/login/tiktok", params={"next": hostile}, follow_redirects=False)
     assert start.status_code == 302
     state = _state_from(start.headers["location"])
     done = client.get(

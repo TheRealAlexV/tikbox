@@ -137,6 +137,10 @@ BODY_OVERRIDES = {
     # onto a timer that fires after the test's loop has closed. A non-streak
     # preset exercises the same publish path deterministically.
     "/api/simulator/events/batch": {"preset": "follow", "count": 1},
+    # ``routers/translate.py`` imports ``annotations`` from ``__future__``, so
+    # its body annotation is the string "TranslateRequest", not a Pydantic
+    # model; the body cannot be synthesised from fields and is spelled out.
+    "/api/translate": {"texts": ["hola"], "target": "en"},
 }
 
 
@@ -181,11 +185,11 @@ def _request_model(endpoint):
 
 
 def _body_for(path, endpoint):
+    if path in BODY_OVERRIDES:
+        return BODY_OVERRIDES[path]
     model = _request_model(endpoint)
     if model is None:
         return None
-    if path in BODY_OVERRIDES:
-        return BODY_OVERRIDES[path]
     body = {}
     for name, field in model.model_fields.items():
         if field.is_required():

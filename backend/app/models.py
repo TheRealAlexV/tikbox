@@ -16,13 +16,20 @@ class TikTokEvent(BaseModel):
     username: str
     display_name: Optional[str] = None
     profile_picture_url: Optional[str] = None
+    # Who a gift was addressed to, from the v3 `toUser` struct. Null when the
+    # frame carried no recipient (or for every non-gift event). Deliberately
+    # never backfilled from `user_id`: a gift to a boxed guest and a gift to the
+    # anchor look identical otherwise, which is the whole point of the column.
+    to_user_id: Optional[str | int] = None
+    to_username: Optional[str] = None
+    to_display_name: Optional[str] = None
     data: Dict[str, Any] = Field(default_factory=dict)
     is_simulated: bool = False
     # Defaults to 'default' so an event from an old daemon with no stream
     # concept still lands on the one stream every existing client expects.
     stream_id: str | int = "default"
 
-    @field_validator("user_id", "stream_id", mode="after")
+    @field_validator("user_id", "stream_id", "to_user_id", mode="after")
     @classmethod
     def _normalise_ids(cls, value):
         # bool is an int subclass; never turn True into "True".

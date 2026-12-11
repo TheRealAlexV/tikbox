@@ -1,10 +1,11 @@
 import io
-from fastapi import APIRouter, HTTPException, Response, Depends
+from fastapi import APIRouter, HTTPException, Response, Depends, Request
 from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 
 from ..auth import require_admin
 from ..event_bus import event_bus
+from .. import config, scoping
 from ..tts_engine import (
     tts_engine_instance,
     audio_queue_instance,
@@ -18,6 +19,27 @@ router = APIRouter(prefix="/api/v1/tts", tags=["tts"])
 
 # Legacy fallback router compatibility
 legacy_router = APIRouter(prefix="/api/tts", tags=["tts_legacy"])
+
+
+def _read_scope(request: Request):
+    """Resolve the caller's read scope (purpose "app").
+
+    ``TIKBOX_REQUIRE_SCOPE`` off (the default) refuses nothing new for a caller
+    with no credential: an anonymous read keeps today's answer, while a scoped
+    credential still narrows the audio read below. An overlay key is refused in
+    both modes -- a key is not a credential for the audio cache.
+    """
+    scope = scoping.resolve_scope(request, purpose=scoping.PURPOSE_APP)
+    if not scope.is_none():
+        return scope
+    if not scoping.resolve_scope(request, purpose=scoping.PURPOSE_OVERLAY).is_none():
+        raise HTTPException(
+            status_code=403, detail="An overlay key may not read TTS audio"
+        )
+    if config.TIKBOX_REQUIRE_SCOPE:
+        raise HTTPException(status_code=401, detail="login required")
+    return scope
+
 
 
 class SynthesizeRequest(BaseModel):
@@ -123,10 +145,17 @@ async def enqueue_tts(req: EnqueueTTSRequest):
 
 @router.get("/audio/{audio_id}")
 @legacy_router.get("/audio/{audio_id}")
-async def get_audio_buffer(audio_id: str):
+async def get_audio_buffer(request: Request, audio_id: str):
+    scope = _read_scope(request)
     if audio_id not in tts_engine_instance.audio_cache:
         raise HTTPException(status_code=404, detail="Audio buffer not found or expired")
-    
+    if scope.is_stream():
+        owner = tts_engine_instance.audio_stream(audio_id) or "default"
+        if owner != scope.stream_id:
+            # The same 404 an unknown id gets: a scoped caller must not learn
+            # that this id exists, let alone hear another stream's audio.
+            raise HTTPException(status_code=404, detail="Audio buffer not found or expired")
+
     audio_bytes = tts_engine_instance.audio_cache[audio_id]
     headers = {"Content-Disposition": f'inline; filename="{audio_id}.wav"'}
     tier = tts_engine_instance.audio_tier(audio_id)

@@ -55,6 +55,12 @@ OPEN_MUTATING_ROUTES = {
     # Credential-verification endpoint: it *is* the auth check. Requiring the
     # admin token to verify a token would be circular and break login.
     ("POST", "/api/auth/verify"),
+    # Stream-access code login: the visitor has no operator credential by
+    # definition. It is protected by its own signed form token, the scrypt
+    # verifier and the per-stream/per-IP limiter, never by the admin token.
+    ("POST", "/stream/login/code"),
+    # Translation is public: read-only, carries no stream data, rate-limited per IP.
+    ("POST", "/api/translate"),
 }
 
 _MUTATING_METHODS = {"POST", "PUT", "PATCH", "DELETE"}

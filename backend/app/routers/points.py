@@ -1,15 +1,47 @@
 import time
 
-from fastapi import APIRouter, HTTPException, Query, Depends
+from fastapi import APIRouter, HTTPException, Query, Depends, Request
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field
 from ..auth import require_admin
 from ..db import get_connection
+from ..heart_me import fetch_states, state_for
 from ..models import UserPoints
 from ..gamification import leaderboard_engine, points_manager
 from ..event_bus import event_bus
+from .. import config, scoping
 
 router = APIRouter(prefix="/api/points", tags=["points"])
+
+
+def _read_scope(request: Request):
+    """Resolve the caller's read scope (purpose "app").
+
+    ``TIKBOX_REQUIRE_SCOPE`` off (the default) means no new refusals for a
+    caller with no credential: an anonymous read keeps today's answer, while a
+    credential that names one stream still narrows through
+    :func:`_scoped_stream`. An overlay key is refused in both modes -- a key
+    is not a credential for the points API.
+    """
+    scope = scoping.resolve_scope(request, purpose=scoping.PURPOSE_APP)
+    if not scope.is_none():
+        return scope
+    if not scoping.resolve_scope(request, purpose=scoping.PURPOSE_OVERLAY).is_none():
+        raise HTTPException(
+            status_code=403, detail="An overlay key may not read viewer points"
+        )
+    if config.TIKBOX_REQUIRE_SCOPE:
+        raise HTTPException(status_code=401, detail="login required")
+    return scope
+
+
+def _scoped_stream(scope, requested: Optional[str]) -> Optional[str]:
+    """``requested`` narrowed to ``scope``; ALL keeps today's meaning."""
+    if scope.is_stream():
+        # 403 on a different stream -- never a silent fallback to this one.
+        return scoping.apply(scope, requested)
+    return requested
+
 
 class ModifyPointsRequest(BaseModel):
     points_delta: int
@@ -23,16 +55,32 @@ class RedeemRewardRequest(BaseModel):
 
 @router.get("/leaderboard")
 async def get_leaderboard(
+    request: Request,
     timeframe: str = Query("all_time", pattern="^(stream|weekly|all_time)$"),
     metric: str = Query("points", pattern="^(points|diamonds)$"),
     limit: int = 10,
     stream: Optional[str] = Query(None, description="Limit to one stream; omit for all streams")
 ):
-    # Deliberately public and unguarded: this is the viewer-facing board.
-    return leaderboard_engine.get_leaderboard(timeframe=timeframe, metric=metric, limit=limit, stream_id=stream)
+    # Deliberately public and unguarded: this is the viewer-facing board. A
+    # scoped caller still reads only its own stream.
+    stream = _scoped_stream(_read_scope(request), stream)
+    entries = leaderboard_engine.get_leaderboard(
+        timeframe=timeframe, metric=metric, limit=limit, stream_id=stream
+    )
+    # Same inferred Heart Me object the event log and the overlay boards carry,
+    # for the whole page in ONE query. Stream None means "every stream the
+    # caller may read" -- the scope was already resolved above.
+    with get_connection() as conn:
+        states = fetch_states(conn, stream, [entry.get("user_id") for entry in entries])
+    for entry in entries:
+        entry["heart_me"] = state_for(states, entry.get("user_id"))
+    return entries
 
 @router.get("/{user_id}", response_model=UserPoints)
-async def get_user_points(user_id: str, stream: str = Query("default")):
+async def get_user_points(request: Request, user_id: str, stream: Optional[str] = Query(None)):
+    # Absent stream keeps today's "default" row; a scoped caller's absent
+    # stream means its own stream, and another stream is 403.
+    stream = _scoped_stream(_read_scope(request), stream) or "default"
     conn = get_connection()
     try:
         cursor = conn.cursor()

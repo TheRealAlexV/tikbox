@@ -4,13 +4,15 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, Depends, Query
-from fastapi.responses import HTMLResponse, FileResponse
+from fastapi.responses import HTMLResponse, FileResponse, PlainTextResponse
 from pydantic import BaseModel
 from ..auth import require_admin
 from ..models import OverlaySettings
 from ..db import get_connection
+from ..heart_me import fetch_states, state_for
 from ..event_bus import event_bus
 from ..config import HTTP_PORT
+from .. import config, scoping
 import json
 import time
 
@@ -42,8 +44,88 @@ router = APIRouter(tags=["overlay"])
 # Overlay Settings API
 # -------------------------------------------------------------
 
+def _read_scope(request: Request):
+    """The scope of an overlay read, resolved with ``purpose="overlay"``.
+
+    This is what makes an overlay key authoritative: the key **sets** the
+    stream. ``TIKBOX_REQUIRE_SCOPE`` off (the default) refuses nothing new --
+    an unscoped overlay keeps following the first enabled stream, exactly as
+    today -- while a key holder is narrowed in both modes, because the key
+    already names one stream.
+    """
+    scope = scoping.resolve_scope(request, purpose=scoping.PURPOSE_OVERLAY)
+    if scope.is_none() and config.TIKBOX_REQUIRE_SCOPE:
+        raise HTTPException(status_code=401, detail="login required")
+    return scope
+
+
+def _scoped_sid(scope, requested: "str | None") -> str:
+    """The single stream id this read may query.
+
+    ALL keeps today's rule (:func:`_resolve_stream`: the asked id, else the
+    first enabled stream). STREAM goes through :func:`scoping.apply`, so
+    ``?stream=<other>`` is 403 and an absent ``?stream=`` means the key's own
+    stream -- never the first enabled one.
+    """
+    if scope.is_stream():
+        return _require_stream(scoping.apply(scope, requested))
+    return _resolve_stream(requested)
+
+
+#: The JSON refusal for a stream whose overlays need a key. Wording is the
+#: contract the tests and the widget fetch path assert on.
+OVERLAY_KEY_REQUIRED_DETAIL = "this stream's overlays require a key"
+
+#: The hub note shown when some streams are hidden because they require a key.
+HUB_KEY_NOTE = (
+    "Other streams require a key — mint one in Settings and open the keyed URL."
+)
+
+
+def _stream_requires_key(conn, stream_id: str) -> bool:
+    """Whether ``streams.overlay_key_required`` is set for one row."""
+    row = conn.execute(
+        "SELECT overlay_key_required FROM streams WHERE id = ?", (stream_id,)
+    ).fetchone()
+    return bool(row and row["overlay_key_required"])
+
+
+def _overlay_credentialed(scope) -> bool:
+    """True if the caller proved *some* server-side right to this stream's data.
+
+    The flag protects against strangers, not against the owner, so an operator
+    session (``ALL``) and any scope derived from a verified credential for the
+    exact stream (``STREAM``: an overlay key, a streamer session, or a code
+    session) pass. Only an unauthenticated read (``NONE``) is held to the flag.
+    """
+    return scope.is_all() or scope.is_stream()
+
+
+def _enforce_overlay_key(scope, stream_id: str) -> None:
+    """403 the JSON overlay reads when the flag is on and the caller is a stranger."""
+    if _overlay_credentialed(scope):
+        return
+    with get_connection() as conn:
+        required = _stream_requires_key(conn, stream_id)
+    if required:
+        raise HTTPException(status_code=403, detail=OVERLAY_KEY_REQUIRED_DETAIL)
+
+
+def _overlay_key_refusal(stream_id: str) -> PlainTextResponse:
+    """The HTML widget refusal: one plain line naming the stream.
+
+    An OBS browser source shows exactly what the server returns, so a blank
+    white page is indistinguishable from a broken overlay. A one-line body that
+    names the stream turns "why is this blank" into a visible instruction.
+    """
+    safe = stream_id.replace("\r", " ").replace("\n", " ")
+    body = f"this stream's overlays require a key (stream: {safe})\n"
+    return PlainTextResponse(status_code=403, content=body)
+
+
 @router.get("/api/overlay/settings", response_model=OverlaySettings)
-async def get_overlay_settings():
+async def get_overlay_settings(request: Request):
+    _read_scope(request)  # settings are global; the guard is the point
     conn = get_connection()
     try:
         cursor = conn.cursor()
@@ -103,21 +185,28 @@ def _read_visibility(conn) -> bool:
 
 
 @router.get("/api/overlay/visibility")
-async def get_overlay_visibility():
+async def get_overlay_visibility(request: Request):
+    scope = _read_scope(request)
     conn = get_connection()
     try:
         # The flag itself is global, but the response names the stream an
         # unscoped overlay read serves (same rule as the leaderboard), so a
         # widget can tell which row its data comes from. Never raises: the
         # show/hide bit must not depend on stream data.
-        stream_id = _first_enabled_stream(conn) or "default"
+        stream_id = (
+            scope.stream_id
+            if scope.is_stream()
+            else _first_enabled_stream(conn) or "default"
+        )
+        if not _overlay_credentialed(scope) and _stream_requires_key(conn, stream_id):
+            raise HTTPException(status_code=403, detail=OVERLAY_KEY_REQUIRED_DETAIL)
         return {"visible": _read_visibility(conn), "stream_id": stream_id}
     finally:
         conn.close()
 
 
 @router.get("/api/overlay/streams")
-async def list_overlay_streams():
+async def list_overlay_streams(request: Request):
     """Public, read-only stream list for the event log's stream picker.
 
     Exactly ``id`` and ``enabled`` per stream, nothing else: no handles, no
@@ -126,12 +215,25 @@ async def list_overlay_streams():
     reader cannot already see; the full records stay on the operator-gated
     ``/api/streams``. Ordered the way the rest of the app orders streams, so
     the picker and the settings page agree.
+
+    A scoped caller (an overlay key, a code session) gets exactly its own row:
+    the list must never name a stream that caller could then be refused for,
+    and the picker it drives must not offer one.
     """
+    scope = _read_scope(request)
     conn = get_connection()
     try:
         rows = conn.execute(
-            "SELECT id, enabled FROM streams ORDER BY sort_order, id"
+            "SELECT id, enabled, overlay_key_required FROM streams "
+            "ORDER BY sort_order, id"
         ).fetchall()
+        if scope.is_stream():
+            rows = [row for row in rows if row["id"] == scope.stream_id]
+        elif not _overlay_credentialed(scope):
+            # An unauthenticated picker may only offer streams whose overlays
+            # are readable without a key; the rest would 403 the moment they
+            # were chosen, so listing them would be a dead choice.
+            rows = [row for row in rows if not row["overlay_key_required"]]
         return [{"id": row["id"], "enabled": bool(row["enabled"])} for row in rows]
     finally:
         conn.close()
@@ -252,6 +354,7 @@ def _resolve_stream(stream_id: str | None) -> str:
 
 @router.get("/api/overlay/leaderboard")
 async def overlay_leaderboard(
+    request: Request,
     metric: str = Query("likes", pattern="^(likes|comments)$"),
     stream: str | None = Query(None),
     limit: int = Query(5, ge=1, le=20),
@@ -259,12 +362,16 @@ async def overlay_leaderboard(
     """Viewer leaderboard for the current stream. Public, like /api/points.
 
     An absent ``stream`` resolves to the first enabled stream (see
-    ``_resolve_stream``); an explicit id is served exactly as asked.
+    ``_resolve_stream``); an explicit id is served exactly as asked. A scoped
+    caller gets the stream its credential names -- an explicit, different id is
+    403, never a silent fallback.
 
     Counters are maintained by record_event_in_db, so this is one indexed
     lookup and never a scan of the events table.
     """
-    sid = _resolve_stream(stream)
+    scope = _read_scope(request)
+    sid = _scoped_sid(scope, stream)
+    _enforce_overlay_key(scope, sid)
     column = metric  # constrained by the Query pattern above
     with get_connection() as conn:
         rows = conn.execute(
@@ -274,6 +381,9 @@ async def overlay_leaderboard(
             f"ORDER BY {column} DESC, user_id ASC LIMIT ?",
             (sid, limit),
         ).fetchall()
+        # One batched lookup for the board: inferred Heart Me state, never
+        # TikTok's own flag (the wire carries none). Same stream as the rows.
+        heart_states = fetch_states(conn, sid, [row["user_id"] for row in rows])
 
     # No stream start time is persisted anywhere (gamification keeps one in
     # memory only), so the window is honestly unknown rather than invented.
@@ -285,6 +395,7 @@ async def overlay_leaderboard(
             "display_name": row["display_name"] or row["username"],
             "avatar_url": row["profile_picture_url"],
             "count": int(row["count"]),
+            "heart_me": state_for(heart_states, row["user_id"]),
         }
         for index, row in enumerate(rows)
     ]
@@ -340,6 +451,7 @@ _LIKE_TOTAL = (
 
 @router.get("/api/overlay/event-summary")
 async def overlay_event_summary(
+    request: Request,
     stream: str | None = Query(None),
     window: str = Query("day", pattern="^(day|hour|session)$"),
 ):
@@ -347,13 +459,16 @@ async def overlay_event_summary(
 
     An absent ``stream`` resolves to the first enabled stream (see
     ``_resolve_stream``); an unknown id 404s with the same message as every
-    other overlay read.
+    other overlay read. A scoped caller gets its own stream, and an explicit
+    different id is 403.
 
     Every query below is bounded by ``stream_id`` and ``timestamp`` (and, for
     the per-gift and per-chatter tables, ``event_type``), which the events
     indexes in db.py cover -- the summary never scans the table per row.
     """
-    sid = _resolve_stream(stream)
+    scope = _read_scope(request)
+    sid = _scoped_sid(scope, stream)
+    _enforce_overlay_key(scope, sid)
     until = time.time()
     since = until - EVENT_SUMMARY_WINDOWS[window]
     bounds = (sid, since, until)
@@ -541,7 +656,11 @@ OVERLAY_WIDGETS = [
 
 @router.get("/overlays/{widget_name}", response_class=HTMLResponse)
 @router.get("/overlays/{widget_name}.html", response_class=HTMLResponse)
-async def render_overlay(widget_name: str):
+async def render_overlay(
+    widget_name: str,
+    request: Request,
+    stream: str | None = Query(None),
+):
     # Static assets a widget loads for itself (common.css, overlay-client.js,
     # images). One predicate decides, shared with the directory-enumeration
     # test: an allowlisted suffix, resolved inside the overlay directory.
@@ -553,14 +672,34 @@ async def render_overlay(widget_name: str):
     clean_name = widget_name.replace(".html", "")
     if clean_name not in OVERLAY_WIDGETS:
         raise HTTPException(status_code=404, detail=f"Overlay widget '{widget_name}' not found")
-    
+
     file_path = OVERLAYS_DIR / f"{clean_name}.html"
     if not file_path.exists():
         raise HTTPException(status_code=404, detail=f"Overlay template '{clean_name}.html' not found")
-    
+
+    # The flag is enforced here too, but as a plain one-line body rather than
+    # JSON: an OBS browser source renders exactly what it gets.
+    scope = scoping.resolve_scope(request, purpose=scoping.PURPOSE_OVERLAY)
+    requested = (stream or "").strip() or None
+    if scope.is_stream() and not requested:
+        target = scope.stream_id
+    else:
+        target = _resolve_stream(requested)
+
+    if scope.is_stream() and target != scope.stream_id:
+        # A key names one stream; asking for another's widget is a refusal,
+        # never a silent downgrade to the key's own stream.
+        return _overlay_key_refusal(target)
+
+    if not _overlay_credentialed(scope):
+        with get_connection() as conn:
+            required = _stream_requires_key(conn, target)
+        if required:
+            return _overlay_key_refusal(target)
+
     with open(file_path, "r", encoding="utf-8") as f:
         content = f.read()
-    
+
     return HTMLResponse(content=content)
 
 #: How old a ``stream_viewers`` row may be and still count as "frames are
@@ -582,10 +721,11 @@ NO_STREAM_COPY = (
 
 
 def hub_streams(now: float | None = None) -> list[dict]:
-    """Every configured stream with the two facts the hub shows.
+    """Every configured stream with the facts the hub shows.
 
     ``enabled`` decides whether the stream can be chosen at all; ``live`` decides
-    the dot's word. Liveness prefers the ``stream_viewers`` row the overlays
+    the dot's word; ``key_required`` lets an unauthenticated hub hide streams
+    whose overlays would 403 without a key. Liveness prefers the ``stream_viewers`` row the overlays
     themselves read, because a fresh row means frames are still arriving and the
     overlay is still moving. With no row (or a stale one) it falls back to the
     ingest daemon's own connection state -- the same two signals, in the same
@@ -599,7 +739,8 @@ def hub_streams(now: float | None = None) -> list[dict]:
     conn = get_connection()
     try:
         stream_rows = conn.execute(
-            "SELECT id, enabled FROM streams ORDER BY sort_order, id"
+            "SELECT id, enabled, overlay_key_required FROM streams "
+            "ORDER BY sort_order, id"
         ).fetchall()
         viewer_rows = {
             row["stream_id"]: row["updated_at"]
@@ -619,7 +760,12 @@ def hub_streams(now: float | None = None) -> list[dict]:
         else:
             state = str(stream_status.snapshot_one(sid).get("state") or "").lower()
             live = state == "connected"
-        out.append({"id": sid, "enabled": bool(row["enabled"]), "live": live})
+        out.append({
+            "id": sid,
+            "enabled": bool(row["enabled"]),
+            "live": live,
+            "key_required": bool(row["overlay_key_required"]),
+        })
     return out
 
 
@@ -720,10 +866,36 @@ async def list_overlays(request: Request, stream: str | None = Query(None)):
     if not index_path.exists():
         raise HTTPException(status_code=404, detail="Index template not found")
 
-    streams = hub_streams()
+    # The hub stays reachable unauthenticated. What changes with the flag is
+    # *which streams it offers*: a stranger is shown only streams whose overlays
+    # are readable without a key, plus a note that others need one. Resolve the
+    # scope directly (not via ``_read_scope``) so TIKBOX_REQUIRE_SCOPE can never
+    # turn the public hub into a 401.
+    scope = scoping.resolve_scope(request, purpose=scoping.PURPOSE_OVERLAY)
+    all_streams = hub_streams()
+    key_note = ""
+    if scope.is_all():
+        streams = all_streams
+    elif scope.is_stream():
+        streams = [s for s in all_streams if s["id"] == scope.stream_id]
+    else:
+        streams = [s for s in all_streams if not s["key_required"]]
+        hidden = [s for s in all_streams if s["key_required"] and s["enabled"]]
+        if hidden:
+            key_note = HUB_KEY_NOTE
+
     enabled_ids = [s["id"] for s in streams if s["enabled"]]
     wanted = (stream or "").strip()
     chosen = wanted if wanted in enabled_ids else (enabled_ids[0] if enabled_ids else None)
+
+    if streams:
+        selector = render_stream_selector(streams, chosen)
+        if key_note:
+            selector += f'<p class="streams-note">{html.escape(key_note)}</p>'
+    else:
+        # Nothing was filtered away and nothing is enabled -> the ordinary
+        # "enable a stream" sentence. Something was filtered -> only the key note.
+        selector = f'<p class="streams-note">{html.escape(key_note or NO_STREAM_COPY)}</p>'
 
     with open(index_path, "r", encoding="utf-8") as f:
         content = f.read()
@@ -731,7 +903,7 @@ async def list_overlays(request: Request, stream: str | None = Query(None)):
     rendered = (
         content.replace("{{ http_port }}", str(HTTP_PORT))
         .replace("{{ ws_port }}", str(HTTP_PORT))
-        .replace("{{ stream_selector }}", render_stream_selector(streams, chosen))
+        .replace("{{ stream_selector }}", selector)
         .replace("{{ widget_cards }}", render_widget_cards(chosen, hub_origin(request)))
     )
     return HTMLResponse(content=rendered)

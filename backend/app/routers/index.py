@@ -12,9 +12,12 @@ from __future__ import annotations
 
 import html
 import logging
+from pathlib import Path
 
-from fastapi import APIRouter, Response
-from fastapi.responses import HTMLResponse
+from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse
+
+from .. import i18n
 
 # Import the modules, not their functions: ``/healthz`` stays the single source
 # of truth for version/state/uptime, and the overlay registry stays the single
@@ -44,7 +47,7 @@ def _human_uptime(seconds: float | None) -> str:
     return UNAVAILABLE  # not reachable: the minute branch covers everything >= 60
 
 
-async def _status() -> tuple[str, str, str]:
+async def _status() -> tuple[str, str, str, float | None]:
     """Version, state and human uptime, read through the health route itself.
 
     A failing status read must never take the front page down: every field
@@ -54,14 +57,16 @@ async def _status() -> tuple[str, str, str]:
         payload = await health.healthz()
     except Exception:  # noqa: BLE001 - the index must survive a broken status read
         logger.exception("status read failed while rendering the index page")
-        return UNAVAILABLE, UNAVAILABLE, UNAVAILABLE
+        return UNAVAILABLE, UNAVAILABLE, UNAVAILABLE, None
 
     version = getattr(payload, "version", None)
     state = getattr(payload, "state", None)
+    uptime_s = getattr(payload, "uptime_s", None)
     return (
         str(version) if version else UNAVAILABLE,
         str(state) if state else UNAVAILABLE,
-        _human_uptime(getattr(payload, "uptime_s", None)),
+        _human_uptime(uptime_s),
+        uptime_s,
     )
 
 
@@ -210,7 +215,26 @@ def _stream_names() -> list[tuple[str, str]]:
         return []
 
 
-def _render_page(version: str, state: str, uptime: str, streams: list[tuple[str, str]] | None = None) -> str:
+#: The health route's own words. They are the service's state names, so they
+#: are shown in the page language when there is one; an unknown state prints as
+#: itself, in the service's own word, rather than as a guess.
+STATES = {
+    "running": "index.state.running",
+    "starting": "index.state.starting",
+    "stopped": "index.state.stopped",
+    "degraded": "index.state.degraded",
+}
+
+
+def _state_html(state: str) -> str:
+    key = STATES.get(str(state).strip().lower())
+    if not key:
+        return _escape(state)
+    return f'<span data-i18n="{key}">{_escape(state)}</span>'
+
+
+def _render_page(version: str, state: str, uptime: str, streams: list[tuple[str, str]] | None = None,
+                 lang: str = i18n.DEFAULT_LANG, uptime_s: float | None = None) -> str:
     names = sorted(overlay.OVERLAY_WIDGETS)
     rows = "\n".join(
         "        <li>"
@@ -236,7 +260,7 @@ def _render_page(version: str, state: str, uptime: str, streams: list[tuple[str,
         )
         groups += f"""
   <div class="head">
-    <h2>Stream: {_escape(display_name)}</h2>
+    <h2 data-i18n="index.stream_head" data-v='{{"name":"{_escape(display_name)}"}}'>Stream: {_escape(display_name)}</h2>
     <span class="meta">{_escape(stream_id)}</span>
   </div>
   <ul class="overlays">
@@ -244,40 +268,47 @@ def _render_page(version: str, state: str, uptime: str, streams: list[tuple[str,
   </ul>
 """
 
+    uptime_key, uptime_n = _uptime_vars(uptime_s)
+    uptime_attr = f' data-i18n="{uptime_key}"'
+    if uptime_n is not None:
+        uptime_attr += " data-n='{\"n\":" + str(uptime_n) + "}'"
+
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html {i18n.html_attrs(lang)}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
-<title>TikBox</title>
+<title data-i18n="index.title">TikBox</title>
 <style>{_STYLE}</style>
+{i18n.head(lang)}
 </head>
 <body>
+{i18n.mount()}
 <div id="admin-nav"></div>
 <main>
   <h1>TikBox</h1>
-  <p class="tagline">Live stream control for the TikTok rig.</p>
+  <p class="tagline" data-i18n="index.tagline">Live stream control for the TikTok rig.</p>
 
   <div class="head">
-    <h2>Status</h2>
+    <h2 data-i18n="index.status">Status</h2>
     <a class="mono" href="/healthz">/healthz</a>
   </div>
   <dl class="status">
-    <div><dt>version</dt><dd class="mono">{_escape(version)}</dd></div>
-    <div><dt>state</dt><dd class="mono">{_escape(state)}</dd></div>
-    <div><dt>uptime</dt><dd id="uptime" class="mono">{_escape(uptime)}</dd></div>
+    <div><dt data-i18n="index.version">version</dt><dd class="mono">{_escape(version)}</dd></div>
+    <div><dt data-i18n="index.state">state</dt><dd class="mono">{_state_html(state)}</dd></div>
+    <div><dt data-i18n="index.uptime">uptime</dt><dd id="uptime" class="mono"{uptime_attr}>{_escape(uptime)}</dd></div>
   </dl>
 
   <div class="head">
-    <h2>Overlays</h2>
-    <span class="meta">{_escape(count)}</span>
+    <h2 data-i18n="index.overlays">Overlays</h2>
+    <span class="meta" data-i18n="index.overlay_count" data-n='{{"n":{len(names)}}}'>{_escape(count)}</span>
   </div>
   <ul class="overlays">
 {rows}
   </ul>
 {groups}
-  <footer>Control lives on the Stream Deck. This page is read-only.</footer>
+  <footer data-i18n="index.footer">Control lives on the Stream Deck. This page is read-only.</footer>
 </main>
 <script src="/overlays/admin-nav.js" defer></script>
 </body>
@@ -286,11 +317,74 @@ def _render_page(version: str, state: str, uptime: str, streams: list[tuple[str,
 
 
 @router.get("/", response_class=HTMLResponse, include_in_schema=False)
-async def operator_index() -> HTMLResponse:
-    version, state, uptime = await _status()
+async def operator_index(request: Request) -> HTMLResponse:
+    version, state, uptime, uptime_s = await _status()
+    lang = i18n.request_lang(request)
     return HTMLResponse(
-        content=_render_page(version, state, uptime, _stream_names()), status_code=200
+        content=_render_page(version, state, uptime, _stream_names(), lang, uptime_s),
+        status_code=200,
     )
+
+
+def _uptime_vars(seconds: float | None) -> tuple[str, float | None]:
+    """Which uptime string this is, and the number it wants formatted.
+
+    The text itself stays English in the markup -- nothing on this page depends
+    on JavaScript to be readable. These two are the handle the browser needs to
+    say the same fact in its own language, with the numeral written the way that
+    language writes numerals.
+    """
+    try:
+        total = max(0.0, float(seconds))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "index.uptime.none", None
+    if total < 60:
+        count = int(total)
+        return ("index.uptime.one_second" if count == 1 else "index.uptime.seconds"), count
+    for unit, size in (("day", 86400.0), ("hour", 3600.0), ("minute", 60.0)):
+        if total >= size:
+            value = round(total / size, 1)
+            return (f"index.uptime.{unit}" if value == 1 else f"index.uptime.{unit}s"), value
+    return "index.uptime.none", None
+
+
+# --------------------------------------------------------------------------
+# Locale assets
+# --------------------------------------------------------------------------
+#
+# Served from this router because the overlay router owns a strict allow-list of
+# what may leave frontend/overlays/, and nothing serves frontend/ directly --
+# there is deliberately no StaticFiles mount. These are read-only, and they are
+# the only files the i18n runtime needs.
+
+FRONTEND_DIR = Path(__file__).resolve().parents[3] / "frontend"
+LOCALE_TYPES = {"i18n.js": "text/javascript; charset=utf-8", "i18n.css": "text/css; charset=utf-8"}
+
+
+def _asset(path: Path, media_type: str) -> FileResponse:
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"Cache-Control": "no-cache"},  # revalidate: a stale dictionary lies
+    )
+
+
+@router.get("/i18n.js", include_in_schema=False)
+async def i18n_script() -> FileResponse:
+    return _asset(FRONTEND_DIR / "i18n.js", LOCALE_TYPES["i18n.js"])
+
+
+@router.get("/i18n.css", include_in_schema=False)
+async def i18n_styles() -> FileResponse:
+    return _asset(FRONTEND_DIR / "i18n.css", LOCALE_TYPES["i18n.css"])
+
+
+@router.get("/locales/{code}.json", include_in_schema=False)
+async def locale_file(code: str) -> FileResponse:
+    """Only the ten codes exist; anything else is a 404, not a path."""
+    if code not in i18n.LANGS:
+        raise HTTPException(status_code=404, detail="Unknown locale")
+    return _asset(i18n.LOCALES_DIR / f"{code}.json", "application/json; charset=utf-8")
 
 
 @router.get("/favicon.ico", include_in_schema=False)

@@ -1,5 +1,4 @@
 """Shared pytest fixtures for the TikBox backend tests.
-
 The admin-auth gate (``app/auth.py``) is enforced on every mutating route. The
 older suites (test_repair, test_simulator, test_overlays, ...) exercise those
 routes without an ``Authorization`` header, so they would all 401 once the gate
@@ -139,6 +138,37 @@ def client():
 
     with TestClient(app) as c:
         yield c
+
+
+@pytest.fixture(scope="session")
+def _absent_jockeybox_endpoint(tmp_path_factory):
+    """A path no endpoint file ever occupies, so discovery is deterministic."""
+    return str(tmp_path_factory.mktemp("jockeybox-endpoint") / "absent.json")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_jockeybox_discovery(monkeypatch, _absent_jockeybox_endpoint):
+    """Keep JockeyBox port/token discovery off the host and per-test clean.
+
+    ``jockeybox_client`` memoises the parsed endpoint file and every base URL
+    that answered ``/cues`` at module level (a fresh client is built per poll,
+    so per-instance memo would re-probe). Those caches must not leak between
+    tests, and a developer's real ``%APPDATA%`` file must not change results.
+    """
+    monkeypatch.setenv("TIKBOX_JOCKEYBOX_ENDPOINT", _absent_jockeybox_endpoint)
+    for name in (
+        "backend.app.livebox.jockeybox_client",
+        "app.livebox.jockeybox_client",
+    ):
+        module = sys.modules.get(name)
+        if module is None:
+            continue
+        monkeypatch.setattr(module, "_endpoint_value", None)
+        monkeypatch.setattr(module, "_endpoint_checked", False)
+        monkeypatch.setattr(module, "_endpoint_checked_at", 0.0)
+        monkeypatch.setattr(module, "_resolved_bases", {})
+        monkeypatch.setattr(module, "_last_logged_source", None)
+    yield
 
 
 # --- JockeyBox transport boundary -------------------------------------------

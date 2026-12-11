@@ -95,6 +95,8 @@ def test_list_includes_default_and_never_returns_a_key(client):
         "dropped_by_method",
         "member_probe",
         "key_id",
+        "key_pinned_at",
+        "key_pin_age_s",
         "keys_total",
         "keys_available",
         "attempts_wasted",
@@ -109,10 +111,20 @@ def test_list_includes_default_and_never_returns_a_key(client):
         "switch_cap_reached",
         "pool_attempts_hour",
         "pool_ceiling",
+        "device_blocked_today",
         "pool_cooled_down",
         "pool_cooled_until",
         "keys",
     }
+    # The pool-key pin is public on purpose: the daemon reports the pin start
+    # (epochs-ms, converted to seconds like ``next_allowed_at``) and the hold
+    # age, and the page renders both. A stream that has never pinned must
+    # report JSON null for both -- no 500 from the age arithmetic and no
+    # stringified ``"None"`` on the wire.
+    assert row["status"]["key_pinned_at"] is None
+    assert row["status"]["key_pin_age_s"] is None
+    assert '"key_pinned_at":null' in response.text
+    assert '"key_pin_age_s":null' in response.text
     assert "euler_api_key" not in _public_text(response)
 
 

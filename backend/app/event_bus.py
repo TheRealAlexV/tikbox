@@ -6,6 +6,7 @@ from typing import Dict, Any, List, Set, Optional, Callable
 import websockets
 from .models import TikTokEvent
 from .config import COMBO_DEBOUNCE_MS
+from .scoping import ALL, Scope
 
 logger = logging.getLogger("tikbox.event_bus")
 
@@ -14,6 +15,9 @@ class EventBus:
         self.debounce_ms = debounce_ms
         self.subscribers: Set[asyncio.Queue] = set()
         self.ws_clients: Set[Any] = set()
+        # Tenancy scope per socket. Absent means ALL (register_ws default), so a
+        # socket added directly to ``ws_clients`` keeps today's behaviour.
+        self.ws_scopes: Dict[Any, Scope] = {}
         self.callbacks: List[Callable[[TikTokEvent], Any]] = []
         
         # Debounce tracking for gift streaks: key = stream + viewer + gift, and
@@ -98,13 +102,25 @@ class EventBus:
     def register_callback(self, cb: Callable[[TikTokEvent], Any]) -> None:
         self.callbacks.append(cb)
 
-    async def register_ws(self, ws: Any) -> None:
+    async def register_ws(self, ws: Any, scope: Optional[Scope] = None) -> None:
+        """Register a socket, optionally with a tenancy scope.
+
+        ``scope=None`` means ALL, which is exactly today's behaviour: every
+        event reached every socket. Passing a ``Scope.STREAM(id)`` is what makes
+        ``_dispatch_event`` skip this socket for other streams.
+        """
         self.ws_clients.add(ws)
+        self.ws_scopes[ws] = scope if scope is not None else ALL
         logger.info(f"WebSocket client connected. Total clients: {len(self.ws_clients)}")
 
     async def unregister_ws(self, ws: Any) -> None:
         self.ws_clients.discard(ws)
+        self.ws_scopes.pop(ws, None)
         logger.info(f"WebSocket client disconnected. Total clients: {len(self.ws_clients)}")
+
+    def scope_of(self, ws: Any) -> Scope:
+        """The scope a socket is registered under (ALL for unknown sockets)."""
+        return self.ws_scopes.get(ws, ALL)
 
     def subscribe(self) -> asyncio.Queue:
         q = asyncio.Queue()
@@ -277,21 +293,24 @@ class EventBus:
             except Exception as e:
                 logger.error(f"Error executing callback {cb}: {e}")
 
-        # Broadcast to all connected WebSocket clients
+        # Broadcast to connected WebSocket clients, but only those whose scope
+        # may see this stream. This is the tenant boundary at the bus: a socket
+        # registered for stream A never receives stream B's raw frame, so the
+        # client-side filter is no longer the only thing holding the line.
         if self.ws_clients:
             event_payload = json.dumps(event.model_dump())
-            dead_ws = set()
-            for ws in self.ws_clients:
-                try:
-                    await ws.send_text(event_payload)
-                except Exception:
-                    dead_ws.add(ws)
-            for ws in dead_ws:
-                self.ws_clients.discard(ws)
+            await self._send_to(
+                event_payload, lambda ws: self.scope_of(ws).allows(event.stream_id)
+            )
 
     async def broadcast(self, data: Any) -> None:
         """
         Broadcasts arbitrary JSON-serializable payloads or TikTokEvent to connected WebSocket clients.
+
+        This carries control frames (overlay visibility, settings changes) that
+        are not tenant data, so it reaches every registered socket except one
+        explicitly registered as NONE (which only the enforcement switch can
+        create). Stream data added later must use :meth:`broadcast_scoped`.
         """
         if isinstance(data, TikTokEvent):
             payload_str = json.dumps(data.model_dump())
@@ -300,14 +319,38 @@ class EventBus:
         else:
             payload_str = json.dumps(str(data))
 
+        await self._send_to(payload_str, lambda ws: not self.scope_of(ws).is_none())
+
+    async def broadcast_scoped(
+        self, data: Any, stream_id: Optional[str]
+    ) -> None:
+        """Send ``data`` only to ALL sockets and to the socket(s) for ``stream_id``."""
+        if isinstance(data, TikTokEvent):
+            payload_str = json.dumps(data.model_dump())
+        elif isinstance(data, dict):
+            payload_str = json.dumps(data)
+        else:
+            payload_str = json.dumps(str(data))
+
+        await self._send_to(payload_str, lambda ws: self.scope_of(ws).allows(stream_id))
+
+    async def _send_to(self, payload_str: str, predicate) -> None:
+        """Send a pre-serialised frame to sockets whose scope passes ``predicate``.
+
+        Dead sockets are collected and discarded once, so one failing client
+        cannot stop delivery to the rest.
+        """
         dead_ws = set()
-        for ws in self.ws_clients:
+        for ws in list(self.ws_clients):
+            if not predicate(ws):
+                continue
             try:
                 await ws.send_text(payload_str)
             except Exception:
                 dead_ws.add(ws)
         for ws in dead_ws:
             self.ws_clients.discard(ws)
+            self.ws_scopes.pop(ws, None)
 
 # Global event bus instance
 event_bus = EventBus()

@@ -305,7 +305,10 @@ def _stats(client, params):
 def test_stats_by_type_sums_to_total(client):
     stats = _stats(client, [("stream", STREAM)])
     assert set(stats["by_type"]) == {
-        "chat", "gift", "like", "follow", "subscribe", "share", "join"}
+        "chat", "gift", "like", "follow", "subscribe", "share", "join",
+        # Co-host / guest-box types travel with the same contract: always
+        # present, zero when the window holds none.
+        "guest_join", "guest_leave", "cohost_start", "cohost_end"}
     assert stats["by_type"]["chat"] == 4
     assert stats["by_type"]["gift"] == 3
     assert stats["by_type"]["like"] == 2

@@ -46,6 +46,7 @@ from ..streamer_auth import (
     verify_streamer_session,
 )
 from . import events as event_routes
+from . import streamaccess as streamaccess_routes
 
 logger = logging.getLogger("tikbox.stream")
 
@@ -66,6 +67,11 @@ DEFAULT_EVENTS_LIMIT = event_routes._DEFAULT_LIMIT
 page_router = APIRouter(tags=["stream"])
 
 api_router = APIRouter(prefix="/api/my", tags=["my-stream"])
+
+# The visitor login page, the stream-code POST and the logout route live in
+# ``routers/streamaccess.py``; they are mounted here so the whole /stream
+# family is registered from one place in ``main.py``.
+page_router.include_router(streamaccess_routes.router)
 
 
 # ---------------------------------------------------------------------------
@@ -182,7 +188,7 @@ async def streamer_page(request: Request, next: str | None = None):
     return FileResponse(STREAM_PAGE, headers={"Cache-Control": "no-store"})
 
 
-@page_router.get("/stream/login", include_in_schema=False)
+@page_router.get("/stream/login/tiktok", include_in_schema=False)
 async def streamer_login(next: str | None = None):
     """Start the brokered login; 503 rather than a redirect if unconfigured.
 
@@ -221,12 +227,9 @@ async def streamer_callback(code: str = "", state: str = ""):
     return response
 
 
-@page_router.get("/stream/logout", include_in_schema=False)
-async def streamer_logout():
-    """Drop the cookie and go back to the login start."""
-    response = RedirectResponse("/stream/login", status_code=302)
-    clear_streamer_cookie(response)
-    return response
+# ``GET /stream/logout`` is owned by ``routers/streamaccess.py``: it clears the
+# stream-code, streamer and operator cookies together, because a person on the
+# shared login page may hold any of the three.
 
 
 # ---------------------------------------------------------------------------

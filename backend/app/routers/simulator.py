@@ -18,6 +18,7 @@ from ..models import (
 )
 from ..event_bus import event_bus
 from ..db import get_connection
+from ..heart_me import record_heart_me
 from ..auth import require_admin, require_simulator
 import json
 
@@ -136,8 +137,8 @@ def record_event_in_db(event: TikTokEvent):
         cursor = conn.cursor()
         cursor.execute(
             """
-            INSERT OR REPLACE INTO events (id, event_type, timestamp, user_id, username, display_name, raw_payload, processed, is_simulated, stream_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+            INSERT OR REPLACE INTO events (id, event_type, timestamp, user_id, username, display_name, to_user_id, to_username, to_display_name, raw_payload, processed, is_simulated, stream_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
             """,
             (
                 event.id,
@@ -146,11 +147,17 @@ def record_event_in_db(event: TikTokEvent):
                 event.user_id,
                 event.username,
                 event.display_name,
+                event.to_user_id,
+                event.to_username,
+                event.to_display_name,
                 json.dumps(event.model_dump()),
                 1 if event.is_simulated else 0,
                 event.stream_id or "default",
             )
         )
+        # Inferred Heart Me bookkeeping rides the same transaction as the gift
+        # row: one upsert keyed by gift_id, never by the display name.
+        record_heart_me(conn, event)
         # Update user points and last seen
         if event.user_id and event.username:
             source = "sim" if event.is_simulated else "real"

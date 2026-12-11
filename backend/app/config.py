@@ -12,6 +12,18 @@ OVERLAY_PORT: int = int(os.getenv("TIKBOX_OVERLAY_PORT", "8982"))
 DB_PATH: str = os.getenv("TIKBOX_DB_PATH", "/home/alex/TikBox/data/tikbox.db")
 EULER_API_KEY: str = os.getenv("EULER_API_KEY", "")
 
+# --- Euler live analytics (OAuth) ---------------------------------------------
+# The API key above signs WebSocket traffic; it cannot read the creator's own
+# analytics. That needs an authorization-code grant bound to the TikTok account
+# that scanned Euler's QR code. The token is stored under
+# <STREAM_KEYS_DIR>/oauth/euler-live-analytics.json (0600) and never returned by
+# any route. Redirect URI must match the one registered on the Euler client.
+EULER_OAUTH_CLIENT_ID: str = os.getenv("EULER_OAUTH_CLIENT_ID", "")
+EULER_OAUTH_CLIENT_SECRET: str = os.getenv("EULER_OAUTH_CLIENT_SECRET", "")
+EULER_OAUTH_REDIRECT_URI: str = os.getenv(
+    "EULER_OAUTH_REDIRECT_URI", "http://127.0.0.1:8983/callback"
+)
+
 # --- Streams ------------------------------------------------------------------
 # The operator may run several TikTok rooms from one daemon. Each row in the
 # `streams` table is one connector; `default` is the row every legacy caller
@@ -67,6 +79,42 @@ TIKBOX_SESSION_SECRET: str = os.getenv("TIKBOX_SESSION_SECRET", "")
 # "fall back to the operator secret" path, because that fallback is exactly the
 # coupling domain separation exists to survive.
 TIKBOX_STREAMER_SESSION_SECRET: str = os.getenv("TIKBOX_STREAMER_SESSION_SECRET", "")
+
+# --- Tenancy: per-stream access codes -----------------------------------------
+# A stream code is a static secret a streamer hands to their moderators. It is
+# stored only as a scrypt hash (streams.access_code_hash) and exchanged for a
+# signed, short-lived cookie that says "this browser may watch stream X".
+#
+# The signing secret is this variable ONLY; the streamcode MAC is
+# domain-separated, so pasting the same value into TIKBOX_SESSION_SECRET still
+# cannot mint an operator session from it. Unset means the streamcode surface
+# answers 503 -- never "fall back to the operator secret".
+TIKBOX_STREAMCODE_SECRET: str = os.getenv("TIKBOX_STREAMCODE_SECRET", "")
+# Lifetime of the code-session cookie. 8 h is the default on purpose: long
+# enough for a shift, short enough that a leaked cookie dies the same day.
+STREAMCODE_TTL_SECONDS: int = int(
+    os.getenv("TIKBOX_STREAMCODE_TTL_SECONDS", str(8 * 60 * 60))
+)
+
+# Enforcement switch for WebSocket tenancy. OFF by default so nothing a caller
+# does today starts failing: with it off /ws accepts every socket and registers
+# it as Scope.ALL, which is exactly today's broadcast behaviour. With it on, a
+# socket that presents no credential is refused (WS_1008) before accept().
+TIKBOX_WS_REQUIRE_SCOPE: bool = os.getenv(
+    "TIKBOX_WS_REQUIRE_SCOPE", ""
+).strip().lower() in ("1", "true", "yes", "on")
+
+# Enforcement switch for HTTP read tenancy. OFF by default. Off does NOT mean
+# "no filtering": every read route still resolves the caller's scope and still
+# narrows to it when the credential names one stream (so a code session or an
+# overlay key holder already gets only their stream, and asking for another
+# stream is still refused). Off means only that a request with NO credential --
+# scope NONE -- is served exactly as it is today instead of being refused. On:
+# JSON reads answer 401 {"detail": "login required"} and the /events page
+# redirects to /stream/login, which is what the operator login expects.
+TIKBOX_REQUIRE_SCOPE: bool = os.getenv(
+    "TIKBOX_REQUIRE_SCOPE", "false"
+).strip().lower() in ("1", "true", "yes", "on")
 
 # TikTok Login Kit is NOT spoken from here. AuthBotLive is the only app with
 # TikTok authorization (TikTok requests may not come from any other domain), so
@@ -152,6 +200,18 @@ SONG_TICKER_ENABLED: bool = os.getenv("TIKBOX_SONG_TICKER", "1") != "0"
 JOCKEYBOX_URL: str = os.getenv("TIKBOX_JOCKEYBOX_URL", "http://127.0.0.1:17890").rstrip("/")
 JOCKEYBOX_TOKEN: str = os.getenv("TIKBOX_JOCKEYBOX_TOKEN", "")
 JOCKEYBOX_PORT_SCAN: int = int(os.getenv("TIKBOX_JOCKEYBOX_PORT_SCAN", "10"))
+# JockeyBox publishes its bound port and the token it currently accepts to
+# %APPDATA%\JockeyBox\api-endpoint.json ({port, token, pid, startedUtc}); the
+# file is rewritten on token rotation and removed on clean shutdown. TikBox
+# usually runs under WSL, where the same file sits at the /mnt/c path below.
+# TIKBOX_JOCKEYBOX_ENDPOINT overrides the lookup path entirely.
+JOCKEYBOX_ENDPOINT_FILE: str = os.getenv(
+    "TIKBOX_JOCKEYBOX_ENDPOINT",
+    "/mnt/c/Users/Alex/AppData/Roaming/JockeyBox/api-endpoint.json",
+)
+# Seconds a parsed endpoint file is trusted before it is read again, so a
+# token rotation is picked up without restarting TikBox.
+JOCKEYBOX_ENDPOINT_TTL: float = float(os.getenv("TIKBOX_JOCKEYBOX_ENDPOINT_TTL", "30"))
 
 # ShockBox: loopback HTTP + SSE, routes auto-prefixed with /api/<module>.
 SHOCKBOX_URL: str = os.getenv("TIKBOX_SHOCKBOX_URL", "http://127.0.0.1:8972").rstrip("/")

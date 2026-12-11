@@ -28,7 +28,9 @@ from contextlib import closing
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from .. import config
+from .. import i18n
+
+from .. import config, streamaccess
 from ..db import get_connection
 from . import overlay
 from .ingest import COUNTER_FIELDS, stream_status
@@ -44,6 +46,17 @@ NEAR_CAP_RATIO = 0.8
 
 #: State -> (visible label, tone). Tone is a colour *plus* a dot and the label
 #: text, so colour is never the only carrier.
+STATE_KEYS = {
+    "connected": "set.state.live",
+    "connecting": "set.state.connecting",
+    "waiting": "set.state.waiting",
+    "backoff": "set.state.backoff",
+    "suspect": "set.state.suspect",
+    "budget_exhausted": "set.state.budget_spent",
+    "stopped": "set.state.stopped",
+    "unknown": "set.state.unknown",
+}
+
 STATE_LABELS = {
     "connected": ("Live", "ok"),
     "connecting": ("Connecting", "wait"),
@@ -71,6 +84,18 @@ def _esc(value: Any) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
 
+def _vars_attr(**values: Any) -> str:
+    """A ``data-v`` attribute for the browser's small template.
+
+    The whole attribute is escaped, quotes included, because the browser
+    unescapes it again when it reads the attribute: that keeps the JSON valid
+    even when a value carries markup of its own (a date in a <time>, a word in
+    a <span>), which is the case the plain f-string kept getting wrong.
+    """
+    payload = html.escape(json.dumps(values, ensure_ascii=False), quote=True)
+    return ' data-v="' + payload + '"'
+
+
 def attempt_cap() -> tuple[int, bool]:
     """(cap, from_env). A bad value falls back to the daemon default."""
     raw = (os.getenv("TIKBOX_ATTEMPT_CAP") or "").strip()
@@ -89,8 +114,19 @@ def stream_rows() -> tuple[list[dict], str | None]:
         with closing(get_connection()) as conn:
             raw = conn.execute(
                 "SELECT id, display_name, streamer_handle, enabled, euler_api_key, "
-                "sort_order, updated_at FROM streams ORDER BY sort_order, id"
+                "sort_order, updated_at, access_code_hash, code_version, "
+                "overlay_key_required, overlay_local_url "
+                "FROM streams ORDER BY sort_order, id"
             ).fetchall()
+            key_rows = {
+                row["stream_id"]: row
+                for row in conn.execute(
+                    "SELECT stream_id, created_at, last_used_at, last_used_ip "
+                    "FROM stream_overlay_keys "
+                    "WHERE purpose = 'overlay' AND revoked_at IS NULL "
+                    "ORDER BY id"
+                ).fetchall()
+            }
     except Exception as exc:  # noqa: BLE001 - the page must render a stated error
         logger.exception("settings page: could not read streams")
         return [], f"{exc.__class__.__name__}: {exc}"
@@ -109,6 +145,21 @@ def stream_rows() -> tuple[list[dict], str | None]:
                 "key_last4": key[-4:] if key else None,
                 "sort_order": row["sort_order"],
                 "updated_at": row["updated_at"],
+                "has_access_code": streamaccess.code_is_protected(
+                    row["access_code_hash"]
+                ),
+                "code_version": int(row["code_version"] or 0),
+                "overlay_key_required": bool(row["overlay_key_required"]),
+                "overlay_local_url": bool(row["overlay_local_url"]),
+                "overlay_key": (
+                    {
+                        "created_at": key_rows[row["id"]]["created_at"],
+                        "last_used_at": key_rows[row["id"]]["last_used_at"],
+                        "last_used_ip": key_rows[row["id"]]["last_used_ip"],
+                    }
+                    if row["id"] in key_rows
+                    else None
+                ),
                 "status": {
                     "state": status.get("state") or "unknown",
                     "last_event_at": status.get("last_event_at"),
@@ -122,6 +173,10 @@ def stream_rows() -> tuple[list[dict], str | None]:
                     # already masked daemon-side and clamped backend-side; the
                     # raw key never enters this dict (or the page).
                     "key_id": status.get("key_id"),
+                    # When that pin started and how long it has held; None on an
+                    # older daemon, and printed as nothing rather than "None".
+                    "key_pinned_at": status.get("key_pinned_at"),
+                    "key_pin_age_s": status.get("key_pin_age_s"),
                     "keys_total": status.get("keys_total"),
                     "keys_available": status.get("keys_available"),
                     "remaining_minute": status.get("remaining_minute"),
@@ -181,14 +236,14 @@ def economy_rows() -> list[tuple[str, str]]:
     except Exception:  # noqa: BLE001
         logger.exception("settings page: could not import points_manager")
         return rows
-    for attribute, label, unit in (
-        ("points_per_chat", "Chat message", "points"),
-        ("points_per_watch_interval", "Watch interval", "points"),
-        ("diamond_multiplier", "Gift diamond", "points per diamond"),
+    for attribute, key, label, unit in (
+        ("points_per_chat", "set.economy.chat", "Chat message", "points"),
+        ("points_per_watch_interval", "set.economy.watch", "Watch interval", "points"),
+        ("diamond_multiplier", "set.economy.diamond", "Gift diamond", "points per diamond"),
     ):
         value = getattr(points_manager, attribute, None)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
-            rows.append((label, f"{value:g} {unit}"))
+            rows.append((key, label, f"{value:g} {unit}"))
     return rows
 
 
@@ -198,21 +253,41 @@ def _iso(ts: Any) -> str:
     return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%SZ")
 
 
-def _age(ts: Any, now: float) -> str:
+def _age_parts(ts: Any, now: float) -> tuple[str, int | None]:
+    """Which age string this is, and the number in it.
+
+    The English below is what renders; the pair is what the browser needs to
+    say the same thing in its own language, with its own digits.
+    """
     if not isinstance(ts, (int, float)):
-        return "never"
+        return "set.col.never", None
     seconds = max(0, int(now - float(ts)))
     if seconds < 10:
-        return "just now"
+        return "set.age.just_now", None
     if seconds < 60:
-        return f"{seconds}s ago"
+        return "set.age.seconds", seconds
     if seconds < 3600:
-        return f"{seconds // 60}m ago"
+        return "set.age.minutes", seconds // 60
     if seconds < 86400:
         hours, minutes = divmod(seconds // 60, 60)
-        return f"{hours}h {minutes}m ago" if minutes else f"{hours}h ago"
-    days = seconds // 86400
-    return f"{days}d ago"
+        if minutes:
+            return "set.age.hours", hours
+        return "set.age.hours_only", hours
+    return "set.age.days", seconds // 86400
+
+
+def _age(ts: Any, now: float) -> str:
+    key, n = _age_parts(ts, now)
+    english = {
+        "set.col.never": "never",
+        "set.age.just_now": "just now",
+        "set.age.seconds": "{n}s ago",
+        "set.age.minutes": "{n}m ago",
+        "set.age.hours": "{n}h ago",
+        "set.age.hours_only": "{n}h ago",
+        "set.age.days": "{n}d ago",
+    }[key]
+    return english.replace("{n}", str(n)) if n is not None else english
 
 
 def short_open_id(open_id: Any) -> str:
@@ -239,7 +314,61 @@ def _date_only(ts: Any) -> str:
     return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%d")
 
 
-def _live(stream: dict) -> tuple[str, str]:
+#: Which duration phrase a wait needs, keyed by the unit it lands in. The
+#: phrase is translated in the browser, so a countdown reads "42 秒後" in
+#: Japanese and "через 42 с" in Russian instead of an English "in 42s".
+DURATION_KEYS = {
+    "s": "set.dur.s",
+    "m": "set.dur.m",
+    "h": "set.dur.h",
+    "hm": "set.dur.hm",
+    "now": "set.dur.now",
+}
+
+
+def _span_parts(seconds: int) -> tuple[str, dict]:
+    """The unit a duration lands in, and the numbers that go with it."""
+    if seconds <= 0:
+        return "now", {}
+    if seconds < 60:
+        return "s", {"n": seconds}
+    if seconds < 3600:
+        return "m", {"n": seconds // 60}
+    hours, minutes = divmod(seconds // 60, 60)
+    if minutes:
+        return "hm", {"n": hours, "m": minutes}
+    return "h", {"n": hours}
+
+
+def _wait_parts(when: Any, now: float) -> tuple[str, dict] | None:
+    """Unit and numbers for an epoch-seconds deadline, or None if there is none."""
+    if not isinstance(when, (int, float)) or not when:
+        return None
+    return _span_parts(int(round(float(when) - now)))
+
+
+def _wait_var(when: Any, now: float) -> dict | None:
+    """The duration as a translatable value: a key plus its numbers."""
+    parts = _wait_parts(when, now)
+    if not parts:
+        return None
+    unit, values = parts
+    return {"key": DURATION_KEYS[unit], "vars": values}
+
+
+def _backoff_wait(stream: dict, now: float | None = None) -> str | None:
+    """Human time until the next attempt while a backoff gate is running.
+
+    ``None`` means "no gate reported", which is not the same as "the gate is
+    open": an older daemon that omits ``next_allowed_at`` must keep the plain
+    word rather than get an invented countdown.
+    """
+    if (stream["status"].get("state") or "").lower() != "backoff":
+        return None
+    return _until(stream["status"].get("next_allowed_at"), time.time() if now is None else now)
+
+
+def _live(stream: dict, now: float | None = None) -> tuple[str, str]:
     """Visible state text and tone for one stream."""
     if not stream["enabled"]:
         return "Disabled", "off"
@@ -248,7 +377,62 @@ def _live(stream: dict) -> tuple[str, str]:
     # daemon classified instead of the generic "Retrying".
     if state == "backoff" and stream["status"].get("last_failure_class") == "not_live":
         return "Streamer offline", "off"
+    # A retry with a scheduled time is not an open-ended wait: say when, so a
+    # 60 s backoff cannot read as "the daemon gave up".
+    wait = _backoff_wait(stream, now)
+    if state == "backoff" and wait:
+        return f"Retrying · next attempt {wait}", "warn"
     return STATE_LABELS.get(state, (state.replace("_", " ").capitalize() or "Unknown", "off"))
+
+
+def _live_key(stream: dict, now: float | None = None) -> str:
+    """Translation key for the word _live() returns."""
+    if not stream["enabled"]:
+        return "common.disabled"
+    state = (stream["status"].get("state") or "unknown").lower()
+    if state == "backoff" and stream["status"].get("last_failure_class") == "not_live":
+        return "set.state.offline_streamer"
+    if state == "backoff" and _backoff_wait(stream, now):
+        return "set.state.backoff_in"
+    return STATE_KEYS.get(state, "set.state.unknown")
+
+
+def _live_vars(stream: dict, now: float | None = None) -> dict | None:
+    """``data-v`` values for the label _live() returned, or None.
+
+    Only the countdown variant has a variable, and it is a phrase of its own
+    (see DURATION_KEYS), never the English words the server used for display.
+    """
+    if (stream["status"].get("state") or "").lower() != "backoff":
+        return None
+    wait = _wait_var(stream["status"].get("next_allowed_at"), time.time() if now is None else now)
+    return {"wait": wait} if wait else None
+
+
+def _chip_vars(stream: dict, now: float | None = None) -> str:
+    """The ``data-v`` attribute for the live chip, or "" when it has none."""
+    values = _live_vars(stream, now)
+    return _vars_attr(**values) if values else ""
+
+
+CHIP_KEYS = {
+    "Unknown": "set.chip.unknown",
+    "At cap": "set.chip.at_cap",
+    "Waiting": "set.chip.waiting",
+    "Near cap": "set.chip.near_cap",
+    "Within cap": "set.chip.within_cap",
+}
+
+
+def _note_attrs(view: dict) -> str:
+    """data-* handle for a budget note, so its sentence follows the page language."""
+    key = view.get("note_key")
+    if not key:
+        return ""
+    attrs = f' data-i18n="{key}"'
+    if view.get("note_vars"):
+        attrs += _vars_attr(**view["note_vars"])
+    return attrs
 
 
 def _stream_cap(stream: dict, fallback: int) -> int:
@@ -260,7 +444,11 @@ def _stream_cap(stream: dict, fallback: int) -> int:
 
 
 def budget_view(
-    used: Any, cap: int, exhausted: bool = False, wait: str | None = None
+    used: Any,
+    cap: int,
+    exhausted: bool = False,
+    wait: str | None = None,
+    wait_var: dict | None = None,
 ) -> dict:
     """One budget sentence, computed once, shared by HTML and JSON.
 
@@ -275,6 +463,7 @@ def budget_view(
             "pct": None,
             "tone": "off",
             "note": "Not reported yet. The daemon sends its count with each status frame.",
+            "note_key": "set.budget.note_unknown",
             "chip": "Unknown",
         }
     # The display is a meter, never a claim: more attempts than the reported cap
@@ -290,6 +479,7 @@ def budget_view(
                 "A connect-attempt window is at zero. New attempts are refused "
                 "until it rolls over."
             ),
+            "note_key": "set.budget.note_exhausted",
             "chip": "At cap",
         }
     if wait:
@@ -299,6 +489,8 @@ def budget_view(
             "pct": pct,
             "tone": "wait",
             "note": f"Waiting, not spent: next connect attempt {wait}.",
+            "note_key": "set.budget.note_waiting",
+            "note_vars": {"wait": wait_var} if wait_var else {"wait": wait},
             "chip": "Waiting",
         }
     if used >= cap:
@@ -311,6 +503,7 @@ def budget_view(
                 "At the cap. New connect attempts are refused until the oldest "
                 "attempt leaves the 24 hour window."
             ),
+            "note_key": "set.budget.note_at_cap",
             "chip": "At cap",
         }
     if (used / cap) >= NEAR_CAP_RATIO:
@@ -320,6 +513,8 @@ def budget_view(
             "pct": pct,
             "tone": "warn",
             "note": f"Near the cap at {pct}%. Another failed reconnect will spend the rest.",
+            "note_key": "set.budget.note_near",
+            "note_vars": {"pct": pct},
             "chip": "Near cap",
         }
     return {
@@ -328,6 +523,8 @@ def budget_view(
         "pct": pct,
         "tone": "ok",
         "note": f"{pct}% of the rolling 24 hour cap.",
+        "note_key": "set.budget.note_ok",
+        "note_vars": {"pct": pct},
         "chip": "Within cap",
     }
 
@@ -371,11 +568,15 @@ def status_payload(rows: list[dict], now: float) -> dict:
                 "has_key": s["has_key"],
                 "key_last4": s["key_last4"],
                 "sort_order": s["sort_order"],
-                "live": _live(s)[0],
-                "tone": _live(s)[1],
+                "live": _live(s, now)[0],
+                "tone": _live(s, now)[1],
+                "live_key": _live_key(s, now),
+                "live_vars": _live_vars(s, now),
                 "last_event_at": s["status"].get("last_event_at"),
                 "last_event_iso": _iso(s["status"].get("last_event_at")),
                 "last_event_age": _age(s["status"].get("last_event_at"), now),
+                "last_event_age_key": _age_parts(s["status"].get("last_event_at"), now)[0],
+                "last_event_age_n": _age_parts(s["status"].get("last_event_at"), now)[1],
                 "last_error": s["status"].get("last_error"),
                 # A wait is not an outage: say when the next attempt is due.
                 "next_allowed_at": s["status"].get("next_allowed_at"),
@@ -393,6 +594,9 @@ def status_payload(rows: list[dict], now: float) -> dict:
                     _stream_cap(s, fallback_cap),
                     exhausted=bool(s["status"].get("budget_exhausted")),
                     wait=_until(s["status"].get("next_allowed_at"), now)
+                    if s["status"].get("state") == "waiting"
+                    else None,
+                    wait_var=_wait_var(s["status"].get("next_allowed_at"), now)
                     if s["status"].get("state") == "waiting"
                     else None,
                 ),
@@ -413,23 +617,53 @@ def status_payload(rows: list[dict], now: float) -> dict:
 # Fragments
 # --------------------------------------------------------------------------
 
-def _chip(label: str, tone: str) -> str:
+def _chip(label: str, tone: str, key: str = "", attrs: str = "") -> str:
+    """A status word with its tone. ``key`` is the translation handle; the
+    English label stays in the markup as the fallback. The handle sits on an
+    inner span so that swapping the words never removes the status dot."""
+    inner = f'<span data-i18n="{key}"{attrs}>{_esc(label)}</span>' if key else _esc(label)
     return (
         f'<span class="chip {TONE_CLASS.get(tone, "off")}">'
-        f'<span class="dot" aria-hidden="true"></span>{_esc(label)}</span>'
+        f'<span class="dot" aria-hidden="true"></span>{inner}</span>'
     )
 
 
 def _key_cell(stream: dict) -> str:
+    """Which credential the daemon is actually signing this stream with.
+
+    A per-stream key is the stream's own. Without one the daemon does not fall
+    back to some shared ``EULER_API_KEY`` (which may be empty): it pins one
+    member of the rotating pool to this stream for 24 h, and the status frame
+    names that member by its masked id. Saying "shared key" would name a
+    credential that is not configured, so the cell repeats the daemon's own id
+    instead of a claim about the configuration.
+    """
     if stream["has_key"]:
         return (
             '<span class="key" title="Last four characters of this stream\'s own key">'
             f'<span aria-hidden="true">&bull;&bull;&bull;&bull;</span>'
             f'<code>{_esc(stream["key_last4"])}</code></span>'
         )
+    status = stream.get("status") or {}
+    key_id = status.get("key_id")
+    if key_id:
+        title = (
+            "One of the rotating Euler keys, pinned to this stream for 24 h "
+            "(no per-stream key is set)"
+        )
+        age = status.get("key_pin_age_s")
+        if isinstance(age, (int, float)) and age >= 0:
+            minutes = int(age) // 60
+            since = f"{minutes // 60}h {minutes % 60}m" if minutes >= 60 else f"{minutes}m"
+            title += f"; pinned {since} ago"
+        return (
+            f'<span class="key" title="{_esc(title)}" data-i18n="set.streams.pool_key_id"'
+            f"{_vars_attr(id=key_id)}>pool key {_esc(key_id)}</span>"
+        )
     return (
-        '<span class="muted" title="No per-stream key: the daemon falls back to '
-        'the shared EULER_API_KEY">shared key</span>'
+        '<span class="muted" title="The daemon has not reported a key for this '
+        'stream yet" data-i18n="set.streams.key_not_reported">'
+        "key not reported</span>"
     )
 
 
@@ -454,10 +688,10 @@ def _sanitize_error(error: Any) -> str:
 def _error_cell(stream: dict) -> str:
     raw_error = stream["status"].get("last_error")
     if not raw_error:
-        return '<span class="muted">none</span>'
+        return '<span class="muted" data-i18n="common.none">none</span>'
     text = _sanitize_error(raw_error)
     if not text:
-        return '<span class="muted">none</span>'
+        return '<span class="muted" data-i18n="common.none">none</span>'
     short = text if len(text) <= 60 else text[:57] + "..."
     return f'<span class="errtext" title="{_esc(text)}">{_esc(short)}</span>'
 
@@ -466,9 +700,18 @@ def _overlay_path(stream_id: str) -> str:
     return f"/overlays/hud?stream={stream_id}"
 
 
+def _age_attrs(ts: Any, now: float) -> str:
+    key, n = _age_parts(ts, now)
+    attrs = f' data-i18n="{key}"'
+    if n is not None:
+        attrs += " data-n='{\"n\":" + str(n) + "}'"
+    return attrs
+
+
 def _stream_row(stream: dict, now: float) -> str:
     sid = stream["id"]
-    label, tone = _live(stream)
+    label, tone = _live(stream, now)
+    state_key = STATE_KEYS.get(str(stream["status"].get("state") or "").lower(), "set.state.unknown")
     enabled_checked = ' aria-checked="true"' if stream["enabled"] else ' aria-checked="false"'
     enabled_text = "On" if stream["enabled"] else "Off"
     is_default = sid == "default"
@@ -476,24 +719,24 @@ def _stream_row(stream: dict, now: float) -> str:
     delete_control = (
         '<button type="button" class="btn btn-quiet" disabled '
         'title="default cannot be deleted: it is the fallback for every event '
-        'without a stream id">Delete</button>'
+        'without a stream id" data-i18n="common.delete">Delete</button>'
         if is_default
         else (
             '<button type="button" class="btn btn-quiet" data-delete-stream="'
-            f'{_esc(sid)}">Delete</button>'
+            f'{_esc(sid)}" data-i18n="common.delete">Delete</button>'
         )
     )
 
     return f"""      <tr data-stream-row="{_esc(sid)}">
-        <th scope="row" data-label="Stream"><span class="sname">{_esc(stream["display_name"])}</span><code class="sid">{_esc(sid)}</code></th>
-        <td data-label="Handle"><code>@{_esc(stream["streamer_handle"])}</code></td>
-        <td data-label="Enabled"><button type="button" class="switch" role="switch"{enabled_checked} data-toggle-stream="{_esc(sid)}" aria-label="Stream {_esc(sid)} enabled">{enabled_text}</button></td>
-        <td data-label="Key">{_key_cell(stream)}</td>
-        <td data-label="Live"><span class="js-live">{_chip(label, tone)}</span></td>
-        <td data-label="Last event"><span class="js-event" title="{_esc(_iso(stream["status"].get("last_event_at")))}">{_esc(_age(stream["status"].get("last_event_at"), now))}</span></td>
+        <th scope="row" data-label="Stream" data-i18n-label="common.stream"><span class="sname">{_esc(stream["display_name"])}</span><code class="sid">{_esc(sid)}</code></th>
+        <td data-label="Handle" data-i18n-label="common.handle"><code>@{_esc(stream["streamer_handle"])}</code></td>
+        <td data-label="Enabled" data-i18n-label="common.enabled"><button type="button" class="switch" role="switch"{enabled_checked} data-toggle-stream="{_esc(sid)}" aria-label="Stream {_esc(sid)} enabled" data-i18n="{'common.on' if stream['enabled'] else 'common.off'}">{enabled_text}</button></td>
+        <td data-label="Key" data-i18n-label="common.key">{_key_cell(stream)}</td>
+        <td data-label="Live" data-i18n-label="common.live_state"><span class="js-live">{_chip(label, tone, _live_key(stream, now), _chip_vars(stream, now))}</span></td>
+        <td data-label="Last event" data-i18n-label="set.col.last_event"><span class="js-event" title="{_esc(_iso(stream["status"].get("last_event_at")))}"{_age_attrs(stream["status"].get("last_event_at"), now)}>{_esc(_age(stream["status"].get("last_event_at"), now))}</span></td>
         <td data-label="Last error" data-wide><span class="js-error">{_error_cell(stream)}</span></td>
-        <td data-label="Overlay"><div class="copycell"><button type="button" class="btn btn-quiet" data-copy="{_esc(_overlay_path(sid))}" aria-label="Copy HUD overlay URL for {_esc(stream["display_name"])}">Copy</button><code class="ovpath">{_esc(_overlay_path(sid))}</code></div></td>
-        <td data-label="Actions"><div class="actions"><button type="button" class="btn btn-quiet" data-edit-stream="{_esc(sid)}">Edit</button>{delete_control}</div></td>
+        <td data-label="Overlay" data-i18n-label="common.overlay"><div class="copycell"><button type="button" class="btn btn-quiet" data-copy="{_esc(_overlay_path(sid))}" aria-label="Copy HUD overlay URL for {_esc(stream["display_name"])}" data-i18n-aria="set.streams.copy_hud" data-v='{{"name":"{_esc(stream["display_name"])}"}}' data-i18n='common.copy'>Copy</button><code class="ovpath">{_esc(_overlay_path(sid))}</code></div></td>
+        <td data-label="Actions" data-i18n-label="common.actions"><div class="actions"><button type="button" class="btn btn-quiet" data-edit-stream="{_esc(sid)}" data-i18n='common.edit'>Edit</button>{delete_control}</div></td>
       </tr>"""
 
 
@@ -583,13 +826,21 @@ def _key_pool_block(rows: list[dict]) -> str:
     )
     tone = _pool_tone(remaining, cap)
     numbers = f"{remaining:,} of {cap:,} attempts left today"
-    pool_line = (
-        f"{numbers} across {len(pool)} key{'s' if len(pool) != 1 else ''}"
-        if cap
-        else "no attempt numbers reported yet"
-    )
+    if cap:
+        pool_line = f"{numbers} across {len(pool)} key{'s' if len(pool) != 1 else ''}"
+    else:
+        pool_line = "no attempt numbers reported yet"
+    pool_key = "set.budget.pool_one" if len(pool) == 1 else "set.budget.pool"
+    if cap:
+        pool_v = f" data-v='{{\"left\":\"{remaining:,}\",\"cap\":\"{cap:,}\",\"keys\":{len(pool)}}}'"
+    else:
+        pool_key, pool_v = "set.budget.no_numbers", ""
+    tail = ""
     if isinstance(available, int) and isinstance(total, int):
-        pool_line += f" · {available} of {total} keys available"
+        tail = (
+            f'<span data-i18n="set.budget.keys_ok" data-v=\'{{"available":{available},"total":{total}}}\'>'
+            f" · {available} of {total} keys available</span>"
+        )
 
     def cell(value: Any) -> str:
         return f"{value:,}" if isinstance(value, int) else '<span class="muted">&mdash;</span>'
@@ -599,27 +850,27 @@ def _key_pool_block(rows: list[dict]) -> str:
         key_label = (
             f'<code>{_esc(row["key_id"])}</code>'
             if row["key_id"]
-            else '<span class="muted">no key (anonymous)</span>'
+            else '<span class="muted" data-i18n="set.streams.no_key_anon">no key (anonymous)</span>'
         )
         streams = ", ".join(_esc(sid) for sid in row["streams"]) or '<span class="muted">&mdash;</span>'
         body.append(
             "        <tr>"
-            f'<td data-label="Key">{key_label}</td>'
-            f'<td data-label="Minute left">{cell(row["remaining_minute"])}</td>'
-            f'<td data-label="Hour left">{cell(row["remaining_hour"])}</td>'
-            f'<td data-label="Day left">{cell(row["remaining_day"])}</td>'
-            f'<td data-label="Used today">{cell(row["attempts_used_today"])}</td>'
-            f'<td data-label="Streams">{streams}</td>'
+            f'<td data-label="Key" data-i18n-label="common.key">{key_label}</td>'
+            f'<td data-label="Minute left" data-i18n-label="set.col.minute_left">{cell(row["remaining_minute"])}</td>'
+            f'<td data-label="Hour left" data-i18n-label="set.col.hour_left">{cell(row["remaining_hour"])}</td>'
+            f'<td data-label="Day left" data-i18n-label="set.col.day_left">{cell(row["remaining_day"])}</td>'
+            f'<td data-label="Used today" data-i18n-label="set.col.used_today">{cell(row["attempts_used_today"])}</td>'
+            f'<td data-label="Streams" data-i18n-label="common.streams">{streams}</td>'
             "</tr>"
         )
     return f"""    <div class="keypool">
-      <h3>Key pool</h3>
-      <p class="lede">{_chip(pool_line, tone)}</p>
+      <h3 data-i18n="set.streams.key_pool">Key pool</h3>
+      <p class="lede">{_chip(pool_line, tone, pool_key, pool_v)}{tail}</p>
       <div class="table-wrap">
         <table class="streams keypool-table">
-          <caption class="visually-hidden">Per-key remaining budget, usage today and the streams on each key</caption>
+          <caption class="visually-hidden" data-i18n='set.streams.keypool_caption'>Per-key remaining budget, usage today and the streams on each key</caption>
           <thead>
-            <tr><th scope="col">Key</th><th scope="col">Minute left</th><th scope="col">Hour left</th><th scope="col">Day left</th><th scope="col">Used today</th><th scope="col">Streams</th></tr>
+            <tr><th scope="col" data-i18n='common.key'>Key</th><th scope="col" data-i18n='set.col.minute_left'>Minute left</th><th scope="col" data-i18n='set.col.hour_left'>Hour left</th><th scope="col" data-i18n='set.col.day_left'>Day left</th><th scope="col" data-i18n='set.col.used_today'>Used today</th><th scope="col" data-i18n='set.nav.streams' data-i18n='common.streams'>Streams</th></tr>
           </thead>
           <tbody>
 {chr(10).join(body)}
@@ -648,6 +899,24 @@ DIAG_POOL = (
     ("pool_attempts", "Pool attempts / hour"),
     ("pool_cooled", "Pool cool-down"),
 )
+
+#: Translation key per diagnostic column, so a header is never English-only.
+DIAG_KEYS = {
+    "Timestamp fallbacks": "set.diag.timestamp_fallbacks",
+    "Emote events": "set.diag.emote_events",
+    "Emotes unreadable": "set.diag.emote_malformed",
+    "Emote URLs refused": "set.diag.emote_url_rejected",
+    "Social unclassified": "set.diag.social_unclassified",
+    "Refunded today": "set.diag.refunded_today",
+    "Attempts wasted": "set.diag.attempts_wasted",
+    "Wasted by class": "set.diag.wasted_by_class",
+    "Switches today": "set.diag.switches_today",
+    "Switch cap": "set.diag.switch_cap_reached",
+    "Pool attempts / hour": "set.diag.pool_attempts",
+    "Pool cool-down": "set.diag.pool_cooled",
+    "Ingest counters per stream": "set.diag.counters_caption",
+    "Key-pool guards per stream": "set.diag.pool_caption",
+}
 
 #: Every diagnostic field, for the polled JSON the browser refreshes from.
 DIAG_FIELDS = tuple(name for name, _ in DIAG_COUNTERS + DIAG_POOL)
@@ -717,7 +986,10 @@ def _diag_text(name: str, status: dict, now: float) -> tuple[str, str]:
 
 def _diag_table(kind: str, columns: tuple, rows: list[dict], now: float,
                 caption: str) -> str:
-    head = "".join(f'<th scope="col">{_esc(label)}</th>' for _, label in columns)
+    head = "".join(
+        f'<th scope="col" data-i18n="{DIAG_KEYS.get(label, "")}">{_esc(label)}</th>'
+        for _, label in columns
+    )
     body = []
     for stream in rows:
         cells = []
@@ -732,9 +1004,9 @@ def _diag_table(kind: str, columns: tuple, rows: list[dict], now: float,
         )
     return f"""      <div class="table-wrap">
         <table class="streams diag-table diag-table-{kind}">
-          <caption class="visually-hidden">{caption}</caption>
+          <caption class="visually-hidden" data-i18n="{DIAG_KEYS.get(caption, "")}">{caption}</caption>
           <thead>
-            <tr><th scope="col">Stream</th>{head}</tr>
+            <tr><th scope="col" data-i18n='common.stream'>Stream</th>{head}</tr>
           </thead>
           <tbody>
 {chr(10).join(body)}
@@ -752,8 +1024,8 @@ def _diag_block(rows: list[dict], now: float) -> str:
     if not rows:
         return ""
     return f"""    <div class="diag">
-      <h3>Diagnostics</h3>
-      <p class="note">As the daemon reports them. A number is a number, zero included; an em dash means the daemon did not report that counter, which is not the same as zero. Colour appears only on a cooled pool and a reached switch cap.</p>
+      <h3 data-i18n="set.diag.h3">Diagnostics</h3>
+      <p class="note" data-i18n="set.diag.note">As the daemon reports them. A number is a number, zero included; an em dash means the daemon did not report that counter, which is not the same as zero. Colour appears only on a cooled pool and a reached switch cap.</p>
 {_diag_table("counters", DIAG_COUNTERS, rows, now, "Ingest counters per stream")}
 {_diag_table("pool", DIAG_POOL, rows, now, "Key-pool guards per stream")}
     </div>"""
@@ -765,7 +1037,7 @@ def _streams_section(rows: list[dict], error: str | None, now: float, max_stream
             '      <tr class="empty"><td colspan="9">'
             f'<strong>Stream data could not be read.</strong> '
             f'<span class="muted">{_esc(error)}</span> '
-            '<button type="button" class="btn btn-quiet" data-reload>Try again</button>'
+            '<button type="button" class="btn btn-quiet" data-reload data-i18n="common.try_again">Try again</button>'
             "</td></tr>"
         )
     elif not rows:
@@ -785,26 +1057,26 @@ def _streams_section(rows: list[dict], error: str | None, now: float, max_stream
         f'<span class="muted">Stream limit reached ({len(rows)} of {max_streams}). '
         "Delete one or raise TIKBOX_MAX_STREAMS.</span>"
         if at_limit
-        else f'<span class="muted">{len(rows)} of {max_streams} streams used (TIKBOX_MAX_STREAMS).</span>'
+        else f'<span class="muted" data-i18n="set.streams.used" data-v=\'{{"n":{len(rows)},"max":{max_streams}}}\'>{len(rows)} of {max_streams} streams used (TIKBOX_MAX_STREAMS).</span>'
     )
 
     return f"""  <section id="streams" aria-labelledby="streams-h">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">01</span> Streams</p>
-      <h2 id="streams-h">Rooms this box connects to</h2>
+      <p class="kicker"><span aria-hidden="true">01</span> <span data-i18n="set.nav.streams">Streams</span>
+      <h2 id="streams-h" data-i18n='set.streams.h2'>Rooms this box connects to</h2>
     </div>
-    <p class="lede">One row per TikTok room. <code>default</code> receives every event that arrives without a stream id, so it exists on every box and cannot be deleted.</p>
+    <p class="lede" data-i18n-html="set.streams.lede">One row per TikTok room. <code>default</code> receives every event that arrives without a stream id, so it exists on every box and cannot be deleted.</p>
     <div id="stream-alert" class="alert" role="alert" hidden></div>
     <div class="row tools">
-      <button type="button" class="btn btn-primary" data-add-stream{add_disabled}>Add stream</button>
+      <button type="button" class="btn btn-primary" data-add-stream{add_disabled} data-i18n='set.dialog.add_submit'>Add stream</button>
       {add_note}
-      <button type="button" class="btn btn-quiet" data-reload>Reload page</button>
+      <button type="button" class="btn btn-quiet" data-reload data-i18n="common.reload_page">Reload page</button>
     </div>
     <div class="table-wrap">
       <table class="streams">
-        <caption class="visually-hidden">Streams, their live state and their overlay URLs</caption>
+        <caption class="visually-hidden" data-i18n='set.streams.caption'>Streams, their live state and their overlay URLs</caption>
         <thead>
-          <tr><th scope="col">Stream</th><th scope="col">Handle</th><th scope="col">Enabled</th><th scope="col">Key</th><th scope="col">Live</th><th scope="col">Last event</th><th scope="col">Last error</th><th scope="col">Overlay</th><th scope="col">Actions</th></tr>
+          <tr><th scope="col" data-i18n='common.stream'>Stream</th><th scope="col" data-i18n='common.handle'>Handle</th><th scope="col" data-i18n='common.enabled'>Enabled</th><th scope="col" data-i18n='common.key'>Key</th><th scope="col" data-i18n='common.live_state'>Live</th><th scope="col" data-i18n='set.col.last_event'>Last event</th><th scope="col" data-i18n='set.col.last_error'>Last error</th><th scope="col" data-i18n='common.overlay'>Overlay</th><th scope="col" data-i18n='common.actions'>Actions</th></tr>
         </thead>
         <tbody id="stream-body">
 {body}
@@ -832,25 +1104,27 @@ def _owner_row(stream: dict, owner: dict | None) -> str:
         owner_cell = (
             '<span class="ownercell">'
             f'<code class="owner-id" title="First and last characters only. The full id is in the server log.">{_esc(short)}</code>'
-            f'<span class="muted">since <time datetime="{_esc(_iso(stamp))}">{_esc(_date_only(stamp))}</time></span>'
+            f'<span class="muted" data-i18n-html="set.owner.since_at" '
+            f'{_vars_attr(when=f"<time datetime={chr(34)}{_iso(stamp)}{chr(34)}>{_date_only(stamp)}</time>")}>'
+            f'since <time datetime="{_esc(_iso(stamp))}">{_esc(_date_only(stamp))}</time></span>'
             f'<button type="button" class="btn btn-quiet" data-revoke-owner="{_esc(sid)}" '
-            f'data-confirm="Revoke access for {_esc(short)}? Their page stops working immediately.">Revoke</button>'
+            f'data-confirm="Revoke access for {_esc(short)}? Their page stops working immediately." data-i18n="common.revoke">Revoke</button>'
             "</span>"
         )
     else:
         owner_cell = (
-            '<span class="ownercell"><span class="owner-none">no one — this stream has no '
-            "streamer page</span></span>"
+            '<span class="ownercell"><span class="owner-none" data-i18n="set.owner.no_one">no one — '
+            "this stream has no streamer page</span></span>"
         )
 
     return f"""      <tr data-owner-row="{_esc(sid)}" data-owner-name="{_esc(name)}">
-        <th scope="row" data-label="Stream"><span class="sname">{_esc(name)}</span><code class="sid">{_esc("@" + handle if handle else "no handle")}</code></th>
-        <td data-label="Owner">{owner_cell}</td>
-        <td data-label="Bind an open_id"><div class="bindcell">
+        <th scope="row" data-label="Stream" data-i18n-label="common.stream"><span class="sname">{_esc(name)}</span><code class="sid">{_esc("@" + handle) if handle else f'<span data-i18n="set.owner.no_handle">no handle</span>'}</code></th>
+        <td data-label="Owner" data-i18n-label="common.owner">{owner_cell}</td>
+        <td data-label="Bind an open_id" data-i18n-label="set.owner.bind_col"><div class="bindcell">
           <input type="text" data-owner-input autocomplete="off" spellcheck="false"
                  aria-label="open_id to grant {_esc(name)} to"
                  placeholder="paste the open_id">
-          <button type="button" class="btn btn-quiet" data-bind-owner="{_esc(sid)}" aria-label="Bind {_esc(name)} to the open_id in the field">Bind</button>
+          <button type="button" class="btn btn-quiet" data-bind-owner="{_esc(sid)}" aria-label="Bind {_esc(name)} to the open_id in the field" data-i18n='common.bind'>Bind</button>
           <p class="inline-err" data-owner-error role="alert" hidden></p>
         </div></td>
       </tr>"""
@@ -861,16 +1135,16 @@ def _streamer_access_section(rows: list[dict], owners: dict[str, dict],
     if error:
         body = (
             '      <tr class="empty"><td colspan="3">'
-            "<strong>Stream ownership could not be read.</strong> "
+            "<strong data-i18n='set.owner.unread'>Stream ownership could not be read.</strong> "
             f'<span class="muted">{_esc(error)}</span> '
-            '<button type="button" class="btn btn-quiet" data-reload>Try again</button>'
+            '<button type="button" class="btn btn-quiet" data-reload data-i18n="common.try_again">Try again</button>'
             "</td></tr>"
         )
     elif not rows:
         body = (
             '      <tr class="empty"><td colspan="3">'
-            "<strong>No streams to grant yet.</strong> "
-            '<span class="muted">Add a stream above and its row appears here.</span>'
+            "<strong data-i18n='set.owner.none_yet'>No streams to grant yet.</strong> "
+            '<span class="muted" data-i18n="set.owner.none_yet_hint">Add a stream above and its row appears here.</span>'
             "</td></tr>"
         )
     else:
@@ -878,20 +1152,133 @@ def _streamer_access_section(rows: list[dict], owners: dict[str, dict],
 
     return f"""  <section id="streamer-access" aria-labelledby="streamer-access-h">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">02</span> Streamer access</p>
-      <h2 id="streamer-access-h">Who owns which stream</h2>
+      <p class="kicker"><span aria-hidden="true">02</span> <span data-i18n="set.nav.streamer_access">Streamer access</span>
+      <h2 id="streamer-access-h" data-i18n='set.owner.h2'>Who owns which stream</h2>
     </div>
-    <p class="lede">Binding a stream gives one TikTok account its own page. Have the streamer sign in at <code>/stream</code>, then find the line <code>Streamer login complete: open_id=…</code> in the server log, copy the full id from it, and paste it beside their stream.</p>
+    <p class="lede" data-i18n-html="set.owner.lede">Binding a stream gives one TikTok account its own page. Have the streamer sign in at <code>/stream</code>, then find the line <code>Streamer login complete: open_id=…</code> in the server log, copy the full id from it, and paste it beside their stream.</p>
     <div class="table-wrap">
       <table class="stack owners">
-        <caption class="visually-hidden">Each stream, who owns it, and the field that binds or revokes access</caption>
-        <thead><tr><th scope="col">Stream</th><th scope="col">Owner</th><th scope="col">Bind an open_id</th></tr></thead>
+        <caption class="visually-hidden" data-i18n='set.owner.caption'>Each stream, who owns it, and the field that binds or revokes access</caption>
+        <thead><tr><th scope="col" data-i18n='common.stream'>Stream</th><th scope="col" data-i18n='common.owner'>Owner</th><th scope="col" data-i18n="set.owner.bind_col">Bind an open_id</th></tr></thead>
         <tbody>
 {body}
         </tbody>
       </table>
     </div>
-    <p class="note">A stream with no owner is normal: it simply has no streamer page. Revoking takes effect on that streamer's next request, so their page stops working immediately.</p>
+    <p class="note" data-i18n="set.owner.note">A stream with no owner is normal: it simply has no streamer page. Revoking takes effect on that streamer's next request, so their page stops working immediately.</p>
+  </section>"""
+
+
+def _last_used_text(key: dict | None, now: float) -> str:
+    """``2 min ago from 10.100.0.200``, or ``never used`` for a fresh key."""
+    if not key or not isinstance(key.get("last_used_at"), (int, float)):
+        return '<span data-i18n="set.access.never_used">never used</span>'
+    seconds = max(0, int(now - float(key["last_used_at"])))
+    if seconds < 10:
+        when = "just now"
+    elif seconds < 60:
+        when = f"{seconds} sec ago"
+    elif seconds < 3600:
+        when = f"{seconds // 60} min ago"
+    elif seconds < 86400:
+        when = f"{seconds // 3600} h ago"
+    else:
+        when = f"{seconds // 86400} d ago"
+    ip = key.get("last_used_ip") or "an unknown address"
+    return f"{when} from {ip}"
+
+
+def _access_row(stream: dict, now: float) -> str:
+    sid = _esc(stream["id"])
+    name = _esc(stream["display_name"])
+    has_code = bool(stream["has_access_code"])
+    key = stream["overlay_key"]
+    has_key = key is not None
+    key_required = bool(stream["overlay_key_required"])
+    local_url = bool(stream["overlay_local_url"])
+
+    code_chip = _chip("Set", "ok", "set.security.set") if has_code else _chip("Not set", "off", "set.security.not_set")
+    key_chip = _chip("Active", "ok", "set.access.active") if has_key else _chip("No key", "off", "set.access.no_key")
+    key_meta = _last_used_text(key, now)
+
+    if key_required:
+        policy_chip = _chip("On", "warn", "common.on")
+        policy_text = (
+            '<span data-i18n="set.access.policy_on">on — overlay URLs need ?k=; a missing '
+            "key is refused</span>"
+        )
+    else:
+        policy_chip = _chip("Off", "off", "common.off")
+        policy_text = (
+            '<span data-i18n="set.access.policy_off">off — anyone with the overlay URL can '
+            "read this stream's overlays</span>"
+        )
+
+    clear_disabled = "" if has_code else " disabled"
+    create_hidden = " hidden" if has_key else ""
+    rotate_disabled = "" if has_key else " disabled"
+    revoke_disabled = "" if has_key else " disabled"
+    checked = " checked" if key_required else ""
+    local_checked = " checked" if local_url else ""
+
+    return f"""        <tr>
+          <th scope="row"><code>{sid}</code> <span class="muted">{name}</span></th>
+          <td data-label="Static access code" data-i18n-label="set.access.code_col">
+            <p class="state">{code_chip}</p>
+            <div class="codebox">
+              <label class="visually-hidden" for="code-{sid}" data-i18n="set.access.new_code"{_vars_attr(name=name)}>New access code for {name}</label>
+              <input id="code-{sid}" type="password" autocomplete="new-password" spellcheck="false" placeholder="New code" data-i18n-ph="set.access.new_code_ph">
+              <button type="button" class="btn btn-quiet" data-set-code="{sid}" data-i18n="set.access.set_code">Set code</button>
+              <button type="button" class="btn btn-danger-quiet" data-clear-code="{sid}" data-confirm="Clear the access code for {name}? Anyone with the link can read its page again."{clear_disabled} data-i18n="set.access.clear_code">Clear code</button>
+            </div>
+            <p class="hint" data-i18n="set.access.code_hint">one code per stream · rotating it signs out existing sessions</p>
+          </td>
+          <td data-label="Overlay key" data-i18n-label="set.access.overlay_key_col">
+            <p class="state">{key_chip} <span class="muted" data-i18n="set.access.last_used"{_vars_attr(when=key_meta)}>last used: {_esc(key_meta)}</span></p>
+            <div class="keyactions">
+              <button type="button" class="btn btn-quiet" data-create-key="{sid}"{create_hidden} data-i18n="set.access.create_key">Create overlay key</button>
+              <button type="button" class="btn btn-quiet" data-rotate-key="{sid}"{rotate_disabled} data-i18n="set.access.rotate">Rotate</button>
+              <button type="button" class="btn btn-danger-quiet" data-revoke-key="{sid}" data-confirm="Revoke the overlay key for {name}? Overlays stop working immediately."{revoke_disabled} data-i18n='common.revoke'>Revoke</button>
+            </div>
+            <div class="keyout" id="keyout-{sid}" hidden></div>
+            <p class="hint" data-i18n="set.access.key_hint">Shown once, at creation. An overlay that is already open keeps working through a rotation for five minutes, then the old key stops.</p>
+          </td>
+          <td data-label="Policy" data-i18n-label="common.policy">
+            <p class="state">{policy_chip}</p>
+            <label class="check"><input type="checkbox" data-policy="overlay_key_required" data-stream="{sid}"{checked}> <span data-i18n="set.access.require_key">Require overlay key</span></label>
+            <p class="hint">{policy_text}</p>
+            <label class="check"><input type="checkbox" data-policy="overlay_local_url" data-stream="{sid}"{local_checked}> <span data-i18n="set.access.local_url">Local OBS URL — use the plain-HTTP origin for OBS on the LAN (10.100.0.46:80)</span></label>
+          </td>
+        </tr>"""
+
+
+def _access_section(rows: list[dict], now: float) -> str:
+    if not rows:
+        body = (
+            '        <tr class="empty"><td colspan="4">'
+            "<strong data-i18n=\"set.access.none_yet\">No streams to configure.</strong> "
+            '<span class="muted" data-i18n="set.access.none_yet_hint">Add a stream above and '
+            "its access row appears here.</span>"
+            "</td></tr>"
+        )
+    else:
+        body = "\n".join(_access_row(row, now) for row in rows)
+    return f"""  <section id="stream-access" aria-labelledby="stream-access-h">
+    <div class="section-head">
+      <h2 id="stream-access-h" data-i18n='set.access.h2'>Stream access</h2>
+    </div>
+    <p class="lede" data-i18n-html="set.access.lede">Who can read one stream: a static code for its page, an overlay key for its widgets, and the policy for each. Every control is a write through <code>/api/streams</code>, so it needs the session cookie and the CSRF token.</p>
+    <div class="table-wrap">
+      <table class="streams access-table">
+        <caption class="visually-hidden" data-i18n='set.access.caption'>Per-stream access code, overlay key and overlay policy</caption>
+        <thead>
+          <tr><th scope="col" data-i18n='common.stream'>Stream</th><th scope="col" data-i18n='set.access.code_col'>Static access code</th><th scope="col" data-i18n='set.access.overlay_key_col'>Overlay key</th><th scope="col" data-i18n='common.policy'>Policy</th></tr>
+        </thead>
+        <tbody>
+{body}
+        </tbody>
+      </table>
+    </div>
   </section>"""
 
 
@@ -909,12 +1296,16 @@ def _delivery_group(title: str, sub: str, prefix: str, disabled: bool = False) -
         for widget in sorted(overlay.OVERLAY_WIDGETS)
     )
     all_paths = "\n".join(f"/overlays/{w}{prefix}" for w in sorted(overlay.OVERLAY_WIDGETS))
-    state = " " + _chip("Disabled", "off") if disabled else ""
+    state = " " + _chip("Disabled", "off", "common.disabled") if disabled else ""
+    # Only the unscoped group carries words of ours; the others are named after
+    # a stream, and a stream's name and id are the streamer's, never translated.
+    title_attr = ' data-i18n="set.delivery.unscoped"' if title == "Unscoped" else ""
+    sub_attr = ' data-i18n="set.delivery.no_stream"' if sub == "no stream parameter" else ""
     return f"""      <div class="group">
-        <h3>{_esc(title)} <code>{_esc(sub)}</code>{state}</h3>
+        <h3><span{title_attr}>{_esc(title)}</span> <code{sub_attr}>{_esc(sub)}</code>{state}</h3>
         <div class="chips">
 {chips}
-          <button type="button" class="link-chip all" data-copy-lines="{_esc(all_paths)}" data-copy-label="{_esc(title)}" aria-label="Copy all {_esc(title)} overlay URLs, one per line">Copy all</button>
+          <button type="button" class="link-chip all" data-copy-lines="{_esc(all_paths)}" data-copy-label="{_esc(title)}" aria-label="Copy all {_esc(title)} overlay URLs, one per line" data-i18n='common.copy_all'>Copy all</button>
         </div>
       </div>"""
 
@@ -936,10 +1327,10 @@ def _delivery_section(rows: list[dict]) -> str:
     )
     return f"""  <section id="delivery" aria-labelledby="delivery-h">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">03</span> Delivery</p>
-      <h2 id="delivery-h">Overlay links for OBS</h2>
+      <p class="kicker"><span aria-hidden="true">03</span> <span data-i18n="set.nav.delivery">Delivery</span>
+      <h2 id="delivery-h" data-i18n='set.delivery.h2'>Overlay links for OBS</h2>
     </div>
-    <p class="lede">One click copies a full URL built from this page's origin, <code id="origin"></code>. Paste it into an OBS browser source. Scoped links carry <code>?stream=</code>; the unscoped links behave exactly as they always have.</p>
+    <p class="lede" data-i18n-html="set.delivery.lede">One click copies a full URL built from this page's origin, <code id="origin"></code>. Paste it into an OBS browser source. Scoped links carry <code>?stream=</code>; the unscoped links behave exactly as they always have.</p>
 {empty}
 {chr(10).join(groups)}
   </section>"""
@@ -954,33 +1345,36 @@ def _budget_row(stream: dict, fallback_cap: int) -> str:
         wait=_until(stream["status"].get("next_allowed_at"), time.time())
         if stream["status"].get("state") == "waiting"
         else None,
+        wait_var=_wait_var(stream["status"].get("next_allowed_at"), time.time())
+        if stream["status"].get("state") == "waiting"
+        else None,
     )
     name = f'{_esc(stream["display_name"])} <code>{_esc(stream["id"])}</code>'
     wasted = stream["status"].get("attempts_wasted")
     wasted_cell = (
-        f'<td data-label="Wasted"><span class="muted" title="Connect attempts in the last 24 hours that '
+        f'<td data-label="Wasted" data-i18n-label="set.col.wasted"><span class="muted" title="Connect attempts in the last 24 hours that '
         f'ended in a failure classification instead of a connection">'
         f'{f"{wasted} wasted" if isinstance(wasted, int) else "&mdash;"}</span></td>'
     )
     if view["used"] is None:
         return (
-            f'      <tr data-budget-row="{_esc(stream["id"])}"><th scope="row" data-label="Stream">{name}</th>'
-            '<td data-label="Attempts today"><span class="muted js-budget-note">'
+            f'      <tr data-budget-row="{_esc(stream["id"])}"><th scope="row" data-label="Stream" data-i18n-label="common.stream">{name}</th>'
+            f'<td data-label="Attempts today" data-i18n-label="set.col.attempts_today"><span class="muted js-budget-note"{_note_attrs(view)}>'
             f'{_esc(view["note"])}</span></td>'
-            '<td data-label="Against cap"><span class="js-budget-chip">'
-            + _chip(view["chip"], view["tone"])
+            '<td data-label="Against cap" data-i18n-label="set.col.against_cap"><span class="js-budget-chip">'
+            + _chip(view["chip"], view["tone"], CHIP_KEYS.get(view["chip"], ""))
             + "</span></td>"
             + wasted_cell
             + "</tr>"
         )
     return f"""      <tr data-budget-row="{_esc(stream["id"])}">
-        <th scope="row" data-label="Stream">{name}</th>
-        <td data-label="Attempts today">
-          <span class="js-budget-text"><strong>{view["used"]}</strong> of {view["cap"]}</span>
+        <th scope="row" data-label="Stream" data-i18n-label="common.stream">{name}</th>
+        <td data-label="Attempts today" data-i18n-label="set.col.attempts_today">
+          <span class="js-budget-text"><strong>{view["used"]}</strong> <span data-i18n="set.budget.of_cap" data-v='{{"cap":{view["cap"]}}}'>of {view["cap"]}</span></span>
           <div class="meter {view["tone"]}" role="img" aria-label="{view["used"]} of {view["cap"]} connect attempts used today, {view["pct"]} percent"><span style="width:{view["pct"]}%"></span></div>
-          <p class="meter-note js-budget-note">{_esc(view["note"])}</p>
+          <p class="meter-note js-budget-note"{_note_attrs(view)}>{_esc(view["note"])}</p>
         </td>
-        <td data-label="Against cap"><span class="js-budget-chip">{_chip(view["chip"], view["tone"])}</span></td>
+        <td data-label="Against cap" data-i18n-label="set.col.against_cap"><span class="js-budget-chip">{_chip(view["chip"], view["tone"], CHIP_KEYS.get(view["chip"], ""))}</span></td>
         {wasted_cell}
       </tr>"""
 
@@ -998,14 +1392,14 @@ def _budget_section(rows: list[dict], cap: int, from_env: bool) -> str:
     )
     return f"""  <section id="budget" aria-labelledby="budget-h">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">04</span> Budget</p>
-      <h2 id="budget-h">Connect attempts against the daily cap</h2>
+      <p class="kicker"><span aria-hidden="true">04</span> <span data-i18n="set.nav.budget">Budget</span>
+      <h2 id="budget-h" data-i18n='set.budget.h2'>Connect attempts against the daily cap</h2>
     </div>
-    <p class="lede">The ingest daemon enforces its own sign-request budget and stops connecting when a window runs out, so an exhausted budget looks like a dead stream unless it is shown. Each row shows the cap the daemon reported for that credential (fallback <strong>{cap}</strong> per rolling 24 hours, from {_esc(source)}).</p>
+    <p class="lede" data-i18n-html="set.budget.lede"{_vars_attr(cap=cap, source=source)}>The ingest daemon enforces its own sign-request budget and stops connecting when a window runs out, so an exhausted budget looks like a dead stream unless it is shown. Each row shows the cap the daemon reported for that credential (fallback <strong>{cap}</strong> per rolling 24 hours, from {_esc(source)}).</p>
     <div class="table-wrap">
       <table class="stack">
-        <caption class="visually-hidden">Connect attempts today per stream</caption>
-        <thead><tr><th scope="col">Stream</th><th scope="col">Attempts today</th><th scope="col">Against cap</th><th scope="col">Wasted</th></tr></thead>
+        <caption class="visually-hidden" data-i18n='set.budget.caption'>Connect attempts today per stream</caption>
+        <thead><tr><th scope="col" data-i18n='common.stream'>Stream</th><th scope="col" data-i18n='set.col.attempts_today'>Attempts today</th><th scope="col" data-i18n='set.col.against_cap'>Against cap</th><th scope="col" data-i18n='set.col.wasted'>Wasted</th></tr></thead>
         <tbody>
 {body}
         </tbody>
@@ -1018,12 +1412,13 @@ def _economy_section() -> str:
     rows = economy_rows()
     if rows:
         body = "\n".join(
-            f'        <tr><th scope="row">{_esc(label)}</th><td><code>{_esc(value)}</code></td></tr>'
-            for label, value in rows
+            f'        <tr><th scope="row" data-i18n="{key}">{_esc(label)}</th>'
+            f'<td><code>{_esc(value)}</code></td></tr>'
+            for key, label, value in rows
         )
         table = f"""    <div class="table-wrap">
       <table class="stack narrow">
-        <thead><tr><th scope="col">Activity</th><th scope="col">Value</th></tr></thead>
+        <thead><tr><th scope="col" data-i18n="set.economy.activity">Activity</th><th scope="col" data-i18n="set.economy.value">Value</th></tr></thead>
         <tbody>
 {body}
         </tbody>
@@ -1031,15 +1426,16 @@ def _economy_section() -> str:
     </div>"""
     else:
         table = (
-            '<p class="muted">The points manager did not expose its constants, so there is '
-            "nothing to show. That usually means the economy module is mid-change.</p>"
+            '<p class="muted" data-i18n="set.economy.empty">The points manager did not expose '
+            "its constants, so there is nothing to show. That usually means the economy "
+            "module is mid-change.</p>"
         )
     return f"""  <section id="economy" aria-labelledby="economy-h">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">05</span> Economy</p>
-      <h2 id="economy-h">Code constants, not settings</h2>
+      <p class="kicker"><span aria-hidden="true">05</span> <span data-i18n="set.nav.economy">Economy</span>
+      <h2 id="economy-h" data-i18n='set.economy.h2'>Code constants, not settings</h2>
     </div>
-    <p class="lede">These values come from <code>backend/app/gamification.py</code> and are read live from the running points manager. Changing one needs a code change and a restart, so this page shows them and offers no editor.</p>
+    <p class="lede" data-i18n-html="set.economy.lede">These values come from <code>backend/app/gamification.py</code> and are read live from the running points manager. Changing one needs a code change and a restart, so this page shows them and offers no editor.</p>
 {table}
   </section>"""
 
@@ -1051,64 +1447,77 @@ def _security_section(request, session: dict) -> str:
     header = (header_raw or "").strip()
 
     if header and owner and header.lower() == owner.lower():
-        header_cell = _chip("Arriving", "ok") + f' <span class="muted">as {_esc(header)}</span>'
+        header_cell = _chip("Arriving", "ok", "set.security.arriving") + f' <span class="muted"><span data-i18n="set.security.as">as</span> {_esc(header)}</span>'
     elif header:
-        header_cell = _chip("Present, not the owner", "warn") + f' <span class="muted">{_esc(header)}</span>'
+        header_cell = _chip("Present, not the owner", "warn", "set.security.not_owner") + f' <span class="muted">{_esc(header)}</span>'
     else:
-        header_cell = _chip("Not on this request", "off") + (
+        header_cell = _chip("Not on this request", "off", "set.security.absent") + (
             ' <span class="muted">opened with an existing session cookie; the edge '
             "proxy adds it on a fresh sign-in</span>"
         )
 
     csrf_present = bool(request.cookies.get("tikbox_csrf"))
     if csrf_present:
-        csrf_cell = _chip("Present", "ok")
+        csrf_cell = _chip("Present", "ok", "set.security.present")
         csrf_note = "checked against this request's cookies"
+        csrf_key = "set.security.note_csrf_present"
     else:
-        csrf_cell = _chip("Issued now", "ok")
+        csrf_cell = _chip("Issued now", "ok", "set.security.issued")
         csrf_note = (
             "set by this page load; the browser checks it again after rendering "
             "and reports here if it did not keep it"
         )
+        csrf_key = "set.security.note_csrf_issued"
 
     rows = [
         (
+            "set.security.owner_row",
             "Owner email",
-            (_chip("Configured", "ok") + f' <span class="muted">as {_esc(owner)}</span>')
+            (_chip("Configured", "ok", "set.security.configured") + f' <span class="muted"><span data-i18n="set.security.as">as</span> {_esc(owner)}</span>')
             if owner
-            else _chip("Not configured", "bad")
-            + ' <span class="muted">no account can sign in</span>',
+            else _chip("Not configured", "bad", "set.security.not_configured")
+            + ' <span class="muted" data-i18n="set.security.no_account">no account can sign in</span>',
         ),
         (
+            "set.security.secret_row",
             "Session secret",
-            _chip("Set", "ok")
+            _chip("Set", "ok", "set.security.set")
             if secret_set
-            else _chip("Not set", "bad")
-            + ' <span class="muted">sessions cannot be minted</span>',
+            else _chip("Not set", "bad", "set.security.not_set")
+            + ' <span class="muted" data-i18n="set.security.no_mint">sessions cannot be minted</span>',
         ),
-        ("Edge identity header", header_cell),
         (
+            "set.security.header_row",
+            "Edge identity header",
+            header_cell,
+        ),
+        (
+            "set.security.session_row",
             "Session",
-            _chip("Valid", "ok")
-            + f' <span class="muted">for {_esc(session["email"])}, ends '
+            _chip("Valid", "ok", "set.security.valid")
+            + f' <span class="muted"><span data-i18n="set.security.for">for</span> {_esc(session["email"])}, <span data-i18n="set.security.ends">ends</span> '
             f'<time datetime="{_esc(session["expiry_iso"])}">{_esc(session["expiry_human"])}</time></span>',
         ),
-        ("CSRF token", f'<span id="csrf-chip">{csrf_cell}</span> <span class="muted" id="csrf-note">{_esc(csrf_note)}</span>'),
+        (
+            "set.security.csrf_row",
+            "CSRF token",
+            f'<span id="csrf-chip">{csrf_cell}</span> <span class="muted" id="csrf-note" data-i18n="{csrf_key}">{_esc(csrf_note)}</span>',
+        ),
     ]
     body = "\n".join(
-        f'        <tr><th scope="row">{_esc(label)}</th><td>{value}</td></tr>'
-        for label, value in rows
+        f'        <tr><th scope="row" data-i18n="{key}">{_esc(label)}</th><td>{value}</td></tr>'
+        for key, label, value in rows
     )
     return f"""  <section id="security" aria-labelledby="security-h">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">06</span> Security</p>
-      <h2 id="security-h">How this page authenticates you</h2>
+      <p class="kicker"><span aria-hidden="true">06</span> <span data-i18n="set.nav.security">Security</span>
+      <h2 id="security-h" data-i18n='set.security.h2'>How this page authenticates you</h2>
     </div>
-    <p class="lede">The edge proxy authenticates the browser against Google and forwards the address. This app mints a signed session from it, and every mutation needs the session cookie plus a matching CSRF token.</p>
+    <p class="lede" data-i18n-html="set.security.lede">The edge proxy authenticates the browser against Google and forwards the address. This app mints a signed session from it, and every mutation needs the session cookie plus a matching CSRF token.</p>
     <div class="table-wrap">
       <table class="stack">
-        <caption class="visually-hidden">Authentication state</caption>
-        <thead><tr><th scope="col">Check</th><th scope="col">State</th></tr></thead>
+        <caption class="visually-hidden" data-i18n='set.security.caption'>Authentication state</caption>
+        <thead><tr><th scope="col" data-i18n="set.security.check">Check</th><th scope="col" data-i18n="set.security.state">State</th></tr></thead>
         <tbody>
 {body}
         </tbody>
@@ -1121,11 +1530,11 @@ def _danger_section(rows: list[dict]) -> str:
     if rows:
         body = "\n".join(
             f"""        <tr>
-          <th scope="row" data-label="Stream">{_esc(s["display_name"])} <code>{_esc(s["id"])}</code></th>
-          <td data-label="Key">{_key_cell(s)}</td>
-          <td data-label="Actions"><div class="actions">
-            <button type="button" class="btn btn-danger-quiet" data-delete-stream="{_esc(s["id"])}"{" disabled" if s["id"] == "default" else ""}>Delete stream</button>
-            <button type="button" class="btn btn-danger-quiet" data-clear-key="{_esc(s["id"])}"{" disabled" if not s["has_key"] else ""}>Clear key</button>
+          <th scope="row" data-label="Stream" data-i18n-label="common.stream">{_esc(s["display_name"])} <code>{_esc(s["id"])}</code></th>
+          <td data-label="Key" data-i18n-label="common.key">{_key_cell(s)}</td>
+          <td data-label="Actions" data-i18n-label="common.actions"><div class="actions">
+            <button type="button" class="btn btn-danger-quiet" data-delete-stream="{_esc(s["id"])}"{" disabled" if s["id"] == "default" else ""} data-i18n='set.dialog.confirm_title' data-i18n='set.dialog.confirm_submit'>Delete stream</button>
+            <button type="button" class="btn btn-danger-quiet" data-clear-key="{_esc(s["id"])}"{" disabled" if not s["has_key"] else ""} data-i18n="set.danger.clear_key">Clear key</button>
           </div></td>
         </tr>"""
             for s in rows
@@ -1135,20 +1544,20 @@ def _danger_section(rows: list[dict]) -> str:
 
     return f"""  <section id="danger" aria-labelledby="danger-h" class="danger">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">07</span> Danger</p>
-      <h2 id="danger-h">Removals</h2>
+      <p class="kicker"><span aria-hidden="true">07</span> <span data-i18n="set.nav.danger">Danger</span>
+      <h2 id="danger-h" data-i18n='set.danger.h2'>Removals</h2>
     </div>
-    <p class="lede">Deleting a stream stops the daemon connecting to that room and drops the row. Clearing a key removes the per-stream file, so the daemon falls back to the shared <code>EULER_API_KEY</code>. Each of these asks you to type the stream id first.</p>
+    <p class="lede" data-i18n-html="set.danger.lede">Deleting a stream stops the daemon connecting to that room and drops the row. Clearing a key removes the per-stream file, so the daemon falls back to the shared <code>EULER_API_KEY</code>. Each of these asks you to type the stream id first.</p>
     <div class="table-wrap">
       <table class="stack">
-        <caption class="visually-hidden">Destructive actions per stream</caption>
-        <thead><tr><th scope="col">Stream</th><th scope="col">Per-stream key</th><th scope="col">Actions</th></tr></thead>
+        <caption class="visually-hidden" data-i18n='set.danger.caption'>Destructive actions per stream</caption>
+        <thead><tr><th scope="col" data-i18n='common.stream'>Stream</th><th scope="col" data-i18n='set.danger.key_col'>Per-stream key</th><th scope="col" data-i18n='common.actions'>Actions</th></tr></thead>
         <tbody>
 {body}
         </tbody>
       </table>
     </div>
-    <p class="note">Points are not reset from this page. Season reset needs the admin bearer token and is deliberately kept off the browser surface.</p>
+    <p class="note" data-i18n="set.economy.reset_note">Points are not reset from this page. Season reset needs the admin bearer token and is deliberately kept off the browser surface.</p>
   </section>"""
 
 
@@ -1178,39 +1587,43 @@ def render_page(request, session: dict) -> str:
     }
     boot_json = json.dumps(boot, ensure_ascii=False).replace("</", "<\\/")
 
+    lang = i18n.request_lang(request)
     return f"""<!DOCTYPE html>
-<html lang="en">
+<html {i18n.html_attrs(lang)}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light">
 <meta name="robots" content="noindex">
-<title>TikBox settings</title>
+<title data-i18n="set.title">TikBox settings</title>
 <style>{_CSS}</style>
+{i18n.head(lang)}
 </head>
 <body>
-<a class="skip" href="#main">Skip to content</a>
+{i18n.mount()}
+<a class="skip" href="#main" data-i18n='common.skip'>Skip to content</a>
 <div id="admin-nav"></div>
 <header class="masthead">
   <div>
-    <p class="kicker">TikBox / operator</p>
-    <h1>Settings</h1>
-    <p class="who">Signed in as <strong>{_esc(session["email"])}</strong>. Session ends <time datetime="{_esc(session["expiry_iso"])}">{_esc(session["expiry_human"])}</time>.</p>
-    <noscript><p class="alert">Copy buttons, stream actions and the dialogs need JavaScript. The values shown are a snapshot from this page load.</p></noscript>
+    <p class="kicker" data-i18n="set.kicker">TikBox / operator</p>
+    <h1 data-i18n="set.h1">Settings</h1>
+    <p class="who"><span data-i18n="set.who.signed_in">Signed in as</span> <strong>{_esc(session["email"])}</strong> <span data-i18n="set.who.ends">· session ends</span> <time datetime="{_esc(session["expiry_iso"])}">{_esc(session["expiry_human"])}</time></p>
+    <noscript><p class="alert" data-i18n='set.noscript'>Copy buttons, stream actions and the dialogs need JavaScript. The values shown are a snapshot from this page load.</p></noscript>
   </div>
-  <div class="fresh"><button type="button" class="btn btn-quiet" data-reload>Reload</button><span id="freshness" class="muted">Status read at {_esc(datetime.fromtimestamp(now, tz=timezone.utc).strftime("%H:%M:%S UTC"))}</span></div>
+  <div class="fresh"><button type="button" class="btn btn-quiet" data-reload data-i18n='common.reload'>Reload</button><span id="freshness" class="muted" data-i18n="set.freshness" data-v='{{"time":"{_esc(datetime.fromtimestamp(now, tz=timezone.utc).strftime("%H:%M:%S UTC"))}"}}'>Status read at {_esc(datetime.fromtimestamp(now, tz=timezone.utc).strftime("%H:%M:%S UTC"))}</span></div>
 </header>
-<nav class="jump" aria-label="Sections">
-  <a href="#streams">Streams</a>
-  <a href="#streamer-access">Streamer access</a>
-  <a href="#delivery">Delivery</a>
-  <a href="#budget">Budget</a>
-  <a href="#economy">Economy</a>
-  <a href="#security">Security</a>
-  <a href="#danger">Danger</a>
+<nav class="jump" aria-label="Sections" data-i18n-aria="set.nav.sections">
+  <a href="#streams" data-i18n='set.nav.streams' data-i18n='common.streams'>Streams</a>
+  <a href="#streamer-access" data-i18n='set.nav.streamer_access'>Streamer access</a>
+  <a href="#delivery" data-i18n='set.nav.delivery'>Delivery</a>
+  <a href="#budget" data-i18n='set.nav.budget'>Budget</a>
+  <a href="#economy" data-i18n='set.nav.economy'>Economy</a>
+  <a href="#security" data-i18n='set.nav.security'>Security</a>
+  <a href="#danger" data-i18n='set.nav.danger'>Danger</a>
 </nav>
 <main id="main">
 {_streams_section(rows, error, now, config.TIKBOX_MAX_STREAMS)}
+{_access_section(rows, now)}
 {_streamer_access_section(rows, owners, owners_error)}
 {_delivery_section(rows)}
 {_budget_section(rows, cap, from_env)}
@@ -1222,49 +1635,49 @@ def render_page(request, session: dict) -> str:
 
 <dialog id="stream-dialog" aria-labelledby="stream-dialog-title">
   <form id="stream-form" method="dialog" novalidate>
-    <h2 id="stream-dialog-title">Add stream</h2>
-    <p class="dialog-lede" id="stream-dialog-lede">A new room the daemon should connect to.</p>
+    <h2 id="stream-dialog-title" data-i18n='set.dialog.add_title'>Add stream</h2>
+    <p class="dialog-lede" id="stream-dialog-lede" data-i18n='set.dialog.add_lede'>A new room the daemon should connect to.</p>
     <p class="formerr" id="stream-form-error" role="alert" hidden></p>
     <div class="field" id="field-id">
-      <label for="f-id">Stream id</label>
+      <label for="f-id" data-i18n='set.dialog.id'>Stream id</label>
       <input id="f-id" name="id" required pattern="[a-z0-9][a-z0-9_\\-]{{0,63}}" maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="f-id-hint">
-      <p class="hint" id="f-id-hint">Lowercase letters, digits, hyphen or underscore. It is part of the URL and the daemon config, so it cannot be renamed later.</p>
+      <p class="hint" id="f-id-hint" data-i18n="set.dialog.id_hint">Lowercase letters, digits, hyphen or underscore. It is part of the URL and the daemon config, so it cannot be renamed later.</p>
     </div>
     <div class="field">
-      <label for="f-name">Display name</label>
+      <label for="f-name" data-i18n='set.dialog.display_name'>Display name</label>
       <input id="f-name" name="display_name" required maxlength="120" autocomplete="off">
     </div>
     <div class="field">
-      <label for="f-handle">TikTok handle</label>
+      <label for="f-handle" data-i18n='set.dialog.handle'>TikTok handle</label>
       <input id="f-handle" name="streamer_handle" required maxlength="100" autocomplete="off" spellcheck="false" aria-describedby="f-handle-hint">
-      <p class="hint" id="f-handle-hint">Without the @. Must be unique on this box.</p>
+      <p class="hint" id="f-handle-hint" data-i18n='set.dialog.handle_hint'>Without the @. Must be unique on this box.</p>
     </div>
     <div class="field">
-      <label for="f-key">Euler API key</label>
+      <label for="f-key" data-i18n='set.dialog.key'>Euler API key</label>
       <input id="f-key" name="euler_api_key" type="password" maxlength="512" autocomplete="new-password" aria-describedby="f-key-hint">
-      <p class="hint" id="f-key-hint">Optional. Stored in a 0600 file for the daemon; only the last four characters are ever shown.</p>
-      <label class="check" id="clear-key-wrap" hidden><input type="checkbox" id="f-clear-key"> Clear the existing key and fall back to the shared key</label>
+      <p class="hint" id="f-key-hint" data-i18n='set.dialog.key_hint'>Optional. Stored in a 0600 file for the daemon; only the last four characters are ever shown.</p>
+      <label class="check" id="clear-key-wrap" hidden><input type="checkbox" id="f-clear-key"> <span data-i18n="set.dialog.clear_key">Clear the existing key and fall back to a pool key</span></label>
     </div>
-    <label class="check"><input type="checkbox" id="f-enabled" checked> Enabled (the daemon connects while on)</label>
+    <label class="check"><input type="checkbox" id="f-enabled" checked> <span data-i18n="set.dialog.enabled">Enabled (the daemon connects while on)</span></label>
     <div class="dialog-actions">
-      <button type="button" class="btn btn-quiet" data-close-dialog>Cancel</button>
-      <button type="submit" class="btn btn-primary" id="stream-submit">Add stream</button>
+      <button type="button" class="btn btn-quiet" data-close-dialog data-i18n='common.cancel'>Cancel</button>
+      <button type="submit" class="btn btn-primary" id="stream-submit" data-i18n='set.dialog.add_submit'>Add stream</button>
     </div>
   </form>
 </dialog>
 
 <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-copy">
   <form id="confirm-form" method="dialog">
-    <h2 id="confirm-title">Delete stream</h2>
+    <h2 id="confirm-title" data-i18n='set.dialog.confirm_title' data-i18n='set.dialog.confirm_submit'>Delete stream</h2>
     <p class="dialog-lede" id="confirm-copy"></p>
     <p class="formerr" id="confirm-error" role="alert" hidden></p>
     <div class="field">
-      <label for="f-confirm">Type <code id="confirm-word"></code> to confirm</label>
+      <label for="f-confirm"><span data-i18n="set.dialog.type_to_confirm">Type</span> <code id="confirm-word"></code> <span data-i18n="set.dialog.to_confirm">to confirm</span></label>
       <input id="f-confirm" autocomplete="off" spellcheck="false">
     </div>
     <div class="dialog-actions">
-      <button type="button" class="btn btn-quiet" data-close-dialog>Cancel</button>
-      <button type="submit" class="btn btn-danger" id="confirm-submit" disabled>Delete stream</button>
+      <button type="button" class="btn btn-quiet" data-close-dialog data-i18n='common.cancel'>Cancel</button>
+      <button type="submit" class="btn btn-danger" id="confirm-submit" disabled data-i18n='set.dialog.confirm_title' data-i18n='set.dialog.confirm_submit'>Delete stream</button>
     </div>
   </form>
 </dialog>
@@ -1377,6 +1790,7 @@ _CSS = """
     .btn:disabled, .btn[disabled] {
       background: var(--hover); color: var(--off); border-color: var(--rule); cursor: not-allowed;
     }
+    .btn[hidden] { display: none; }
     .table-wrap { overflow-x: auto; border-top: 1px solid var(--rule); position: relative; }
     table { border-collapse: collapse; width: 100%; }
     .streams { min-width: 940px; }
@@ -1494,6 +1908,24 @@ _CSS = """
     .dialog-actions { display: flex; justify-content: flex-end; gap: 0.6rem; margin-top: 1.2rem; flex-wrap: wrap; }
     .formerr { margin: 0 0 0.9rem; padding: 0.6rem 0.75rem; border: 1px solid var(--bad); border-left-width: 4px; background: #fbf1f1; border-radius: var(--radius); font-size: 0.9rem; }
     .formerr[hidden] { display: none; }
+    .access-table { min-width: 860px; }
+    .access-table td, .access-table th { vertical-align: top; }
+    .access-table .state { margin: 0 0 0.45rem; display: flex; gap: 0.4rem; align-items: center; flex-wrap: wrap; }
+    .codebox { display: flex; gap: 0.4rem; flex-wrap: wrap; align-items: center; }
+    .codebox input {
+      min-height: 44px; width: 11rem; padding: 0.4rem 0.6rem; border: 1px solid var(--rule-strong);
+      border-radius: var(--radius); background: #fff; color: var(--ink); font: inherit;
+    }
+    .keyactions { display: flex; gap: 0.35rem; flex-wrap: wrap; }
+    .keyout {
+      margin: 0.6rem 0 0.2rem; padding: 0.6rem 0.7rem; border: 1px solid var(--rule-strong);
+      border-radius: var(--radius); background: var(--accent-soft);
+    }
+    .keyout[hidden] { display: none; }
+    .keyonce { margin: 0 0 0.4rem; font-weight: 650; color: var(--ink); }
+    .keyout-row { display: flex; gap: 0.5rem; align-items: center; margin: 0.25rem 0; flex-wrap: wrap; }
+    .keyout-row code { overflow-wrap: anywhere; font-size: 0.78rem; }
+    .keyout-row .btn { min-height: 32px; padding: 0 0.6rem; }
     @media (max-width: 820px) {
       .streams { min-width: 0; }
       .streams thead, .stack thead { display: none; }
@@ -1731,7 +2163,7 @@ _JS = """
     document.getElementById("confirm-title").textContent = kind === "delete" ? "Delete stream" : "Clear per-stream key";
     document.getElementById("confirm-copy").textContent = kind === "delete"
       ? "This removes " + stream.display_name + " (" + id + ") from the database and stops the daemon connecting to that room. Its stored key file is removed too."
-      : "This removes the per-stream key for " + stream.display_name + " (" + id + "). The daemon falls back to the shared EULER_API_KEY, which may not sign for this room.";
+      : "This removes the per-stream key for " + stream.display_name + " (" + id + "). The daemon then pins one of the rotating pool keys to this stream for 24 h.";
     document.getElementById("confirm-word").textContent = id;
     confirmInput.value = "";
     confirmButton.disabled = true;
@@ -1756,7 +2188,7 @@ _JS = """
         flashAndReload("Stream " + confirmTarget + " deleted.");
       } else {
         await api("/api/streams/" + encodeURIComponent(confirmTarget), { method: "PATCH", body: { euler_api_key: "" } });
-        flashAndReload("Per-stream key for " + confirmTarget + " cleared. The daemon now uses the shared key.");
+        flashAndReload("Per-stream key for " + confirmTarget + " cleared. The daemon now uses a pool key.");
       }
     } catch (err) {
       confirmError.textContent = err.message;
@@ -1769,8 +2201,14 @@ _JS = """
   /* --- clicks ----------------------------------------------------------- */
 
   document.addEventListener("click", function (event) {
-    var target = event.target.closest("[data-copy], [data-copy-lines], [data-add-stream], [data-edit-stream], [data-delete-stream], [data-clear-key], [data-reload], [data-close-dialog], [data-toggle-stream], [data-retry], [data-bind-owner], [data-revoke-owner]");
+    var target = event.target.closest("[data-copy], [data-copy-lines], [data-add-stream], [data-edit-stream], [data-delete-stream], [data-clear-key], [data-reload], [data-close-dialog], [data-toggle-stream], [data-retry], [data-bind-owner], [data-revoke-owner], [data-set-code], [data-clear-code], [data-create-key], [data-rotate-key], [data-revoke-key]");
     if (!target) return;
+
+    if (target.hasAttribute("data-set-code")) { setAccessCode(target); return; }
+    if (target.hasAttribute("data-clear-code")) { clearAccessCode(target); return; }
+    if (target.hasAttribute("data-create-key")) { mintOverlayKey(target, "create"); return; }
+    if (target.hasAttribute("data-rotate-key")) { mintOverlayKey(target, "rotate"); return; }
+    if (target.hasAttribute("data-revoke-key")) { revokeOverlayKey(target); return; }
 
     if (target.hasAttribute("data-bind-owner")) { bindOwner(target); return; }
     if (target.hasAttribute("data-revoke-owner")) { revokeOwner(target); return; }
@@ -1848,6 +2286,144 @@ _JS = """
     if (bind) bindOwner(bind);
   });
 
+  /* --- stream access: code, overlay key, policy -------------------------- */
+
+  async function setAccessCode(button) {
+    var id = button.getAttribute("data-set-code");
+    var input = document.getElementById("code-" + id);
+    var code = input ? input.value.trim() : "";
+    if (code.length < 4) {
+      window.alert("A code needs at least 4 characters.");
+      if (input) input.focus();
+      return;
+    }
+    button.disabled = true;
+    try {
+      await api("/api/streams/" + encodeURIComponent(id) + "/access-code", {
+        method: "POST", body: { code: code }
+      });
+      flashAndReload("Access code set for " + id + ". Existing sessions are signed out.");
+    } catch (err) {
+      button.disabled = false;
+      window.alert(err.message);
+    }
+  }
+
+  async function clearAccessCode(button) {
+    var id = button.getAttribute("data-clear-code");
+    if (!window.confirm(button.getAttribute("data-confirm") || "Clear the access code?")) return;
+    button.disabled = true;
+    try {
+      await api("/api/streams/" + encodeURIComponent(id) + "/access-code", { method: "DELETE" });
+      flashAndReload("Access code cleared for " + id + ". The page is open to anyone with the link.");
+    } catch (err) {
+      button.disabled = false;
+      window.alert(err.message);
+    }
+  }
+
+  function showOverlayKey(id, data) {
+    var box = document.getElementById("keyout-" + id);
+    if (!box) return;
+    box.textContent = "";
+    var create = document.querySelector('[data-create-key="' + id + '"]');
+    if (create) create.hidden = true;
+    var rotate = document.querySelector('[data-rotate-key="' + id + '"]');
+    if (rotate) rotate.disabled = false;
+    var revoke = document.querySelector('[data-revoke-key="' + id + '"]');
+    if (revoke) revoke.disabled = false;
+
+    var head = document.createElement("p");
+    head.className = "keyonce";
+    head.textContent = "Copy this now — the key is shown once and cannot be read again.";
+    box.appendChild(head);
+
+    var hub = document.createElement("p");
+    hub.className = "hint";
+    var hubLink = document.createElement("a");
+    hubLink.href = "/overlays/?stream=" + encodeURIComponent(id) + "&k=" + encodeURIComponent(data.key || "");
+    hubLink.textContent = "Open the overlay hub with this key";
+    hub.appendChild(hubLink);
+    box.appendChild(hub);
+
+    [["urls", "Public URLs"], ["local_urls", "LAN plain-HTTP URLs for OBS"]].forEach(function (pair) {
+      var urls = data[pair[0]] || {};
+      var sub = document.createElement("p");
+      sub.className = "hint";
+      sub.textContent = pair[1];
+      box.appendChild(sub);
+      Object.keys(urls).forEach(function (widget) {
+        var row = document.createElement("div");
+        row.className = "keyout-row";
+        var code = document.createElement("code");
+        code.textContent = urls[widget];
+        var copy = document.createElement("button");
+        copy.type = "button";
+        copy.className = "btn btn-quiet";
+        copy.textContent = "copy";
+        copy.setAttribute("aria-label", "Copy the " + widget + " URL");
+        copy.addEventListener("click", function () { copyOne(urls[widget]); });
+        row.appendChild(code);
+        row.appendChild(copy);
+        box.appendChild(row);
+      });
+    });
+    box.hidden = false;
+  }
+
+  async function mintOverlayKey(button, mode) {
+    var id = button.getAttribute(mode === "rotate" ? "data-rotate-key" : "data-create-key");
+    button.disabled = true;
+    try {
+      var data = await api(
+        "/api/streams/" + encodeURIComponent(id) + "/overlay-key" + (mode === "rotate" ? "/rotate" : ""),
+        { method: "POST" }
+      );
+      showOverlayKey(id, data);
+      button.disabled = false;
+      toast(mode === "rotate" ? "Key rotated for " + id + ". The old key stops in five minutes." : "Key created for " + id + ".");
+    } catch (err) {
+      button.disabled = false;
+      window.alert(err.message);
+    }
+  }
+
+  async function revokeOverlayKey(button) {
+    var id = button.getAttribute("data-revoke-key");
+    if (!window.confirm(button.getAttribute("data-confirm") || "Revoke the overlay key?")) return;
+    button.disabled = true;
+    try {
+      await api("/api/streams/" + encodeURIComponent(id) + "/overlay-key", { method: "DELETE" });
+      flashAndReload("Overlay key revoked for " + id + ". Overlays stop working immediately.");
+    } catch (err) {
+      button.disabled = false;
+      window.alert(err.message);
+    }
+  }
+
+  async function togglePolicy(input) {
+    var id = input.getAttribute("data-stream");
+    var field = input.getAttribute("data-policy");
+    var body = {};
+    body[field] = input.checked;
+    input.disabled = true;
+    try {
+      await api("/api/streams/" + encodeURIComponent(id) + "/overlay-policy", {
+        method: "PATCH", body: body
+      });
+      flashAndReload("Policy saved for " + id + ".");
+    } catch (err) {
+      input.checked = !input.checked;
+      input.disabled = false;
+      window.alert(err.message);
+    }
+  }
+
+  document.addEventListener("change", function (event) {
+    var input = event.target;
+    if (input && input.matches && input.matches("[data-policy]")) togglePolicy(input);
+  });
+
   async function toggleStream(id, button) {
     var current = button.getAttribute("aria-checked") === "true";
     var next = !current;
@@ -1882,21 +2458,45 @@ _JS = """
 
   function clearAlert() { alertEl.hidden = true; alertEl.textContent = ""; }
 
-  function chip(label, tone) {
+  var CHIP_KEYS = {
+    "Unknown": "set.chip.unknown", "At cap": "set.chip.at_cap", "Waiting": "set.chip.waiting",
+    "Near cap": "set.chip.near_cap", "Within cap": "set.chip.within_cap"
+  };
+
+  function chip(label, tone, key, vars) {
     var span = document.createElement("span");
     span.className = "chip " + tone;
     var dot = document.createElement("span");
     dot.className = "dot";
     dot.setAttribute("aria-hidden", "true");
     span.appendChild(dot);
-    span.appendChild(document.createTextNode(label));
+    var word = document.createElement("span");
+    if (key) word.setAttribute("data-i18n", key);
+    /* A countdown travels with its number: the server worded the sentence in
+       English, and the browser templates the same words in its own language. */
+    if (vars) word.setAttribute("data-v", JSON.stringify(vars));
+    word.textContent = label;
+    span.appendChild(word);
     return span;
   }
 
-  function setChip(container, label, tone) {
+  /* A budget note is a sentence the server worded in English; its key and its
+   * numbers travel with it so the page can say it in its own language. */
+  function setNote(el, view) {
+    el.textContent = view.note || "";
+    if (view.note_key) {
+      el.setAttribute("data-i18n", view.note_key);
+      if (view.note_vars) el.setAttribute("data-v", JSON.stringify(view.note_vars));
+      else el.removeAttribute("data-v");
+      if (window.TikBoxI18n) window.TikBoxI18n.apply(el.parentNode);
+    }
+  }
+
+  function setChip(container, label, tone, key, vars) {
     if (!container) return;
     container.textContent = "";
-    container.appendChild(chip(label, tone));
+    container.appendChild(chip(label, tone, key, vars));
+    if (key && window.TikBoxI18n) window.TikBoxI18n.apply(container);
   }
 
   function utcClock(epoch) {
@@ -1927,9 +2527,24 @@ _JS = """
       applyDiag(row.id, row.diag);
       var tr = document.querySelector('tr[data-stream-row="' + row.id + '"]');
       if (!tr) { listChanged = true; return; }
-      setChip(tr.querySelector(".js-live"), row.live, row.tone);
+      setChip(tr.querySelector(".js-live"), row.live, row.tone, row.live_key, row.live_vars);
       var event = tr.querySelector(".js-event");
-      if (event) { event.textContent = row.last_event_age; event.title = row.last_event_iso || ""; }
+      if (event) {
+        event.title = row.last_event_iso || "";
+        if (row.last_event_age_key && window.TikBoxI18n) {
+          /* Re-key the cell and let the shared pass format it: the words and
+           * the digits both belong to the page's language, not to the server. */
+          event.setAttribute("data-i18n", row.last_event_age_key);
+          if (row.last_event_age_n === null || row.last_event_age_n === undefined) {
+            event.removeAttribute("data-n");
+          } else {
+            event.setAttribute("data-n", JSON.stringify({ n: row.last_event_age_n }));
+          }
+          window.TikBoxI18n.apply(event.parentNode);
+        } else {
+          event.textContent = row.last_event_age;
+        }
+      }
       var errorCell = tr.querySelector(".js-error");
       if (errorCell) {
         errorCell.textContent = "";
@@ -1955,14 +2570,20 @@ _JS = """
         if (view.used === null || view.used === undefined) {
           if (hasMeter) { window.location.reload(); return; }
           var note = budgetRow.querySelector(".js-budget-note");
-          if (note) note.textContent = view.note || "";
+          if (note) setNote(note, view);
         } else {
           if (!hasMeter) { window.location.reload(); return; }
           text.textContent = "";
           var strong = document.createElement("strong");
           strong.textContent = String(view.used);
           text.appendChild(strong);
-          text.appendChild(document.createTextNode(" of " + view.cap));
+          var ofCap = document.createElement("span");
+          ofCap.setAttribute("data-i18n", "set.budget.of_cap");
+          ofCap.setAttribute("data-v", JSON.stringify({ cap: view.cap }));
+          ofCap.textContent = "of " + view.cap;
+          text.appendChild(document.createTextNode(" "));
+          text.appendChild(ofCap);
+          if (window.TikBoxI18n) window.TikBoxI18n.apply(text);
           var meter = budgetRow.querySelector(".meter");
           if (meter) {
             meter.className = "meter " + view.tone;
@@ -1971,9 +2592,9 @@ _JS = """
             if (fill) fill.style.width = view.pct + "%";
           }
           var noteEl = budgetRow.querySelector(".js-budget-note");
-          if (noteEl) noteEl.textContent = view.note || "";
+          if (noteEl) setNote(noteEl, view);
         }
-        setChip(budgetRow.querySelector(".js-budget-chip"), view.chip || "Unknown", view.tone || "off");
+        setChip(budgetRow.querySelector(".js-budget-chip"), view.chip || "Unknown", view.tone || "off", CHIP_KEYS[view.chip || "Unknown"]);
       }
     });
     streams.forEach(function (s) { if (!seen[s.id]) listChanged = true; });

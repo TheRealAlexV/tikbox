@@ -7,6 +7,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import ValidationError
 
 from . import config
+from . import scoping
+from . import translate as translate_engine
 from .config import (
     HTTP_PORT,
     WS_PORT,
@@ -25,6 +27,7 @@ from .actions_engine import actions_engine
 from .routers import (
     health,
     events,
+    euler,
     simulator,
     auth,
     points,
@@ -40,6 +43,8 @@ from .routers import (
     streams,
     admin_nav,
     stream,
+    exports,
+    translate,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -88,6 +93,7 @@ async def lifespan(app: FastAPI):
         if SONG_TICKER_ENABLED:
             await song_ticker.stop()
             logger.info("Song ticker poller stopped.")
+        await translate_engine.close_session()
         logger.info("TikBox backend shutting down.")
 
 def _docs_urls() -> dict:
@@ -131,6 +137,7 @@ def create_app() -> FastAPI:
     application.include_router(health.router)
     application.include_router(events.router)
     application.include_router(events.page_router)  # operator event log at /events
+    application.include_router(euler.router)  # /api/euler/*, operator-only
     application.include_router(simulator.router)
     application.include_router(auth.router)
     application.include_router(points.router)
@@ -146,6 +153,8 @@ def create_app() -> FastAPI:
     application.include_router(streams.router)
     application.include_router(stream.page_router)  # streamer page at /stream
     application.include_router(stream.api_router)  # /api/my/*, principal-scoped
+    application.include_router(exports.router)  # /api/events/export, /api/revenue
+    application.include_router(translate.router)  # /api/translate, /api/translate/languages
 
     # Overlay pages and their assets have exactly one path: the overlay router.
     # There is deliberately no StaticFiles mount here -- a mount served every
@@ -158,8 +167,28 @@ def create_app() -> FastAPI:
     @application.websocket("/events/ws")
     @application.websocket("/overlay/ws")
     async def websocket_endpoint(websocket: WebSocket):
+        # Tenancy foundation: enforcement is OFF by default so nothing a caller
+        # does today starts failing. With TIKBOX_WS_REQUIRE_SCOPE unset, /ws
+        # accepts every socket and registers it as Scope.ALL -- byte-identical
+        # to the pre-tenancy broadcast. With it on, a socket that presents no
+        # server-verifiable credential is refused before accept().
+        scope = scoping.ALL
+        if config.TIKBOX_WS_REQUIRE_SCOPE:
+            purpose = (
+                scoping.PURPOSE_OVERLAY
+                if websocket.url.path.endswith("/overlay/ws")
+                else scoping.PURPOSE_APP
+            )
+            scope = scoping.resolve_scope(websocket, purpose=purpose)
+            if scope.is_none():
+                logger.warning(
+                    "WebSocket refused: TIKBOX_WS_REQUIRE_SCOPE is on and the "
+                    "upgrade presented no valid stream credential"
+                )
+                await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+                return
         await websocket.accept()
-        await event_bus.register_ws(websocket)
+        await event_bus.register_ws(websocket, scope=scope)
         try:
             while True:
                 data = await websocket.receive_text()

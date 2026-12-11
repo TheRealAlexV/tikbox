@@ -244,6 +244,12 @@ def test_my_routes_never_return_secrets(isolate):
         assert set(row) <= {
             "id", "event_type", "timestamp", "user_id", "username",
             "display_name", "raw_payload", "processed", "stream_id",
+            # Where the row's username came from (roster/frame/history/none):
+            # a viewer-facing field, deliberately whitelisted.
+            "name_source",
+            # Inferred Heart Me state (source: "inferred"); a viewer-facing
+            # field, not a storage internal, so it is whitelisted on purpose.
+            "heart_me",
         }
 
     for body in (summary, stats):

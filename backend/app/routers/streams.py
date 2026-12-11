@@ -19,17 +19,39 @@ import re
 import time
 from contextlib import closing
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel
 
-from .. import config
+from .. import config, streamaccess
 from ..auth import bearer_token, require_operator
 from ..db import get_connection
 from ..gamification import forget_stream
 from .ingest import stream_status
 
 logger = logging.getLogger("tikbox.streams")
+
+#: How long a recorded room id stays "fresh". The connector reports it on every
+#: status frame (~10 s), so a value older than this means no successful connect
+#: for a day -- the stream is off, or the daemon stopped reporting. Kept a
+#: module seam so a test can inject a clock instead of sleeping.
+ROOM_ID_FRESH_SECONDS = 24 * 3600
+
+def _now() -> float:
+    return time.time()
+
+def _room_id_fresh(row, now: float | None = None) -> bool:
+    """True when ``last_room_id`` was recorded within the last 24 h."""
+    stamp = row["last_room_id_at"] if "last_room_id_at" in row.keys() else None
+    if not row["last_room_id"] or stamp is None:
+        return False
+    if now is None:
+        now = _now()
+    try:
+        return 0 <= now - float(stamp) < ROOM_ID_FRESH_SECONDS
+    except (TypeError, ValueError):
+        return False
 
 
 async def require_operator_401(request: Request, authorization: str = Header("")) -> None:
@@ -142,7 +164,23 @@ def _write_key_file(stream_id: str, key: Optional[str]) -> None:
         logger.error("stream %s: could not write key file (%s)", stream_id, exc.__class__.__name__)
 
 
-def _public(row, status: dict) -> dict:
+def _overlay_key_state(stream_id: str):
+    """Latest live overlay key (metadata only) or None.
+
+    The token itself and its hash are never selected: metadata is all the
+    settings page needs to say "2 min ago from 10.100.0.200" or "never used".
+    """
+    with closing(get_connection()) as conn:
+        return conn.execute(
+            "SELECT created_at, last_used_at, last_used_ip "
+            "FROM stream_overlay_keys "
+            "WHERE stream_id = ? AND purpose = 'overlay' AND revoked_at IS NULL "
+            "ORDER BY id DESC LIMIT 1",
+            (stream_id,),
+        ).fetchone()
+
+
+def _public(row, status: dict, overlay_key=None) -> dict:
     """Row -> API shape. ``euler_api_key`` itself never leaves the backend."""
     key = row["euler_api_key"] or ""
     return {
@@ -155,6 +193,20 @@ def _public(row, status: dict) -> dict:
         "sort_order": row["sort_order"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+        "has_access_code": streamaccess.code_is_protected(row["access_code_hash"]),
+        "overlay_key_required": bool(row["overlay_key_required"]),
+        "overlay_local_url": bool(row["overlay_local_url"]),
+        "overlay_key_active": overlay_key is not None,
+        "overlay_key_created_at": overlay_key["created_at"] if overlay_key else None,
+        "overlay_key_last_used_at": overlay_key["last_used_at"] if overlay_key else None,
+        "overlay_key_last_used_ip": overlay_key["last_used_ip"] if overlay_key else None,
+        # The numeric TikTok live room id, learned by the ingest daemon at
+        # connect time and written by the status report. Read-only here: the
+        # backend never invents one, and Euler's details endpoint cannot be
+        # called without it. ``room_id_fresh`` says whether it is less than a
+        # day old, which is the only honest read on "will analytics work".
+        "last_room_id": row["last_room_id"] if "last_room_id" in row.keys() else None,
+        "room_id_fresh": _room_id_fresh(row),
         "status": status,
     }
 
@@ -181,7 +233,14 @@ def list_streams():
     with closing(get_connection()) as conn:
         rows = conn.execute("SELECT * FROM streams ORDER BY sort_order, id").fetchall()
     return {
-        "streams": [_public(row, stream_status.snapshot_one(row["id"])) for row in rows],
+        "streams": [
+            _public(
+                row,
+                stream_status.snapshot_one(row["id"]),
+                _overlay_key_state(row["id"]),
+            )
+            for row in rows
+        ],
         "max_streams": config.TIKBOX_MAX_STREAMS,
     }
 
@@ -417,3 +476,173 @@ def delete_stream_owner(stream_id: str):
     if removed:
         logger.info("stream owner revoked: stream=%s", stream_id)
     return {"stream_id": stream_id, "revoked": bool(removed)}
+
+
+# ---------------------------------------------------------------------------
+# Per-stream access: the static code and the overlay key
+# ---------------------------------------------------------------------------
+#
+# Every route here is ``require_operator`` (router-level) plus the shared CSRF
+# double-submit, because each one changes who can read a stream. No response
+# ever carries a stored hash or an existing token: the only token that leaves
+# this module is the one just minted by create/rotate, and it leaves once.
+
+#: Shortest code accepted. Long enough that a 4-digit guess is not the whole
+#: space; the limiter is the second line of defence, not the only one.
+ACCESS_CODE_MIN = 4
+ACCESS_CODE_MAX = 128
+
+
+class AccessCodeBody(BaseModel):
+    code: str = ""
+
+
+class OverlayPolicyBody(BaseModel):
+    overlay_key_required: Optional[bool] = None
+    overlay_local_url: Optional[bool] = None
+
+
+def _stream_or_404(conn, stream_id: str):
+    row = _fetch(conn, stream_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"stream '{stream_id}' does not exist")
+    return row
+
+
+def _overlay_urls(request: Request, stream_id: str, token: str) -> dict:
+    """Absolute URLs for every widget, public origin and the LAN plain-HTTP one.
+
+    The hub's widget list is the single source of widget names; importing it
+    here (lazily, so router import order cannot cycle) keeps this route from
+    growing its own copy of the list.
+    """
+    try:  # pragma: no cover - import shape is exercised by the hub itself
+        from .overlay import OVERLAY_WIDGETS as widgets
+    except Exception:  # noqa: BLE001 - a missing list must not break minting
+        widgets = ("mostlikes",)
+    origin = str(request.base_url).rstrip("/")
+    # The API binds loopback on the server, so 127.0.0.1 can never work from
+    # the OBS machine. The LAN address is the only plain-HTTP origin offered.
+    local_origin = "http://10.100.0.46"
+    query = quote(stream_id, safe="")
+    key = quote(token, safe="")
+    suffix = f"?stream={query}&k={key}"
+    return {
+        "urls": {w: f"{origin}/overlays/{w}{suffix}" for w in widgets},
+        "local_urls": {w: f"{local_origin}/overlays/{w}{suffix}" for w in widgets},
+    }
+
+
+@router.post("/{stream_id}/access-code")
+def set_access_code(stream_id: str, body: AccessCodeBody):
+    """Set or rotate the static code. Rotating bumps ``code_version``.
+
+    The version bump is what signs out existing sessions: a cookie is minted at
+    the version it verified against, and ``scoping`` refuses a mismatch.
+    """
+    code = (body.code or "").strip()
+    if not (ACCESS_CODE_MIN <= len(code) <= ACCESS_CODE_MAX):
+        raise HTTPException(
+            status_code=400,
+            detail=f"a code must be {ACCESS_CODE_MIN}-{ACCESS_CODE_MAX} characters",
+        )
+    stamp = time.time()
+    with closing(get_connection()) as conn:
+        _stream_or_404(conn, stream_id)
+        conn.execute(
+            "UPDATE streams SET access_code_hash = ?, "
+            "code_version = COALESCE(code_version, 0) + 1, "
+            "access_code_updated_at = ? WHERE id = ?",
+            (streamaccess.hash_code(code), stamp, stream_id),
+        )
+        conn.commit()
+        version = conn.execute(
+            "SELECT code_version FROM streams WHERE id = ?", (stream_id,)
+        ).fetchone()["code_version"]
+    logger.info("stream access code set: stream=%s version=%s", stream_id, version)
+    return {"stream_id": stream_id, "has_access_code": True, "code_version": version}
+
+
+@router.delete("/{stream_id}/access-code")
+def clear_access_code(stream_id: str):
+    stamp = time.time()
+    with closing(get_connection()) as conn:
+        _stream_or_404(conn, stream_id)
+        conn.execute(
+            "UPDATE streams SET access_code_hash = NULL, "
+            "code_version = COALESCE(code_version, 0) + 1, "
+            "access_code_updated_at = ? WHERE id = ?",
+            (stamp, stream_id),
+        )
+        conn.commit()
+        version = conn.execute(
+            "SELECT code_version FROM streams WHERE id = ?", (stream_id,)
+        ).fetchone()["code_version"]
+    logger.info("stream access code cleared: stream=%s version=%s", stream_id, version)
+    return {"stream_id": stream_id, "has_access_code": False, "code_version": version}
+
+
+@router.post("/{stream_id}/overlay-key")
+def create_overlay_key(stream_id: str, request: Request):
+    """Mint the first overlay key. The token appears in this response only."""
+    with closing(get_connection()) as conn:
+        _stream_or_404(conn, stream_id)
+    token = streamaccess.mint_overlay_key(
+        stream_id, created_by=request.headers.get("X-Auth-Request-Email") or "operator"
+    )
+    logger.info("overlay key created: stream=%s", stream_id)
+    return {"stream_id": stream_id, "key": token, **_overlay_urls(request, stream_id, token)}
+
+
+@router.post("/{stream_id}/overlay-key/rotate")
+def rotate_overlay_key(stream_id: str, request: Request):
+    """Replace the key; the old one keeps working through the grace window."""
+    with closing(get_connection()) as conn:
+        _stream_or_404(conn, stream_id)
+    token = streamaccess.rotate_overlay_key(
+        stream_id, created_by=request.headers.get("X-Auth-Request-Email") or "operator"
+    )
+    logger.info("overlay key rotated: stream=%s", stream_id)
+    return {"stream_id": stream_id, "key": token, **_overlay_urls(request, stream_id, token)}
+
+
+@router.delete("/{stream_id}/overlay-key")
+def revoke_overlay_key(stream_id: str):
+    """Kill the key now -- no grace, unlike a rotation."""
+    with closing(get_connection()) as conn:
+        _stream_or_404(conn, stream_id)
+    removed = streamaccess.revoke_overlay_key(stream_id)
+    if removed:
+        logger.info("overlay key revoked: stream=%s", stream_id)
+    return {"stream_id": stream_id, "revoked": bool(removed)}
+
+
+@router.patch("/{stream_id}/overlay-policy")
+def patch_overlay_policy(stream_id: str, body: OverlayPolicyBody):
+    fields = {}
+    if body.overlay_key_required is not None:
+        fields["overlay_key_required"] = 1 if body.overlay_key_required else 0
+    if body.overlay_local_url is not None:
+        fields["overlay_local_url"] = 1 if body.overlay_local_url else 0
+    if not fields:
+        raise HTTPException(status_code=400, detail="nothing to change")
+    assignments = ", ".join(f"{column} = ?" for column in fields)
+    with closing(get_connection()) as conn:
+        _stream_or_404(conn, stream_id)
+        conn.execute(
+            f"UPDATE streams SET {assignments}, updated_at = ? WHERE id = ?",
+            (*fields.values(), time.time(), stream_id),
+        )
+        conn.commit()
+        row = _fetch(conn, stream_id)
+    logger.info(
+        "overlay policy updated: stream=%s key_required=%s local_url=%s",
+        stream_id,
+        bool(row["overlay_key_required"]),
+        bool(row["overlay_local_url"]),
+    )
+    return {
+        "stream_id": stream_id,
+        "overlay_key_required": bool(row["overlay_key_required"]),
+        "overlay_local_url": bool(row["overlay_local_url"]),
+    }

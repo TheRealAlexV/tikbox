@@ -184,6 +184,9 @@ def init_db(db_path: str = DB_PATH) -> None:
                 user_id TEXT,
                 username TEXT,
                 display_name TEXT,
+                to_user_id TEXT,
+                to_username TEXT,
+                to_display_name TEXT,
                 raw_payload TEXT,
                 processed INTEGER DEFAULT 0,
                 is_simulated INTEGER DEFAULT 0
@@ -211,6 +214,22 @@ def init_db(db_path: str = DB_PATH) -> None:
                 "ALTER TABLE events ADD COLUMN stream_id TEXT NOT NULL DEFAULT 'default'"
             )
 
+        # events.to_user_id / to_username / to_display_name: who a gift was
+        # addressed to. The daemon only started sending these once proto v3's
+        # `toUser` was lifted (vendor Patch 5), so every existing gift row stays
+        # NULL. That is the honest value: the recipient was never recorded, and
+        # backfilling the sender here would silently misattribute guest gifts.
+        # No index: the only recipient read today is a windowed GROUP BY over
+        # COALESCE(to_user_id, to_username), already served by
+        # idx_events_stream_type_time. A (stream_id, to_user_id) index would be
+        # written on every gift and read by nothing.
+        recipient_cols = {
+            row[1] for row in cursor.execute("PRAGMA table_info(events)").fetchall()
+        }
+        for column in ("to_user_id", "to_username", "to_display_name"):
+            if column not in recipient_cols:
+                cursor.execute(f"ALTER TABLE events ADD COLUMN {column} TEXT")
+
         # events indexes for the windowed reads: /api/overlay/event-summary
         # filters on (stream_id, timestamp) for totals and viewers, and on
         # (stream_id, event_type, timestamp) for the gift and chatter tables.
@@ -236,6 +255,15 @@ def init_db(db_path: str = DB_PATH) -> None:
         cursor.execute(
             "CREATE INDEX IF NOT EXISTS idx_events_stream_time_id "
             "ON events (stream_id, timestamp, id)"
+        )
+        # Read-time name resolution looks up the names already stored for a
+        # page's user_ids (WHERE user_id IN (...) AND username <> ''). This
+        # index makes that one batched query an index seek per uid instead of a
+        # scan of a table that has no TTL. IF NOT EXISTS, so an existing DB
+        # gains it on the next start.
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_events_user_name "
+            "ON events (user_id, username)"
         )
 
         # Schema version, so the next migration can read where it is instead of
@@ -272,6 +300,71 @@ def init_db(db_path: str = DB_PATH) -> None:
         cursor.execute(
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_streams_streamer_handle "
             "ON streams(streamer_handle)"
+        )
+
+        # --- Tenancy columns -------------------------------------------------
+        # Added with the ALTER-ADD probe every earlier column uses, so a DB
+        # created before tenancy opens cleanly and keeps every row. The defaults
+        # are the pre-tenancy truth: no code, code_version 0 (nothing can match
+        # a signed cookie), and overlay keys not required.
+        stream_cols = _table_columns(conn, "streams") or []
+        for column, ddl in (
+            ("access_code_hash", "TEXT"),
+            ("code_version", "INTEGER NOT NULL DEFAULT 0"),
+            ("access_code_updated_at", "REAL"),
+            ("overlay_key_required", "INTEGER NOT NULL DEFAULT 0"),
+            ("overlay_local_url", "INTEGER NOT NULL DEFAULT 0"),
+            # The numeric TikTok live room id the connector learns at connect
+            # time. Nullable: a stream never connected (or connected before
+            # this column existed) has none, and Euler's details endpoint
+            # cannot be called without it. ``last_room_id_at`` stamps the
+            # change so the API can report freshness, and is written by the
+            # same UPDATE (never on a repeat report).
+            ("last_room_id", "TEXT"),
+            ("last_room_id_at", "REAL"),
+        ):
+            if column not in stream_cols:
+                cursor.execute(f"ALTER TABLE streams ADD COLUMN {column} {ddl}")
+
+        # Overlay keys are hashed, never stored in clear and never in a cookie.
+        # token_sha256 is UNIQUE so one token can never name two streams; the
+        # previous_* pair is the rotation grace window (an overlay that reloads
+        # mid-rotation still works until previous_valid_until).
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS stream_overlay_keys (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                stream_id TEXT NOT NULL,
+                token_sha256 TEXT NOT NULL UNIQUE,
+                purpose TEXT NOT NULL DEFAULT 'overlay',
+                created_at REAL NOT NULL,
+                created_by TEXT,
+                revoked_at REAL,
+                previous_token_sha256 TEXT,
+                previous_valid_until REAL,
+                last_used_at REAL,
+                last_used_ip TEXT,
+                last_used_ua TEXT
+            );
+        """)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_stream_overlay_keys_stream "
+            "ON stream_overlay_keys (stream_id)"
+        )
+
+        # Failed streamcode attempts. SQLite-backed so the limiter survives a
+        # restart and needs no in-process state to be correct. Rows older than
+        # the window are pruned on write, so the table stays small.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS stream_access_failures (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope TEXT NOT NULL,
+                ident TEXT NOT NULL,
+                at REAL NOT NULL
+            );
+        """)
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_stream_access_failures_lookup "
+            "ON stream_access_failures (scope, ident, at)"
         )
 
         # Stream ownership is an ACL, not a `streams` column. Two reasons:
@@ -436,6 +529,14 @@ def init_db(db_path: str = DB_PATH) -> None:
             "CREATE INDEX IF NOT EXISTS idx_arrivals_source_time "
             "ON stream_arrivals (source, timestamp)"
         )
+
+        # Inferred Heart Me state: one row per (stream, viewer) who has sent the
+        # Heart Me gift. Inferred from our own gift history, never from TikTok
+        # (nothing on the wire states "heart available today"); the DDL and the
+        # reasoning live together in heart_me.py.
+        from .heart_me import init_schema as _init_heart_me_schema
+
+        _init_heart_me_schema(cursor)
 
         # Song Requests
         cursor.execute("""
@@ -704,6 +805,38 @@ def record_arrival_in_db(frame: dict) -> bool:
         conn.commit()
     return True
 
+
+# -------------------------------------------------------------
+# The numeric live room id, learned by the connector at connect time
+# -------------------------------------------------------------
+
+def record_room_id_in_db(stream_id: str, room_id, now: float | None = None) -> bool:
+    """Persist ``streams.last_room_id`` but only when the value changed.
+
+    The ingest daemon reports its room id on every status frame (about every
+    10 s), so a plain UPDATE would rewrite the row forever and move nothing.
+    The WHERE clause makes a repeat report a zero-row statement, which is the
+    only honest answer to "did this change?"; ``True`` means this call wrote.
+
+    Returns False for a missing/blank room id or an unknown stream: a status
+    frame that did not connect yet carries no room, and stamping ``''`` would
+    look like a recorded id to every later read.
+    """
+    if room_id is None:
+        return False
+    room_id = str(room_id).strip()
+    if not room_id:
+        return False
+    if now is None:
+        now = time.time()
+    with get_connection() as conn:
+        cursor = conn.execute(
+            "UPDATE streams SET last_room_id = ?, last_room_id_at = ? "
+            "WHERE id = ? AND (last_room_id IS NULL OR last_room_id <> ?)",
+            (room_id, float(now), str(stream_id), room_id),
+        )
+        conn.commit()
+        return cursor.rowcount == 1
 
 def fetch_arrivals(stream_id: str | None, since: float, until: float) -> list[dict]:
     """Every arrival row in ``[since, until]`` for one stream, oldest first.

@@ -1,5 +1,5 @@
-from fastapi import APIRouter, HTTPException, Query, Response
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from pathlib import Path
 from typing import List, Optional
 import base64
@@ -7,8 +7,10 @@ import binascii
 import json
 import re
 import time
-from .. import config
+from .. import config, scoping
 from ..db import get_connection, fetch_arrivals
+from ..heart_me import fetch_states, state_for
+from ..names import resolve_page_names
 from ..models import TikTokEvent
 
 # events.stream_id is NOT NULL DEFAULT 'default' (see the db.py migration), so a
@@ -25,8 +27,24 @@ EVENTS_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "events.html"
 page_router = APIRouter(tags=["events"])
 
 # Every event type the contract names, in contract order. by_type always carries
-# all seven keys, including the zeros, so a client can sum the toggles it has on.
-_EVENT_TYPES = ("chat", "gift", "like", "follow", "subscribe", "share", "join")
+# all eleven keys, including the zeros, so a client can sum the toggles it has on.
+_EVENT_TYPES = (
+    "chat",
+    "gift",
+    "like",
+    "follow",
+    "subscribe",
+    "share",
+    "join",
+    # Co-host and multi-guest box. Emitted by the ingest daemon from the link
+    # layer (WebcastLinkLayerMessage / WebcastLinkMicLayoutStateMessage); see
+    # ingest/src/link_events.js for which of them are observed and which are
+    # inferred from a roster diff.
+    "guest_join",
+    "guest_leave",
+    "cohost_start",
+    "cohost_end",
+)
 
 _MAX_LIMIT = 200
 _DEFAULT_LIMIT = 50
@@ -474,11 +492,90 @@ def _resolve_window(filters, now: float) -> bool:
 
 
 @page_router.get("/events", response_class=HTMLResponse, include_in_schema=False)
-async def event_log_page():
-    """Serve the log page; the data it shows comes from /api/events and /ws."""
+async def event_log_page(request: Request):
+    """Serve the log page; the data it shows comes from /api/events and /ws.
+
+    A scoped caller gets the same page with its own stream pinned: the switcher
+    is hidden and the initial state is the stream the scope names, never the
+    first enabled stream. An operator, or an unscoped caller while
+    ``TIKBOX_REQUIRE_SCOPE`` is off, gets the file untouched -- today's page.
+    """
     if not EVENTS_PAGE.is_file():
         raise HTTPException(status_code=404, detail="event log page is missing")
+    scope = scoping.resolve_scope(request, purpose=scoping.PURPOSE_APP)
+    if scope.is_none() and config.TIKBOX_REQUIRE_SCOPE:
+        # Same landing a JSON route's 401 sends a browser to: the login redirect.
+        return RedirectResponse("/stream/login?next=/events", status_code=302)
+    if scope.is_stream():
+        return HTMLResponse(
+            _pinned_page(scope.stream_id), headers={"Cache-Control": "no-store"}
+        )
     return FileResponse(EVENTS_PAGE, headers={"Cache-Control": "no-store"})
+
+
+#: Hides the stream picker when the page is pinned; both nodes are matched by
+#: the markup events.html already ships (see the picker block in that file).
+_PIN_STYLE = '<style>#stream,label[for="stream"]{display:none !important}</style>'
+
+
+def _pinned_page(stream_id: str) -> str:
+    """``events.html`` with the stream pre-pinned and the switcher hidden.
+
+    The page takes its initial stream from ``location.search`` (see the inline
+    script), so pinning means replacing the URL *before* that script runs. No
+    frontend edit and no second template that could drift: the served file is
+    the one in the repo, plus one style block and one small script. A scoped
+    caller cannot widen it either, because /api/events refuses ``?stream=``
+    other than its own for the same scope.
+    """
+    text = EVENTS_PAGE.read_text(encoding="utf-8")
+    pin = (
+        _PIN_STYLE
+        + "<script>(function(){var id="
+        + json.dumps(stream_id)
+        + ";try{var u=new URL(location.href);u.searchParams.set('stream',id);"
+        "history.replaceState(null,'',u.toString());}catch(e){}})();</script>"
+    )
+    return text.replace("</head>", pin + "</head>", 1)
+
+
+def _read_scope(request: Request):
+    """Resolve the caller's read scope for every ``/api/events`` route.
+
+    ``TIKBOX_REQUIRE_SCOPE`` off (the default) means **no new refusals** for a
+    caller with no credential -- never "no filtering": the scope is still
+    resolved and still used to narrow (see :func:`_scoped_stream`), so a code
+    session already reads only its stream. It only means that an anonymous
+    request keeps exactly today's answer.
+
+    An overlay **key** is a different case and is refused in both modes: these
+    routes are the operator event log, and a key is not a credential for it
+    (the same rule ``exports.py`` applies). The key still verifies under the
+    overlay purpose, so a non-NONE scope there means "a valid key was sent".
+    """
+    scope = scoping.resolve_scope(request, purpose=scoping.PURPOSE_APP)
+    if not scope.is_none():
+        return scope
+    if not scoping.resolve_scope(request, purpose=scoping.PURPOSE_OVERLAY).is_none():
+        raise HTTPException(
+            status_code=403, detail="An overlay key may not read the event log"
+        )
+    if config.TIKBOX_REQUIRE_SCOPE:
+        raise HTTPException(status_code=401, detail="login required")
+    return scope
+
+
+def _scoped_stream(scope, requested: Optional[str]) -> Optional[str]:
+    """``requested`` narrowed to ``scope``; ``None`` stays "every stream".
+
+    An ALL scope (operator) keeps today's meaning exactly. A stream scope is
+    applied through :func:`scoping.apply`, which answers 403 -- never a silent
+    fallback -- when the caller asks for a stream it does not own.
+    """
+    if scope.is_stream():
+        return scoping.apply(scope, requested)
+    return requested
+
 
 
 # NOTE: this GET is intentionally unauthenticated. It is read-only, exposes no
@@ -488,6 +585,7 @@ async def event_log_page():
 @router.get("", response_model=List[dict])
 async def list_events(
     response: Response,
+    request: Request = None,
     stream: Optional[str] = Query(None, description="Limit to one stream; omit for all streams"),
     event_type: Optional[List[str]] = Query(None, description="Repeatable or comma-separated"),
     user_id: Optional[str] = Query(None, description="Exact user id"),
@@ -510,6 +608,8 @@ async def list_events(
 ):
     """Filtered event feed. The body stays a bare array; the next page's cursor
     rides in ``X-Next-Cursor``."""
+    if request is not None:  # the streamer page calls this directly, already
+        stream = _scoped_stream(_read_scope(request), stream)  # narrowed by principal
     filters = _parse_filters(
         stream=stream, event_type=event_type, user_id=user_id, user=user, q=q,
         gift=gift, min_diamonds=min_diamonds, max_diamonds=max_diamonds,
@@ -554,6 +654,12 @@ async def list_events(
         result = []
         for row in rows:
             raw = _safe_payload(row["raw_payload"])
+            stored_source = None
+            if isinstance(raw, dict):
+                data = raw.get("data")
+                if isinstance(data, dict):
+                    stored_source = data.get("name_source")
+            named = bool((row["username"] or "").strip())
             result.append({
                 "id": row["id"],
                 "event_type": row["event_type"],
@@ -563,10 +669,28 @@ async def list_events(
                 "display_name": row["display_name"],
                 "raw_payload": raw,
                 "processed": bool(row["processed"]),
-                "stream_id": row["stream_id"]
+                "stream_id": row["stream_id"],
+                # Where the name on this row came from. The daemon writes
+                # `roster`/`frame` into data.name_source; `history` is filled
+                # by resolve_page_names below; `none` means genuinely
+                # nameless. Never a guess.
+                "name_source": (
+                    stored_source
+                    or ("frame" if named else "none")
+                ),
             })
         if next_cursor is not None:
             response.headers["X-Next-Cursor"] = next_cursor
+        # Fill empty usernames from names we already store for that uid. One
+        # batched query for the whole page, never one per row; a row that stays
+        # nameless is still emitted with name_source "none".
+        resolve_page_names(conn, result)
+        # One batched lookup for the whole page, not one per row. The state is
+        # OUR inference from this stream's gift history (source: "inferred"),
+        # never TikTok's own "heart available" flag -- the wire has no such flag.
+        states = fetch_states(conn, filters["stream"], [row["user_id"] for row in rows])
+        for item in result:
+            item["heart_me"] = state_for(states, item["user_id"])
         return result
     finally:
         conn.close()
@@ -574,6 +698,7 @@ async def list_events(
 
 @router.get("/stats")
 async def events_stats(
+    request: Request = None,
     stream: Optional[str] = Query(None),
     event_type: Optional[List[str]] = Query(None),
     user_id: Optional[str] = Query(None),
@@ -595,8 +720,10 @@ async def events_stats(
 
     Shares ``build_where`` with ``list_events`` so a count here and a row there
     can never describe different sets. ``total`` is the sum of ``by_type`` so the
-    seven keys and the headline always agree.
+    keys and the headline always agree.
     """
+    if request is not None:  # the streamer page calls this directly, already
+        stream = _scoped_stream(_read_scope(request), stream)  # narrowed by principal
     filters = _parse_filters(
         stream=stream, event_type=event_type, user_id=user_id, user=user, q=q,
         gift=gift, min_diamonds=min_diamonds, max_diamonds=max_diamonds,
@@ -672,6 +799,7 @@ async def events_stats(
 # pricing diamonds in the browser is how two clients end up disagreeing.
 @router.get("/gifts")
 async def events_gifts(
+    request: Request = None,
     stream: Optional[str] = Query(None, description="Limit to one stream; omit for all streams"),
     event_type: Optional[List[str]] = Query(None, description="Validated, then forced to gift"),
     user_id: Optional[str] = Query(None, description="Exact user id"),
@@ -731,6 +859,8 @@ async def events_gifts(
     # this route answers for gifts only.
     _parse_event_types(event_type)
 
+    if request is not None:
+        stream = _scoped_stream(_read_scope(request), stream)
     filters = _parse_filters(
         stream=stream, event_type=["gift"], user_id=user_id, user=user, q=None,
         gift=gift, min_diamonds=min_diamonds, max_diamonds=max_diamonds,
@@ -886,6 +1016,7 @@ async def events_gifts(
 
 @router.get("/arrivals")
 def get_arrivals(
+    request: Request = None,
     stream: Optional[str] = Query(None, description="Limit to one stream; omit for all streams"),
     since: Optional[str] = Query(None, description="Window start, epoch seconds"),
     until: Optional[str] = Query(None, description="Window end, epoch seconds (clamped to now)"),
@@ -906,7 +1037,10 @@ def get_arrivals(
     means the same thing to a reader. Neither is guessed into a label, and the
     ``unknown`` row stays in ``by_source`` so the summary and the table agree.
     """
-    window = _parse_arrival_window(stream, since, until, last)
+    window = _parse_arrival_window(
+        _scoped_stream(_read_scope(request), stream) if request is not None else stream,
+        since, until, last,
+    )
     rows = fetch_arrivals(window["stream"], window["since"], window["until"])
 
     total = len(rows)

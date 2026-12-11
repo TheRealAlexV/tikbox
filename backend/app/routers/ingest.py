@@ -7,10 +7,15 @@ which explains the reasoning). This endpoint exists so the operator key can
 *show* the live state instead of pretending to control a process it cannot.
 """
 
+import logging
+
 from fastapi import APIRouter, Depends, Header, HTTPException
 
 from ..auth import bearer_token, require_admin, verify_ingest_token
+from ..db import record_room_id_in_db
 from ..ingest_monitor import ingest_monitor
+
+logger = logging.getLogger("tikbox.ingest.routes")
 
 router = APIRouter(prefix="/api/ingest", tags=["ingest"])
 
@@ -134,6 +139,10 @@ COUNTER_FIELDS = (
     "switches_today",
     "pool_attempts_hour",
     "pool_ceiling",
+    # Device handshake refusals (TikTok `handshake-msg: DEVICE_BLOCKED`). Kept
+    # out of the attempt budget and out of attempts_wasted on the daemon, so this
+    # counter is the only place they are visible.
+    "device_blocked_today",
 )
 
 
@@ -161,6 +170,20 @@ class StreamStatusRegistry:
             entry = self._reports.setdefault(str(row["id"]), {})
             entry["state"] = str(row.get("state") or "unknown")[:32]
             entry["last_error"] = str(row["last_error"])[:300] if row.get("last_error") else None
+            # The numeric room id the daemon learned at connect time. Reported
+            # on every status frame, but the DB write happens only when the
+            # value differs (``record_room_id_in_db``), not every 10 s. A
+            # frame that has not connected yet carries none, so it leaves both
+            # the report and the stored id untouched.
+            room_id = row.get("room_id")
+            entry["room_id"] = str(room_id)[:32] if room_id not in (None, "") else None
+            if entry["room_id"]:
+                try:
+                    record_room_id_in_db(str(row["id"]), entry["room_id"])
+                except Exception as exc:  # noqa: BLE001 - a write must not drop the frame
+                    logger.warning(
+                        "room id write failed for stream %s: %s", row["id"], exc
+                    )
             used = row.get("attempts_used_today")
             entry["attempts_used_today"] = int(used) if isinstance(used, (int, float)) else None
             # The cap the daemon actually enforced, so the page cannot print
@@ -203,6 +226,21 @@ class StreamStatusRegistry:
                 int(keys_available) if isinstance(keys_available, (int, float)) and keys_available >= 0 else None
             )
             entry["key_id"] = str(row["key_id"])[:32] if row.get("key_id") else None
+            # When that pin started and how long it has held. The daemon logs
+            # "pinned for 24 h" while the status said nothing, so the page could
+            # only repeat the claim. ``key_pinned_at`` is epochs-ms on the wire
+            # (like ``next_allowed_at``); the frame already carries the age in
+            # seconds, and both are kept so a reader needs no clock of its own.
+            pinned_at = row.get("key_pinned_at")
+            entry["key_pinned_at"] = (
+                float(pinned_at) / 1000.0
+                if isinstance(pinned_at, (int, float))
+                and not isinstance(pinned_at, bool)
+                and pinned_at > 0
+                else None
+            )
+            pin_age = _as_int(row.get("key_pin_age_s"))
+            entry["key_pin_age_s"] = pin_age if isinstance(pin_age, int) and pin_age >= 0 else None
             # Attempts that ended in a failure classification (not_live, auth,
             # rate_limited, unknown) rather than in a connection. Derived by the
             # daemon from its per-class failure counters; see connector
@@ -315,6 +353,11 @@ class StreamStatusRegistry:
             # many it can walk, how many have capacity right now. Optional for
             # an older daemon (None), so the page can say "no pool report".
             "key_id": row.get("key_id"),
+            # The pin behind that id: when it started (epoch seconds) and how
+            # long it has held. None on an older daemon, or when the stream has
+            # no pin yet; the page must not invent a countdown from nothing.
+            "key_pinned_at": row.get("key_pinned_at"),
+            "key_pin_age_s": row.get("key_pin_age_s"),
             "keys_total": row.get("keys_total"),
             "keys_available": row.get("keys_available"),
             # Attempts that ended in a failure class instead of a connection.
