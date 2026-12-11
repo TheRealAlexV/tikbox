@@ -603,6 +603,20 @@ def test_routes_require_the_same_session_as_the_events_page(monkeypatch):
         assert unauthenticated.get("/api/events").status_code == 401
 
 
+def test_gifts_page_follows_the_events_session_gate_not_the_scope_flag(monkeypatch):
+    """Production sets only ``TIKBOX_EVENTS_REQUIRE_SESSION``; the page must
+    still send an anonymous visitor to the login, exactly as ``/events`` does.
+    A gate that read the raw ``TIKBOX_REQUIRE_SCOPE`` flag leaked the page."""
+    monkeypatch.setattr(config, "TIKBOX_REQUIRE_SCOPE", False, raising=False)
+    monkeypatch.setattr(config, "TIKBOX_EVENTS_REQUIRE_SESSION", True, raising=False)
+    with TestClient(app) as unauthenticated:
+        events = unauthenticated.get("/events", follow_redirects=False)
+        gifts = unauthenticated.get("/gifts", follow_redirects=False)
+        assert events.status_code == 302, events.status_code
+        assert gifts.status_code == 302, gifts.status_code
+        assert gifts.headers["location"] == "/stream/login?next=/gifts"
+
+
 def test_empty_stream_does_not_error_for_summary_or_ledger(client):
     for path in ("/api/gifts/summary", "/api/gifts/ledger"):
         response = client.get(path, params={"stream": EMPTY_STREAM})

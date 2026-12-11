@@ -525,13 +525,16 @@ async def gifts_page(request: Request):
 
     The gate is ``event_log_page``'s, line for line: a scoped caller gets the
     page with their stream pinned and the switcher hidden, an operator or an
-    unscoped caller (while ``TIKBOX_REQUIRE_SCOPE`` is off) gets the file, and
-    an anonymous caller while it is on is sent to the login.
+    unscoped caller (while the session gate is off) gets the file, and an
+    anonymous caller while it is on is sent to the login. ``events_require_session``
+    -- not the raw ``TIKBOX_REQUIRE_SCOPE`` flag -- so this page follows the same
+    boundary as ``/events`` when only ``TIKBOX_EVENTS_REQUIRE_SESSION`` is set,
+    which is the shape production runs.
     """
     if not GIFTS_PAGE.is_file():
         raise HTTPException(status_code=404, detail="gift accounting page is missing")
     scope = scoping.resolve_scope(request, purpose=scoping.PURPOSE_APP)
-    if scope.is_none() and config.TIKBOX_REQUIRE_SCOPE:
+    if scope.is_none() and config.events_require_session():
         return RedirectResponse("/stream/login?next=/gifts", status_code=302)
     if scope.is_stream():
         return HTMLResponse(
