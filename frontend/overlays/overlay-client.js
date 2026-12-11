@@ -462,6 +462,146 @@ const TikBoxSafe = {
   setAvatar
 };
 
+/**
+ * Self-refresh on deploy.
+ *
+ * OBS's ``restart_when_active`` is dead code for obs-browser with
+ * ``shutdown: false``: the CEF document survives a scene switch, so nothing
+ * ever asks the page for new bytes and a deploy stays invisible until someone
+ * refreshes the cache by hand. ``shutdown: true`` fixes that by blanking the
+ * overlay for 1-2 s on every scene switch, which the operator would notice.
+ *
+ * So the document checks for itself. The server stamps this constant with the
+ * id of the build it is serving (see ``/overlays/build.json``); every page
+ * reloads once when that endpoint reports a different id, and does nothing at
+ * all when it does not. A failed check is silently ignored: a deploy opportunity
+ * missed is recoverable, a reload triggered by a broken endpoint is not.
+ */
+const TB_BUILD = "__TB_BUILD__";
+const TB_BUILD_POLL_MS = 60000;
+const TB_BUILD_FIRST_CHECK_MS = 5000;
+
+/**
+ * Start watching for a new build. Returns a handle with ``check`` and ``stop``,
+ * or null outside a browser. All timers, fetch, document and location are
+ * injectable so the behaviour is proven in Node without a browser.
+ */
+function startBuildWatch(options) {
+  const opts = options || {};
+  const win = opts.window || (typeof window !== 'undefined' ? window : null);
+  const fetchImpl = opts.fetch || (typeof fetch === 'function' ? fetch : null);
+  if (!win || !fetchImpl) return null;
+
+  const doc = opts.document || win.document || null;
+  const endpoint = opts.endpoint || '/overlays/build.json';
+  const intervalMs = opts.intervalMs == null ? TB_BUILD_POLL_MS : opts.intervalMs;
+  const firstCheckMs = opts.firstCheckMs == null ? TB_BUILD_FIRST_CHECK_MS : opts.firstCheckMs;
+  const setTimer = opts.setTimeout || (win.setTimeout ? win.setTimeout.bind(win) : null);
+  const setRepeating = opts.setInterval || (win.setInterval ? win.setInterval.bind(win) : null);
+  const clearTimer = opts.clearTimeout || (win.clearTimeout ? win.clearTimeout.bind(win) : null);
+  const clearRepeating = opts.clearInterval || (win.clearInterval ? win.clearInterval.bind(win) : null);
+
+  // The id the document was served with. The placeholder survives only when
+  // this file is read straight off disk (tests, file://), never when served.
+  const injected = opts.build == null ? TB_BUILD : String(opts.build);
+  let baseline = injected && injected.indexOf('__TB_BUILD__') === -1 ? injected : null;
+  let timerFirst = null;
+  let timerRepeat = null;
+
+  const isVisible = () => !doc || doc.visibilityState === undefined || doc.visibilityState === 'visible';
+
+  function handledBefore(build) {
+    try {
+      return !!(win.sessionStorage && win.sessionStorage.getItem('tikbox:build-reloaded') === build);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function markHandled(build) {
+    try {
+      if (win.sessionStorage) win.sessionStorage.setItem('tikbox:build-reloaded', build);
+    } catch (e) {
+      // Storage can be blocked; the in-page baseline still prevents a loop.
+    }
+  }
+
+  function stop() {
+    if (timerFirst !== null && clearTimer) clearTimer(timerFirst);
+    if (timerRepeat !== null && clearRepeating) clearRepeating(timerRepeat);
+    timerFirst = null;
+    timerRepeat = null;
+  }
+
+  function onBuild(build) {
+    if (build === baseline) return;
+    if (baseline === null) {
+      // Served unstamped (plain file): adopt the first answer as the baseline,
+      // so an unknown start can never cause a reload.
+      baseline = build;
+      return;
+    }
+    if (!isVisible()) return; // the next poll while visible picks it up
+    if (handledBefore(build)) {
+      // This page already reloaded for this build and came back with a stale
+      // script from cache: never reload a second time for the same id.
+      baseline = build;
+      return;
+    }
+    markHandled(build);
+    baseline = build;
+
+    let cancelled = false;
+    try {
+      let event = null;
+      if (typeof win.CustomEvent === 'function') {
+        event = new win.CustomEvent('tikbox:build-changed', {
+          detail: { build },
+          cancelable: true,
+        });
+      } else if (typeof win.Event === 'function') {
+        event = new win.Event('tikbox:build-changed', { cancelable: true });
+      }
+      if (event) cancelled = win.dispatchEvent(event) === false;
+    } catch (e) {
+      // A page that cannot dispatch still gets the reload below.
+    }
+    if (!cancelled && win.location && typeof win.location.reload === 'function') {
+      win.location.reload();
+    }
+  }
+
+  function check() {
+    let pending;
+    try {
+      pending = fetchImpl(endpoint, { cache: 'no-store' });
+    } catch (e) {
+      return; // fail soft: a throwing fetch is just a missed check
+    }
+    if (!pending || typeof pending.then !== 'function') return;
+    pending
+      .then((response) => (response && response.ok ? response.json() : null))
+      .then((data) => {
+        if (!data || typeof data.build !== 'string' || !data.build) return;
+        onBuild(data.build);
+      })
+      .catch(() => {
+        // fail soft: 500s, offline, malformed JSON all mean "do nothing"
+      });
+  }
+
+  if (setTimer) timerFirst = setTimer(check, firstCheckMs);
+  if (setRepeating) timerRepeat = setRepeating(check, intervalMs);
+
+  return {
+    check,
+    stop,
+    get baseline() {
+      return baseline;
+    },
+  };
+}
+
 if (typeof window !== 'undefined') {
   window.TikBoxOverlay = TikBoxOverlay;
   window.TikBoxSafe = TikBoxSafe;
@@ -470,6 +610,9 @@ if (typeof window !== 'undefined') {
   window.readStreamScope = readStreamScope;
   window.acceptsStreamFrame = acceptsStreamFrame;
   window.giftDiamonds = giftDiamonds;
+  window.startBuildWatch = startBuildWatch;
+  // Every widget page opts in here; no per-page markup and no visual change.
+  if (typeof document !== 'undefined' && typeof fetch === 'function') startBuildWatch();
 }
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
@@ -483,5 +626,8 @@ if (typeof module !== 'undefined' && module.exports) {
     readStreamScope,
     acceptsStreamFrame,
     giftDiamonds,
+    startBuildWatch,
+    TB_BUILD_POLL_MS,
+    TB_BUILD_FIRST_CHECK_MS,
   };
 }

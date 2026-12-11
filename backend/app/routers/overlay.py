@@ -1,10 +1,11 @@
 import html
 import os
+import subprocess
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, Depends, Query
-from fastapi.responses import HTMLResponse, FileResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, Response, HTMLResponse, FileResponse, PlainTextResponse
 from pydantic import BaseModel
 from ..auth import require_admin
 from ..models import OverlaySettings
@@ -36,6 +37,38 @@ ASSET_SUFFIXES = {
     ".woff",
     ".woff2",
 }
+
+#: Token the served copy of overlay-client.js holds instead of a literal build
+#: id. Replaced per request below, so the page starts life knowing exactly which
+#: build its script came from.
+OVERLAY_CLIENT_BUILD_PLACEHOLDER = '"__TB_BUILD__"'
+
+
+def _git_short_sha() -> str:
+    """Short HEAD sha, or ``nogit`` when the build tree has no git.
+
+    The Docker image may be built from a context without ``.git``; the boot
+    timestamp that follows still gives that case a changing id, because a
+    restart is the only way a code change could land there.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(BASE_DIR), "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=2,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "nogit"
+    sha = result.stdout.strip()
+    return sha if result.returncode == 0 and sha else "nogit"
+
+
+#: Identity of the code THIS process is serving. Computed once at import: it
+#: changes on a redeploy (new sha) and on a restart (new boot second), and the
+#: overlays reload when it differs from the id their document was served with.
+BOOT_TIME = time.time()
+BUILD_ID = f"{_git_short_sha()}-{int(BOOT_TIME)}"
 
 # Create router for both API settings and Overlay HTML views
 router = APIRouter(tags=["overlay"])
@@ -654,6 +687,21 @@ OVERLAY_WIDGETS = [
     "mostcomments"
 ]
 
+@router.get("/overlays/build.json")
+async def overlay_build_id():
+    """The build id the overlays poll to notice a deploy without OBS's help.
+
+    ``no-store`` on both sides: the answer must never be cached, or a deploy
+    would be invisible exactly like it is with ``restart_when_active`` and
+    ``shutdown: false``. Declared before ``/overlays/{widget_name}`` so the
+    parameter route cannot swallow it.
+    """
+    return JSONResponse(
+        {"build": BUILD_ID},
+        headers={"Cache-Control": "no-store, max-age=0", "Pragma": "no-cache"},
+    )
+
+
 @router.get("/overlays/{widget_name}", response_class=HTMLResponse)
 @router.get("/overlays/{widget_name}.html", response_class=HTMLResponse)
 async def render_overlay(
@@ -666,6 +714,19 @@ async def render_overlay(
     # test: an allowlisted suffix, resolved inside the overlay directory.
     asset = OVERLAYS_DIR / widget_name
     if asset.suffix.lower() in ASSET_SUFFIXES and is_servable_overlay_file(asset):
+        if asset.name == "overlay-client.js":
+            # The page must know which build it is running, or a deploy that
+            # lands mid-life is indistinguishable from no deploy. Stamp the
+            # served copy (never the file on disk) and refuse to cache it.
+            try:
+                source = asset.read_text(encoding="utf-8")
+            except OSError:
+                raise HTTPException(status_code=404, detail="Overlay client not readable")
+            return Response(
+                source.replace(OVERLAY_CLIENT_BUILD_PLACEHOLDER, f'"{BUILD_ID}"', 1),
+                media_type="application/javascript",
+                headers={"Cache-Control": "no-store, max-age=0"},
+            )
         return FileResponse(asset.resolve())
 
     # Normalize widget_name if it ends with .html
