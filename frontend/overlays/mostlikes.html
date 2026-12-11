@@ -262,6 +262,27 @@
     /* Inline emoji follow the platform emoji font; pull them back to cap scale. */
     .name .emo { font-size: 1.2em; line-height: 0; }
 
+    /* Inferred Heart Me chip: same line as the name, never a second row, so the
+       board's geometry does not move. The name clips first (min-width: 0); the
+       chip keeps its size. */
+    .name { display: flex; align-items: baseline; gap: 0.7vw; }
+    .name .nm { min-width: 0; overflow: hidden; }
+    .name .hm-chip {
+      flex: 0 0 auto;
+      font-size: 1.05vw;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: 0.02em;
+      padding: 0.16vw 0.42vw;
+      border: 0.12vw solid currentColor;
+      border-radius: 0.4vw;
+      color: rgba(255, 255, 255, 0.74);
+      -webkit-text-stroke: 0;
+      text-shadow: 0.1vw 0.2vw 0.24vw rgba(0, 0, 0, 0.6);
+    }
+    .name .hm-chip.today { color: #EF4557; }
+    .name .hm-chip[hidden] { display: none; }
+
     .meta {
       display: flex;
       align-items: baseline;
@@ -405,6 +426,14 @@
         stack.className = 'stack';
         const name = document.createElement('div');
         name.className = 'name';
+        const nm = document.createElement('span');
+        nm.className = 'nm';
+        const heart = document.createElement('span');
+        heart.className = 'hm-chip';
+        heart.hidden = true;
+        heart.title = "inferred from this stream's gift history, not from TikTok";
+        name.appendChild(nm);
+        name.appendChild(heart);
         const meta = document.createElement('div');
         meta.className = 'meta';
         const icon = document.createElement('span');
@@ -423,7 +452,7 @@
         row.appendChild(stack);
         rowsEl.appendChild(row);
 
-        slots.push({ row, img, name, count, last: {} });
+        slots.push({ row, img, name, nm, heart, count, last: {} });
       }
 
       /* Names are mixed case and untransformed. Emoji runs get their own span
@@ -444,6 +473,14 @@
             el.appendChild(document.createTextNode(part));
           }
         }
+      }
+
+      /* The chip is inferred from this stream's gift history, not from TikTok:
+         the wire has no "heart available" field. "never" shows nothing. */
+      function heartText(h) {
+        if (!h || h.state === 'never') return '';
+        if (h.state === 'sent_today') return 'heart today';
+        return 'heart \u00b7 ' + (h.days_since == null ? 'earlier' : h.days_since + 'd ago');
       }
 
       function flash(el) {
@@ -476,8 +513,18 @@
 
           const nameText = (entry.display_name && String(entry.display_name).trim()) || entry.username || '';
           if (s.last.name !== nameText) {
-            renderName(s.name, nameText);
+            renderName(s.nm, nameText);
             s.last.name = nameText;
+          }
+
+          const heartLabel = heartText(entry.heart_me);
+          const heartToday = !!(entry.heart_me && entry.heart_me.state === 'sent_today');
+          if (s.last.heart !== heartLabel || s.last.heartToday !== heartToday) {
+            s.heart.textContent = heartLabel;
+            s.heart.classList.toggle('today', heartToday);
+            s.heart.hidden = heartLabel === '';
+            s.last.heart = heartLabel;
+            s.last.heartToday = heartToday;
           }
 
           const countText = (Number(entry.count) || 0).toLocaleString('en-US');

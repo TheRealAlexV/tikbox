@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>TikBox - Your stream</title>
+  <title data-i18n="stream.title_page">TikBox - Your stream</title>
   <style>
     /* A streamer's own page: the same paper-and-ink register as the operator
        log at /events, but scoped to one stream and holding nothing that
@@ -447,90 +447,95 @@
       .row .summary { grid-column: 4; grid-row: 1; }
     }
   </style>
+  <link rel="stylesheet" href="/i18n.css">
+  <script src="/i18n.js"></script>
 </head>
 <body>
+<div class="lang-switch" data-lang-switch></div>
 <main id="page">
 
   <div class="gate" id="gate" hidden>
-    <p class="kicker">your stream</p>
-    <h1 id="gate-title">This page is for streamers</h1>
+    <p class="kicker" data-i18n="stream.kicker">your stream</p>
+    <h1 id="gate-title" data-i18n="stream.gate_title">This page is for streamers</h1>
     <p id="gate-body"></p>
-    <a class="gate-link" id="gate-link" href="/stream/login">Sign in</a>
+    <a class="gate-link" id="gate-link" href="/stream/login" data-i18n="common.sign_in">Sign in</a>
   </div>
 
   <div id="content">
     <header>
-      <p class="kicker">your stream &middot; read only</p>
-      <h1 id="stream-name">Your stream</h1>
+      <p class="kicker" data-i18n="stream.kicker_readonly">your stream &middot; read only</p>
+      <h1 id="stream-name" data-i18n="stream.h1">Your stream</h1>
       <p class="tagline">
-        <span class="pill" id="live-pill" data-state="unknown">checking</span>
-        <span>signed in as <span class="me" id="who-name">&mdash;</span></span>
+        <span class="pill" id="live-pill" data-state="unknown" data-i18n="stream.checking">checking</span>
+        <span><span data-i18n="stream.signed_in_as">signed in as</span> <span class="me" id="who-name">&mdash;</span></span>
         <span class="handle mono" id="who-handle" hidden></span>
         <span class="sep" aria-hidden="true">&middot;</span>
-        <a class="signout" href="/stream/logout">Sign out</a>
+        <a class="signout" href="/stream/logout" data-i18n="common.sign_out">Sign out</a>
       </p>
     </header>
 
-    <section class="band" id="band" data-state="loading" aria-label="summary of your stream">
+    <section class="band" id="band" data-state="loading" aria-label="summary of your stream" data-i18n-aria="stream.summary">
       <div class="band-top">
         <div class="totals">
           <span class="big mono" id="sum-total">&mdash;</span>
-          <span class="unit" id="sum-unit">events</span>
+          <span class="unit" id="sum-unit" data-i18n="stream.events">events</span>
           <span class="sep" aria-hidden="true">|</span>
-          <span class="unit"><span class="mono" id="sum-unique">&mdash;</span> unique viewers</span>
+          <span class="unit"><span class="mono" id="sum-unique">&mdash;</span> <span data-i18n="stream.unique_viewers">unique viewers</span></span>
         </div>
-        <p class="window-label" id="sum-window">counting up</p>
+        <p class="window-label" id="sum-window" data-i18n="stream.counting">counting up</p>
       </div>
 
       <div class="band-live">
         <p class="now" id="now" data-state="pending">
           <span class="now-dot" aria-hidden="true"></span>
-          <span class="now-what">watching now</span>
+          <span class="now-what" data-i18n="stream.watching_now">watching now</span>
           <span class="now-n mono" id="now-count">&mdash;</span>
-          <span class="now-peak" id="now-peak-wrap" hidden>peak <span class="mono" id="now-peak">&mdash;</span></span>
-          <span class="now-age" id="now-age">no count yet</span>
+          <span class="now-peak" id="now-peak-wrap" hidden><span data-i18n="stream.peak">peak</span> <span class="mono" id="now-peak">&mdash;</span></span>
+          <span class="now-age" id="now-age" data-i18n="stream.no_count">no count yet</span>
         </p>
-        <p class="hint">refreshes every 30 s</p>
+        <p class="hint" data-i18n="stream.refresh_hint">refreshes every 30 s</p>
       </div>
 
       <div class="band-grid">
         <div class="types-col">
-          <h2 id="types-title">events by type &middot; all time</h2>
+          <h2 id="types-title" data-i18n="stream.types_title">events by type &middot; all time</h2>
           <ul class="types" id="sum-types" aria-labelledby="types-title"></ul>
         </div>
         <div class="gifts">
-          <h2 id="gift-title">top gifts &middot; by diamonds</h2>
+          <h2 id="gift-title" data-i18n="stream.gifts_title">top gifts &middot; by diamonds</h2>
           <table class="gift" aria-labelledby="gift-title">
             <thead>
               <tr>
-                <th scope="col">gift</th>
-                <th scope="col">count</th>
-                <th scope="col">diamonds</th>
+                <th scope="col" data-i18n="stream.th_gift">gift</th>
+                <th scope="col" data-i18n="stream.th_count">count</th>
+                <th scope="col" data-i18n="stream.th_diamonds">diamonds</th>
               </tr>
             </thead>
             <tbody id="gift-rows"></tbody>
           </table>
-          <p class="ghost" id="gift-empty" hidden>No gifts yet.</p>
+          <p class="ghost" id="gift-empty" hidden data-i18n="stream.no_gifts">No gifts yet.</p>
           <p class="ghost" id="gift-more" hidden></p>
         </div>
       </div>
 
-      <p class="band-msg" id="band-msg">Loading your summary&hellip;</p>
+      <p class="band-msg" id="band-msg" data-i18n="stream.band_loading">Loading your summary&hellip;</p>
     </section>
 
-    <section class="feed" aria-label="your event feed">
+    <section class="feed" aria-label="your event feed" data-i18n-aria="stream.feed_aria">
       <div class="feed-head">
-        <h2>latest events</h2>
-        <span class="feed-meta" id="feed-meta">newest first &middot; checking every 5 s</span>
+        <h2 data-i18n="stream.feed_head">latest events</h2>
+        <span class="feed-meta" id="feed-meta" data-i18n="stream.feed_meta">newest first &middot; checking every 5 s</span>
       </div>
       <ol class="log" id="log"></ol>
       <p class="empty" id="empty" hidden>
-        <strong>No events yet.</strong>
-        Nothing has come in from your stream so far. Leave this page open and rows
-        will drop in as people chat, send gifts, like and follow.
+        <strong data-i18n="stream.empty_title">No events yet.</strong>
+        <span data-i18n="stream.empty_hint">Nothing has come in from your stream so far.
+        Leave this page open and rows will drop in as people chat, send gifts, like and
+        follow.</span>
+        <span id="empty-extra" hidden></span>
       </p>
       <div class="pager">
-        <button type="button" id="more" hidden>Load more</button>
+        <button type="button" id="more" hidden data-i18n="stream.more">Load more</button>
         <span class="note" id="pager-note" hidden></span>
       </div>
     </section>
@@ -549,37 +554,58 @@
   var SUMMARY_POLL = 30000;
   var FRESH = 90;          /* seconds before a viewer count reads "not updating" */
 
+  var I18n = window.TikBoxI18n || null;
+
   function $(id) { return document.getElementById(id); }
+
+  /* Every word this page writes goes through here. A key the locale files do
+   * not carry comes back as the key itself, which the check in frontend/tests
+   * would catch; the English in the markup is what a broken dictionary leaves. */
+  function T(key, vars) { return I18n ? I18n.t(key, vars) : key; }
 
   function num(v) {
     var n = Number(v);
     return isFinite(n) ? n : 0;
   }
-  function grouped(n) { return Number(n).toLocaleString('en-US'); }
-  function clock(ts) {
-    var d = new Date(ts * 1000);
-    return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  function grouped(n) {
+    if (I18n) return I18n.number(n);
+    return Number(n).toLocaleString('en-US');
   }
-  function fullTime(ts) {
-    return new Date(ts * 1000).toLocaleString([], {
-      weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
+  function clock(ts) {
+    if (I18n) return I18n.clock(ts);
+    return new Date(ts * 1000).toLocaleTimeString([], {
       hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
     });
   }
+  function fullTime(ts) {
+    var opts = {
+      weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+    };
+    if (I18n) return I18n.date(ts, opts);
+    return new Date(ts * 1000).toLocaleString([], opts);
+  }
   function dayStamp(ts) {
+    if (I18n) return I18n.date(ts, { day: 'numeric', month: 'short' });
     return new Date(ts * 1000).toLocaleString([], { day: 'numeric', month: 'short' });
   }
   function clip(s, max) {
     s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
     return s.length > max ? s.slice(0, max - 1).trimEnd() + '\u2026' : s;
   }
+  function kindWord(type) {
+    var key = 'stream.kind.' + type;
+    if (I18n && I18n.has(key)) return T(key);
+    return type;
+  }
+
   function ago(seconds) {
-    if (seconds < 1) return 'just now';
-    if (seconds < 60) return Math.floor(seconds) + 's ago';
+    if (seconds < 1) return T('stream.just_now');
+    if (seconds < 60) return T('stream.ago_s', { n: grouped(Math.floor(seconds)) });
     var m = Math.floor(seconds / 60);
-    if (m < 60) return m + 'm ago';
+    if (m < 60) return T('stream.ago_m', { n: grouped(m) });
     var h = Math.round(m / 60);
-    return h + 'h ago';
+    return T('stream.ago_h', { n: grouped(h) });
   }
 
   /* The event body sits one level below the row: /api/my/events hands back the
@@ -609,27 +635,31 @@
   function summarize(type, d) {
     if (type === 'chat') {
       var body = d.comment || d.message || d.text || '';
-      return body ? clip(body, 240) : 'chatter with no text';
+      return body ? clip(body, 240) : T('stream.type_no_text');
     }
     if (type === 'gift') {
-      var name = clip(d.gift_name || d.giftName || 'gift', 48);
+      var name = clip(d.gift_name || d.giftName || T('stream.th_gift'), 48);
       var count = num(d.repeat_count) || 1;
       var each = diamondsOf(d);
       var total = each * count;
       return name + ' \u00d7' + count +
-        (total ? ' \u00b7 ' + grouped(total) + ' ' + plural(total, 'diamond', 'diamonds') : '');
+        (total
+          ? ' \u00b7 ' + grouped(total) + ' ' + (total === 1 ? T('stream.diamond') : T('stream.diamonds'))
+          : '');
     }
     if (type === 'like') {
       var n = num(d.like_count) || num(d.count);
-      return n ? '\u00d7' + grouped(n) + ' likes' : 'a like';
+      return n ? T('stream.type_likes', { n: grouped(n) }) : T('stream.type_a_like');
     }
-    if (type === 'follow') return 'followed you';
-    if (type === 'share') return 'shared your stream';
+    if (type === 'follow') return T('stream.type_follow');
+    if (type === 'share') return T('stream.type_share');
     if (type === 'subscribe') {
       var months = num(d.sub_month) || num(d.subscribe_month);
-      return months ? 'subscribed for ' + months + ' ' + plural(months, 'month', 'months') : 'subscribed';
+      return months
+        ? T('stream.type_sub_months', { n: grouped(months) })
+        : T('stream.type_subscribed');
     }
-    if (type === 'join') return 'joined the room';
+    if (type === 'join') return T('stream.type_join');
     var any = d.comment || d.gift_name || '';
     return any ? clip(any, 240) : type;
   }
@@ -643,17 +673,14 @@
     var body = $('gate-body');
     var link = $('gate-link');
     if (status === 503) {
-      title.textContent = 'Sign-in is not set up yet';
-      body.textContent = 'This TikBox has no sign-in configured yet, so there is no way ' +
-        'to tell which stream is yours. Nothing is wrong with your stream or the ingest. ' +
-        'Whoever runs this server needs to finish the sign-in setup.';
-      link.textContent = 'Try again';
+      title.textContent = T('stream.gate_unset_title');
+      body.textContent = T('stream.gate_unset_body');
+      link.textContent = T('common.try_again');
       link.href = '/stream';
     } else {
-      title.textContent = 'This page is for streamers';
-      body.textContent = 'It shows one stream, and only to the person who owns it. Sign in ' +
-        'with the account behind your stream and it will open here.';
-      link.textContent = 'Sign in';
+      title.textContent = T('stream.gate_title');
+      body.textContent = T('stream.gate_body');
+      link.textContent = T('common.sign_in');
       link.href = '/stream/login';
     }
     $('content').hidden = true;
@@ -675,14 +702,14 @@
 
   function renderIdentity(stream) {
     identity = stream || {};
-    $('stream-name').textContent = stream.display_name || stream.streamer_handle || 'Your stream';
+    $('stream-name').textContent = stream.display_name || stream.streamer_handle || T('stream.h1');
     $('who-name').textContent = stream.display_name || stream.streamer_handle || '\u2014';
     var handle = $('who-handle');
     if (stream.streamer_handle) {
       handle.textContent = '@' + String(stream.streamer_handle).replace(/^@/, '');
       handle.hidden = false;
     }
-    document.title = 'TikBox - ' + (stream.display_name || 'Your stream');
+    document.title = 'TikBox - ' + (stream.display_name || T('stream.h1'));
   }
 
   /* ---------- summary ---------- */
@@ -696,7 +723,7 @@
     var since = num(stats.since);
     var until = num(stats.until);
     var label = $('sum-window');
-    if (!since || !until) { label.textContent = 'all time'; return; }
+    if (!since || !until) { label.textContent = T('stream.all_time'); return; }
     var sameDay = dayStamp(since) === dayStamp(until);
     label.textContent = sameDay
       ? dayStamp(since) + ', ' + clock(since).slice(0, 5) + ' \u2013 ' + clock(until).slice(0, 5)
@@ -717,7 +744,9 @@
       var li = document.createElement('li');
       var t = document.createElement('span');
       t.className = 't';
-      t.textContent = type;
+      /* The daemon's type name is shown as a word, so it follows the page
+       * language; a type the dictionary has never heard of prints as itself. */
+      t.textContent = kindWord(type);
       var v = document.createElement('span');
       v.className = 'n mono' + (n ? '' : ' zero');
       v.textContent = grouped(n);
@@ -751,7 +780,7 @@
     $('gift-empty').hidden = rows.length > 0;
     var more = $('gift-more');
     if (rows.length > cap) {
-      more.textContent = 'and ' + grouped(rows.length - cap) + ' more ' + plural(rows.length - cap, 'gift', 'gifts');
+      more.textContent = T('stream.gifts_more', { n: grouped(rows.length - cap) });
       more.hidden = false;
     } else {
       more.hidden = true;
@@ -760,9 +789,9 @@
 
   function renderLiveFlag(isLive) {
     var pill = $('live-pill');
-    if (isLive === true) { pill.textContent = 'live'; pill.dataset.state = 'live'; }
-    else if (isLive === false) { pill.textContent = 'offline'; pill.dataset.state = 'offline'; }
-    else { pill.textContent = 'checking'; pill.dataset.state = 'unknown'; }
+    if (isLive === true) { pill.textContent = T('stream.live'); pill.dataset.state = 'live'; }
+    else if (isLive === false) { pill.textContent = T('stream.offline'); pill.dataset.state = 'offline'; }
+    else { pill.textContent = T('stream.checking'); pill.dataset.state = 'unknown'; }
   }
 
   /* The live count, its peak and how old it is. Unknown never prints as 0:
@@ -780,7 +809,7 @@
       count.textContent = '\u2014';
       count.classList.add('unknown');
       peakWrap.hidden = true;
-      note.textContent = 'no count yet';
+      note.textContent = T('stream.no_count');
       return;
     }
     if (!viewers) {
@@ -788,7 +817,7 @@
       count.textContent = '\u2014';
       count.classList.add('unknown');
       peakWrap.hidden = true;
-      note.textContent = 'not reported';
+      note.textContent = T('stream.not_reported');
       return;
     }
     count.classList.remove('unknown');
@@ -803,7 +832,7 @@
     var silentFor = summaryOkAt ? (Date.now() - summaryOkAt) / 1000 : Infinity;
     if (age > FRESH || silentFor > FRESH) {
       el.dataset.state = 'stale';
-      note.textContent = 'not updating';
+      note.textContent = T('stream.not_updating');
       count.classList.add('unknown');
       return;
     }
@@ -861,9 +890,9 @@
       })
       .catch(function (err) {
         if (gated) return;
-        summaryFailed(err && /gated/.test(err.message)
-          ? 'Your stream is not available on this sign-in.'
-          : 'The summary did not load. It will be tried again in 30 seconds.');
+        summaryFailed(/gated/.test(String(err && err.message))
+          ? T('stream.summary_gated')
+          : T('stream.summary_failed'));
       });
   }
 
@@ -875,6 +904,8 @@
   var busy = false;
   var feedFails = 0;
   var firstLoadDone = false;
+
+  var remembered = Object.create(null);
 
   function rowFor(ev) {
     var type = String(ev.event_type || 'event').toLowerCase();
@@ -906,6 +937,7 @@
     li.appendChild(kind);
     li.appendChild(user);
     li.appendChild(summary);
+    remembered[li.dataset.id] = { type: type, data: d, ts: ts };
     return li;
   }
 
@@ -956,12 +988,12 @@
     if (nextCursor) {
       more.hidden = false;
       more.disabled = false;
-      more.textContent = 'Load more';
+      more.textContent = T('stream.more');
       note.hidden = true;
     } else {
       more.hidden = true;
       if (firstLoadDone && rows > 0) {
-        note.textContent = 'That is everything back to the start of the record.';
+        note.textContent = T('stream.everything');
         note.hidden = false;
       } else {
         note.hidden = true;
@@ -1010,15 +1042,15 @@
       feedFails = 0;
       afterFeed();
       setFeedMeta(added
-        ? 'newest first \u00b7 ' + added + ' new, checking every 5 s'
-        : 'newest first \u00b7 checking every 5 s', false);
+        ? T('stream.feed_meta_new', { n: grouped(added) })
+        : T('stream.feed_meta'), false);
       /* A row arriving makes the summary's live count stale faster than the
          next 30 s tick; nothing to do here, the age line says so on its own. */
     }).catch(function () {
       busy = false;
       if (gated) return;
       feedFails++;
-      if (feedFails >= 2) setFeedMeta('not updating \u00b7 waiting for the server', true);
+      if (feedFails >= 2) setFeedMeta(T('stream.stale'), true);
     });
   }
 
@@ -1026,7 +1058,7 @@
     var more = $('more');
     if (!nextCursor || more.disabled) return;
     more.disabled = true;
-    more.textContent = 'Loading\u2026';
+    more.textContent = T('stream.loading_more');
     fetchPage(nextCursor).then(function (page) {
       var list = Array.isArray(page.list) ? page.list : [];
       insert(list, 'bottom');
@@ -1034,21 +1066,44 @@
       afterFeed();
     }).catch(function () {
       more.disabled = false;
-      more.textContent = 'Load more';
+      more.textContent = T('stream.more');
       var note = $('pager-note');
-      note.textContent = 'That page did not load. Try again in a moment.';
+      note.textContent = T('stream.feed_failed');
       note.hidden = false;
     });
   }
+
+  /* A language switch changes the words and the number shapes on rows this
+     * page already wrote, so they are rewritten from the remembered events
+     * instead of waiting up to 30 seconds for the next poll. */
+  document.addEventListener('tikbox:langchange', function () {
+    Object.keys(remembered).forEach(function (id) {
+      var row = log.querySelector('[data-id="' + id + '"]');
+      if (!row) return;
+      var seenRow = remembered[id];
+      var time = row.querySelector('.time');
+      var summary = row.querySelector('.summary');
+      if (time) time.textContent = seenRow.ts ? clock(seenRow.ts) : '\u2014';
+      if (summary) summary.textContent = summarize(seenRow.type, seenRow.data);
+      if (seenRow.ts) {
+        var whole = row.querySelector('.time');
+        if (whole) whole.title = fullTime(seenRow.ts);
+      }
+    });
+    renderNow();
+    afterFeed();
+    loadSummary();
+  });
 
   /* ---------- start ---------- */
   loadSummary();
   backfill().catch(function (err) {
     if (gated) return;
     $('empty').hidden = false;
-    $('empty').querySelector('strong').textContent = 'Your events did not load.';
-    $('empty').lastChild.textContent = ' The server did not answer with the event list. It will be tried again in 5 seconds.';
-    setFeedMeta('not updating \u00b7 waiting for the server', true);
+    $('empty').querySelector('strong').textContent = T('stream.empty_strong');
+    var extra = document.getElementById('empty-extra');
+    if (extra) { extra.textContent = T('stream.empty_body'); extra.hidden = false; }
+    setFeedMeta(T('stream.stale'), true);
   });
 
   document.addEventListener('visibilitychange', function () {

@@ -3,8 +3,10 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>TikBox - Overlay Suite Hub</title>
+  <title data-i18n="hub.title">TikBox - Overlay Suite Hub</title>
+  <script src="/i18n.js"></script>
   <link rel="stylesheet" href="/overlays/common.css">
+  <link rel="stylesheet" href="/i18n.css">
   <style>
     body {
       background: #0d0d12 !important;
@@ -143,15 +145,131 @@
   </style>
 </head>
 <body>
+<div class="lang-switch" data-lang-switch></div>
   <div id="admin-nav"></div>
   <div class="header">
-    <h1>TikBox Visual Overlay Suite</h1>
-    <p style="color: var(--text-sub); margin-top: 6px;">Standalone high-performance browser sources for OBS Studio</p>
+    <h1 data-i18n="hub.h1">TikBox Visual Overlay Suite</h1>
+    <p style="color: var(--text-sub); margin-top: 6px;" data-i18n="hub.sub">Standalone high-performance browser sources for OBS Studio</p>
   </div>
   {{ stream_selector }}
+  <p id="overlay-key-notice" class="streams-note" style="color: #f0b429;" hidden data-i18n="hub.key_notice">key required — mint one in Settings</p>
   <div class="grid">
     {{ widget_cards }}
   </div>
+  <script>
+  /* Overlay-key policy, applied to the URLs the server rendered.
+     The hub cannot mint a key (minting is an operator write in Settings), and
+     a key is shown exactly once there. So a key reaches this page only when
+     the operator arrived with ?k= from that one-time panel -- the only case
+     the copy URLs may carry it. When the policy is on and no key came along,
+     say so instead of handing out a URL that would 403. */
+  (function () {
+    /* The hub is a static file: the dictionary arrives from /locales, and this
+     * page adds the handles routers/overlay.py cannot. */
+    function T(key) {
+      return window.TikBoxI18n ? window.TikBoxI18n.t(key) : key;
+    }
+
+    var params = new URLSearchParams(window.location.search);
+    var chosen = (params.get("stream") || "").trim();
+    var key = params.get("k") || "";
+    if (!chosen) return;
+    fetch("/api/streams", { credentials: "same-origin" })
+      .then(function (response) { return response.ok ? response.json() : null; })
+      .then(function (data) {
+        if (!data || !Array.isArray(data.streams)) return;
+        var row = null;
+        for (var i = 0; i < data.streams.length; i++) {
+          if (data.streams[i].id === chosen) row = data.streams[i];
+        }
+        if (!row || !row.overlay_key_required) return;
+        var inputs = document.querySelectorAll(".card .copy input");
+        var paths = document.querySelectorAll(".card .path");
+        var links = document.querySelectorAll(".card a.btn");
+        var i;
+        if (!key) {
+          var notice = document.getElementById("overlay-key-notice");
+          if (notice) notice.hidden = false;
+          for (i = 0; i < inputs.length; i++) {
+            inputs[i].value = "";
+            inputs[i].placeholder = T("hub.key_notice");
+            inputs[i].disabled = true;
+          }
+          for (i = 0; i < paths.length; i++) {
+            paths[i].textContent = T("hub.key_notice");
+          }
+          for (i = 0; i < links.length; i++) {
+            links[i].setAttribute("href", "#");
+            links[i].setAttribute("aria-disabled", "true");
+            links[i].setAttribute("data-key-required", "");
+            links[i].textContent = T("hub.key_short");
+          }
+          return;
+        }
+        var extra = "&k=" + encodeURIComponent(key);
+        for (i = 0; i < inputs.length; i++) inputs[i].value += extra;
+        for (i = 0; i < paths.length; i++) paths[i].textContent += extra;
+        for (i = 0; i < links.length; i++) {
+          links[i].setAttribute("href", links[i].getAttribute("href") + extra);
+        }
+      })
+      .catch(function () { /* an anonymous visitor keeps the plain hub */ });
+  })();
+  </script>
   <script src="/overlays/admin-nav.js" defer></script>
+  <script>
+  /* overlay.py hands this page its chips and cards already worded; the words
+   * themselves are keys in the locale files, so they are swapped by value. */
+  (function () {
+    "use strict";
+    var WORDS = {
+      "stream": "hub.stream",
+      "live": "hub.live",
+      "offline": "hub.offline",
+      "disabled": "hub.disabled_note",
+      "Open": "hub.open",
+      "copy URL": "hub.copy",
+      "No stream is enabled, so an overlay has nothing to follow. Enable a stream on the Settings page and its overlays get a set of links here.": "hub.no_stream",
+      "disabled — no longer ingesting, its overlays will not move": "hub.disabled_note"
+    };
+    /* The English the server sent is remembered the first time, so switching
+     * back to English (or on to a third language) still finds its key. */
+    function english(el) {
+      if (!el.hasAttribute("data-en")) el.setAttribute("data-en", el.textContent.trim());
+      return el.getAttribute("data-en");
+    }
+    function swap() {
+      if (!window.TikBoxI18n) return;
+      var T = window.TikBoxI18n.t;
+      var i;
+      var label = document.querySelector(".streams-label");
+      if (label) label.textContent = T("hub.stream");
+      var words = document.querySelectorAll(".stream .word");
+      for (i = 0; i < words.length; i += 1) {
+        var key = WORDS[english(words[i])];
+        if (key) words[i].textContent = T(key);
+      }
+      var notes = document.querySelectorAll(".streams-note");
+      for (i = 0; i < notes.length; i += 1) {
+        if (notes[i].id === "overlay-key-notice") continue;
+        var noteKey = WORDS[english(notes[i])];
+        if (noteKey) notes[i].textContent = T(noteKey);
+      }
+      var open = document.querySelectorAll(".card a.btn");
+      for (i = 0; i < open.length; i += 1) {
+        if (open[i].hasAttribute("data-key-required")) continue;
+        open[i].textContent = T("hub.open");
+      }
+      var copies = document.querySelectorAll(".card label.copy");
+      for (i = 0; i < copies.length; i += 1) {
+        var first = copies[i].firstChild;
+        if (first && first.nodeType === 3) first.nodeValue = T("hub.copy");
+      }
+    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", swap);
+    else swap();
+    document.addEventListener("tikbox:langchange", swap);
+  })();
+  </script>
 </body>
 </html>

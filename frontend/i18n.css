@@ -1,0 +1,204 @@
+/* TikBox i18n chrome — the language pill, and the mirrored layout for RTL.
+ *
+ * Kept out of every page's own stylesheet so that a new page gets the toggle
+ * and the Arabic mirror by linking one file, and so the twenty rules that make
+ * a right-to-left layout read correctly live in one place instead of being
+ * rediscovered per page.
+ *
+ * Anything direction-dependent is written with logical properties where the
+ * page allows it; the overrides below are for the pages whose existing CSS
+ * opts for physical sides (left/right margins, absolute corners).
+ */
+
+/* --- the pill ------------------------------------------------------------- */
+
+.lang-switch {
+  position: fixed;
+  top: 10px;
+  inset-inline-end: 12px;
+  z-index: 60;
+  font: 500 13px/1 ui-sans-serif, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+}
+
+.lang-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 6px 8px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: rgba(20, 20, 24, 0.78);
+  color: #f4f2ee;
+  cursor: pointer;
+  /* A glow rather than a shadow: it reads on both the paper and the dark
+     pages, which no single shadow does. */
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08) inset;
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+
+.lang-btn svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0.85;
+}
+
+.lang-code {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums;
+}
+
+.lang-btn:hover {
+  border-color: #f4f2ee;
+}
+
+.lang-btn:focus-visible,
+.lang-menu [data-lang]:focus-visible {
+  outline: 2px solid #7ae0ff;
+  outline-offset: 2px;
+}
+
+.lang-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  inset-inline-end: 0;
+  min-width: 12rem;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 12px;
+  background: #17161b;
+  color: #f4f2ee;
+  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.38);
+  max-height: 70vh;
+  overflow-y: auto;
+}
+
+.lang-menu[hidden] {
+  display: none;
+}
+
+.lang-menu [data-lang] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lang-menu [data-lang]:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.lang-menu [data-lang][aria-selected="true"] {
+  background: rgba(122, 224, 255, 0.14);
+}
+
+.lang-menu [data-lang][aria-selected="true"] .lang-tag::after {
+  content: " \2713";
+  color: #7ae0ff;
+}
+
+.lang-native {
+  font-size: 13px;
+}
+
+.lang-tag {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  opacity: 0.55;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Until the dictionary has been applied the page must not paint in the wrong
+ * language. Nineteen milliseconds of nothing beats a flash of English; the
+ * no-JS rule and the runtime's own timeout both undo it if anything goes
+ * wrong. */
+html.i18n-pending body {
+  visibility: hidden;
+}
+
+/* --- right to left -------------------------------------------------------- */
+
+[dir="rtl"] body {
+  text-align: right;
+}
+
+[dir="rtl"] .lang-switch {
+  right: auto;
+  left: 12px;
+}
+
+[dir="rtl"] .lang-menu {
+  right: auto;
+  left: 0;
+}
+
+[dir="rtl"] thead th,
+[dir="rtl"] tbody th,
+[dir="rtl"] caption {
+  text-align: right;
+}
+
+[dir="rtl"] .streams-label {
+  margin-right: 0;
+  margin-left: 4px;
+}
+
+/* Tables, lists and definition lists are the page's structure, so the mirror
+ * has to reach them; text-only swapping would leave the reading order wrong. */
+[dir="rtl"] ul.overlays,
+[dir="rtl"] ul.overlays li,
+[dir="rtl"] dl,
+[dir="rtl"] dl div {
+  text-align: right;
+}
+
+[dir="rtl"] .status > div + div {
+  border-left: 0;
+  border-right: 1px solid var(--rule, #dedad2);
+}
+
+/* The hub's chips draw their order with gap and a dot; the tick on the current
+ * stream is a ::before, which has to move to the other side. */
+[dir="rtl"] .stream.is-current::before {
+  margin-right: 0;
+  margin-left: -2px;
+}
+
+/* An arrow or chevron that points somewhere in LTR must point the other way. */
+[dir="rtl"] .arrow,
+[dir="rtl"] .chev {
+  transform: scaleX(-1);
+}
+
+/* Code, ids, handles and URLs are left-to-right even on a mirrored page:
+ * bidi-reordering an open_id turns a copy-paste into a support ticket. */
+[dir="rtl"] code,
+[dir="rtl"] .mono,
+[dir="rtl"] .handle,
+[dir="rtl"] input[type="text"],
+[dir="rtl"] input[type="password"] {
+  direction: ltr;
+  text-align: left;
+  unicode-bidi: isolate;
+}
+
+@media (max-width: 720px) {
+  .lang-switch {
+    top: 8px;
+    inset-inline-end: 8px;
+  }
+}

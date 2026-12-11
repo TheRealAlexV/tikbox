@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>TikBox - Event log</title>
+  <title data-i18n="events.title_page">TikBox - Event log</title>
   <style>
     /* An operator page, not an overlay: the same paper-and-ink register as the
        index at "/", sized for dense reading rather than broadcast legibility. */
@@ -764,9 +764,53 @@
       color: var(--soft);
     }
     .row.loud .type { color: var(--accent); }
-    .row .user { font-weight: 600; overflow-wrap: anywhere; }
-    .row .user:empty::before { content: "\2014"; font-weight: 400; color: var(--soft); }
+    .row .user {
+      display: flex;
+      align-items: baseline;
+      gap: 0.4rem;
+      min-width: 0;
+      font-weight: 600;
+      overflow-wrap: anywhere;
+    }
+    .row .user .nm { min-width: 0; }
+    .row .user .nm:empty::before { content: "\2014"; font-weight: 400; color: var(--soft); }
+    /* Inferred Heart Me chip (see the event row builder): a small inline mark
+       that must never change the row height, so it sits on the same baseline
+       with a smaller font and tighter line box than the row's own text. */
+    .row .user .hm-chip {
+      flex: 0 0 auto;
+      font-size: 0.625rem;
+      font-weight: 600;
+      line-height: 1.25;
+      letter-spacing: 0.02em;
+      white-space: nowrap;
+      padding: 0 0.3rem;
+      border: 1px solid var(--rule);
+      border-radius: 0.35rem;
+      color: var(--soft);
+    }
+    .row .user .hm-chip.today { color: var(--accent); border-color: var(--accent); }
     .row .summary { min-width: 0; overflow-wrap: anywhere; }
+    /* An inferred row says so, quietly. The sentence is still the row's job;
+       the badge only marks that TikTok never announced this one. */
+    .row .summary .inf {
+      display: inline-block;
+      font-size: 0.625rem;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--soft);
+      border: 1px solid var(--rule);
+      border-radius: 0.35rem;
+      padding: 0 0.28rem;
+      margin-inline-end: 0.35rem;
+      vertical-align: 0.08em;
+    }
+    .fld .checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.15rem 0.7rem;
+      margin-top: 0.15rem;
+    }
 
     @keyframes arrive {
       from { background: var(--hover); }
@@ -1088,92 +1132,178 @@
       .fsearch { flex: 1 1 100%; order: 5; }
       .fgrid { grid-template-columns: minmax(0, 1fr); }
     }
+    /* --- chat translation ------------------------------------------------
+       The translation is a block inside .summary, so it lands under the
+       original in every layout this page has (the summary column is the last
+       cell on a wide row and a full-width line on a narrow one) and mirrors
+       with the rest of the page in Arabic. It is never a second column beside
+       the original, and it never sits in front of it. */
+    .row .summary .tl {
+      display: block;
+      margin-top: 0.1rem;
+      font-size: 0.8125rem;
+      line-height: 1.35;
+      color: var(--soft);
+    }
+    .row .summary .tl-note {
+      display: block;
+      font-size: 0.75rem;
+      line-height: 1.3;
+      opacity: 0.8;
+    }
+    .tlbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.35rem 0.5rem;
+      margin: 0.15rem 0 0.55rem;
+      font-size: 0.75rem;
+      color: var(--soft);
+    }
+    .tl-switch { display: inline-flex; align-items: center; gap: 0.35rem; }
+    .tl-switch input { margin: 0; }
+    .tlbar select {
+      font: inherit;
+      font-size: 0.75rem;
+      padding: 0.18rem 0.3rem;
+      color: var(--ink);
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 3px;
+    }
+    .tlbar select:disabled { color: #a29ea8; }
+    .tl-state {
+      font-size: 0.6875rem;
+      color: #8a5a00;
+    }
+    /* The export menu hangs off its own row, end-aligned so the Arabic mirror
+       puts it on the left without a separate rule. */
+    .fexport { display: flex; justify-content: flex-end; position: relative; }
+    .fmenu {
+      position: absolute;
+      top: calc(100% + 3px);
+      inset-inline-end: 0;
+      z-index: 20;
+      min-width: 11rem;
+      margin: 0;
+      padding: 3px;
+      list-style: none;
+      background: var(--paper);
+      border: 1px solid var(--rule);
+      border-radius: 4px;
+      box-shadow: 0 8px 24px rgba(23, 22, 27, 0.12);
+    }
+    .fmenu button {
+      display: flex;
+      width: 100%;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 0.75rem;
+      font: inherit;
+      font-size: 0.75rem;
+      padding: 0.35rem 0.45rem;
+      text-align: start;
+      background: none;
+      border: 0;
+      border-radius: 3px;
+      color: var(--ink);
+      cursor: pointer;
+    }
+    .fmenu button:hover,
+    .fmenu button:focus-visible { background: var(--hover); }
+    .fmenu .fmt { font-weight: 600; letter-spacing: 0.02em; }
+    .fmenu .what { color: var(--soft); font-size: 0.6875rem; }
   </style>
+  <link rel="stylesheet" href="/i18n.css">
+  <script src="/i18n.js"></script>
 </head>
 <body>
+<div class="lang-switch" data-lang-switch></div>
 <div id="admin-nav"></div>
 <main>
   <div class="top">
     <div>
-      <h1>Event log</h1>
-      <p class="tagline">Every frame the ingest daemon delivers, for one stream.</p>
+      <h1 data-i18n="events.h1">Event log</h1>
+      <p class="tagline" data-i18n="events.tagline">Every frame the ingest daemon delivers, for one stream.</p>
     </div>
     <div class="picker">
-      <label for="stream">stream</label>
+      <label for="stream" data-i18n="common.stream">stream</label>
       <select id="stream"></select>
     </div>
   </div>
 
   <div class="status">
     <span><span class="pill" id="conn" data-state="disconnected">connecting</span></span>
-    <span class="who">stream <span class="mono" id="stat-stream">—</span></span>
-    <span class="age" id="last-age" data-state="unknown">last event unknown</span>
+    <span class="who"><span data-i18n="common.stream">stream</span>
+      <span class="mono" id="stat-stream">—</span></span>
+    <span class="age" id="last-age" data-state="unknown"
+          data-i18n="events.age_unknown">last event unknown</span>
   </div>
 
-  <section class="band" id="band" data-state="loading" aria-label="summary">
+  <section class="band" id="band" data-state="loading" data-i18n-aria="events.summary_aria" aria-label="summary">
     <div class="band-top">
       <div class="totals">
         <span class="big mono" id="sum-total">—</span>
-        <span class="unit" id="sum-unit">events · last 24 h</span>
+        <span class="unit" id="sum-unit" data-i18n="events.unit_events">events · last 24 h</span>
         <span class="sep" aria-hidden="true">|</span>
-        <span class="unit"><span class="mono" id="sum-rate">—</span> <span id="sum-rate-label">events / min avg</span></span>
-        <span class="unit" id="sum-viewers-wrap" hidden><span class="mono" id="sum-viewers">—</span> <span id="sum-viewers-label">unique viewers</span></span>
+        <span class="unit"><span class="mono" id="sum-rate">—</span> <span id="sum-rate-label" data-i18n="events.rate_label">events / min avg</span></span>
+        <span class="unit" id="sum-viewers-wrap" hidden><span class="mono" id="sum-viewers">—</span> <span id="sum-viewers-label" data-i18n="events.unique_viewers">unique viewers</span></span>
       </div>
-      <div class="window" id="window" role="group" aria-label="summary window">
-        <button type="button" data-window="day" aria-pressed="true">24 h</button>
-        <button type="button" data-window="hour" aria-pressed="false">hour</button>
-        <button type="button" data-window="session" aria-pressed="false">session</button>
-        <button type="button" id="refresh" title="ask the summary endpoint again now">↻ refresh</button>
+      <div class="window" id="window" role="group" data-i18n-aria="events.summary_window_aria" aria-label="summary window">
+        <button type="button" data-window="day" aria-pressed="true" data-i18n="events.win_day">24 h</button>
+        <button type="button" data-window="hour" aria-pressed="false" data-i18n="events.win_hour">hour</button>
+        <button type="button" data-window="session" aria-pressed="false" data-i18n="events.win_session">session</button>
+        <button type="button" id="refresh" data-i18n-title="events.refresh_title" title="ask the summary endpoint again now"><span aria-hidden="true">↻</span> <span data-i18n="events.refresh">refresh</span></button>
       </div>
     </div>
 
     <div class="band-live">
       <p class="now" id="now" data-state="pending">
         <span class="now-dot" aria-hidden="true"></span>
-        <span class="now-what">watching now</span>
+        <span class="now-what" data-i18n="events.watching_now">watching now</span>
         <span class="now-n mono" id="now-count">—</span>
-        <span class="now-peak" id="now-peak-wrap" hidden>peak <span class="mono" id="now-peak">—</span></span>
-        <span class="now-age" id="now-age">no count yet</span>
+        <span class="now-peak" id="now-peak-wrap" hidden><span data-i18n="events.peak">peak</span> <span class="mono" id="now-peak">—</span></span>
+        <span class="now-age" id="now-age" data-i18n="events.no_count_yet">no count yet</span>
       </p>
       <p class="band-room">
-        <span class="room-what">likes · room total (not this window)</span>
+        <span class="room-what" data-i18n="events.likes_room_total">likes · room total (not this window)</span>
         <span class="room-n mono" id="sum-likes">—</span>
       </p>
     </div>
 
     <div class="band-grid">
       <div class="types-col">
-        <h2 id="types-title">events by type · this window</h2>
+        <h2 id="types-title" data-i18n="events.types_title">events by type · this window</h2>
         <ul class="types" id="sum-types" aria-labelledby="types-title"></ul>
       </div>
       <div class="gifts">
         <div class="gift-head">
-          <h2 id="gift-title">gifts · Heart Me first, then by diamonds</h2>
+          <h2 id="gift-title" data-i18n="events.gift_title">gifts · Heart Me first, then by diamonds</h2>
           <!-- The collapsed table above is the glance. This opens the books:
                every gift, every gifter, and the money the response itself
                reports. Nothing here is computed from rows this page summoned. -->
           <button type="button" class="acc-tog" id="acc-tog" aria-expanded="false"
                   aria-controls="acc-panel">
-            <span class="caret" aria-hidden="true">▸</span><span class="acc-what">gift accounting</span>
+            <span class="caret" aria-hidden="true">▸</span><span class="acc-what" data-i18n="events.acc_toggle">gift accounting</span>
           </button>
         </div>
         <table class="gift" aria-labelledby="gift-title">
           <thead>
             <tr>
-              <th scope="col">gift</th>
-              <th scope="col">count</th>
-              <th scope="col">diamonds</th>
-              <th scope="col">gift</th>
-              <th scope="col">count</th>
-              <th scope="col">diamonds</th>
+              <th scope="col" data-i18n="events.th_gift">gift</th>
+              <th scope="col" data-i18n="events.th_count">count</th>
+              <th scope="col" data-i18n="events.th_diamonds">diamonds</th>
+              <th scope="col" data-i18n="events.th_gift">gift</th>
+              <th scope="col" data-i18n="events.th_count">count</th>
+              <th scope="col" data-i18n="events.th_diamonds">diamonds</th>
             </tr>
           </thead>
           <tbody id="gift-rows"></tbody>
         </table>
-        <p class="ghost" id="gift-empty" hidden>No gifts in this window.</p>
+        <p class="ghost" id="gift-empty" hidden data-i18n="events.gift_empty">No gifts in this window.</p>
         <p class="ghost" id="gift-more" hidden></p>
       </div>
-      <section class="acc" id="acc-panel" hidden aria-label="gift accounting">
+      <section class="acc" id="acc-panel" hidden data-i18n-aria="events.acc_panel_aria" aria-label="gift accounting">
         <div class="acc-head">
           <p class="acc-totals" id="acc-totals"></p>
           <p class="acc-money" id="acc-payout" hidden></p>
@@ -1183,19 +1313,21 @@
         </div>
 
         <table class="acct acc-by-gift" id="acc-gifts">
-          <caption class="vhide">gifts in this view</caption>
+          <caption class="vhide" data-i18n="events.cap_gifts">gifts in this view</caption>
           <colgroup>
             <col style="width:26%"><col style="width:11%"><col style="width:15%">
             <col style="width:11%"><col style="width:19%"><col style="width:18%">
           </colgroup>
           <thead>
             <tr>
-              <th scope="col">gift</th>
-              <th scope="col">count</th>
-              <th scope="col">diamonds</th>
-              <th scope="col">gifters</th>
-              <th scope="col" class="acc-money-h" title="a range across third-party diamond rates — TikTok publishes no rate">est. payout</th>
-              <th scope="col">last</th>
+              <th scope="col" data-i18n="events.th_gift">gift</th>
+              <th scope="col" data-i18n="events.th_count">count</th>
+              <th scope="col" data-i18n="events.th_diamonds">diamonds</th>
+              <th scope="col" data-i18n="events.th_gifters">gifters</th>
+              <th scope="col" class="acc-money-h" data-i18n="events.th_payout"
+                  data-i18n-title="events.th_payout_title"
+                  title="a range across third-party diamond rates — TikTok publishes no rate">est. payout</th>
+              <th scope="col" data-i18n="events.th_last">last</th>
             </tr>
           </thead>
           <tbody id="acc-gift-rows"></tbody>
@@ -1203,27 +1335,29 @@
 
         <p class="acc-cap" id="acc-gift-cap" hidden></p>
 
-        <h3 class="acc-h" id="acc-gifter-title">gifters · by diamonds</h3>
+        <h3 class="acc-h" id="acc-gifter-title" data-i18n="events.gifter_title">gifters · by diamonds</h3>
         <table class="acct acc-by-gifter" id="acc-gifters" aria-labelledby="acc-gifter-title">
-          <caption class="vhide">gifters in this view, by diamonds</caption>
+          <caption class="vhide" data-i18n="events.cap_gifters">gifters in this view, by diamonds</caption>
           <colgroup>
             <col style="width:38%"><col style="width:10%"><col style="width:16%">
             <col style="width:18%"><col style="width:18%">
           </colgroup>
           <thead>
             <tr>
-              <th scope="col">gifter</th>
-              <th scope="col">gifts</th>
-              <th scope="col">diamonds</th>
-              <th scope="col" class="acc-money-h" title="a range across third-party diamond rates — TikTok publishes no rate">est. payout</th>
-              <th scope="col">last gift</th>
+              <th scope="col" data-i18n="events.th_gifter">gifter</th>
+              <th scope="col" data-i18n="events.th_gifts">gifts</th>
+              <th scope="col" data-i18n="events.th_diamonds">diamonds</th>
+              <th scope="col" class="acc-money-h" data-i18n="events.th_payout"
+                  data-i18n-title="events.th_payout_title"
+                  title="a range across third-party diamond rates — TikTok publishes no rate">est. payout</th>
+              <th scope="col" data-i18n="events.th_last_gift">last gift</th>
             </tr>
           </thead>
           <tbody id="acc-gifter-rows"></tbody>
         </table>
 
         <p class="acc-more" id="acc-more-wrap">
-          <button type="button" id="acc-more" hidden>Show 25 more</button>
+          <button type="button" id="acc-more" hidden data-i18n="events.show_more">Show 25 more</button>
           <span class="acc-count" id="acc-gifter-count"></span>
         </p>
       </section>
@@ -1233,10 +1367,10 @@
            the counts say how many arrivals, this says through which surface. -->
       <section class="arrivals" id="arrivals" aria-labelledby="arrivals-title">
         <div class="arr-head">
-          <h2 id="arrivals-title">how viewers arrived<span class="arr-span" id="arrivals-span"></span></h2>
+          <h2 id="arrivals-title"><span data-i18n="events.arrivals_title">how viewers arrived</span><span class="arr-span" id="arrivals-span"></span></h2>
           <button type="button" class="acc-tog" id="arr-tog" aria-expanded="false"
                   aria-controls="arr-panel">
-            <span class="caret" aria-hidden="true">▸</span><span>source split</span>
+            <span class="caret" aria-hidden="true">▸</span><span data-i18n="events.source_split">source split</span>
           </button>
         </div>
         <div class="arr-panel" id="arr-panel" hidden>
@@ -1245,23 +1379,23 @@
             <p class="arr-asof" id="arr-asof" hidden></p>
           </div>
           <p class="arr-rec" id="arr-rec" hidden></p>
-          <p class="arr-frame" id="arr-frame">arrivals in this window — people entering, not people watching</p>
-          <p class="arr-scope" id="arr-scope">not narrowed by the filters below — this reads the stream and the window, nothing else</p>
+          <p class="arr-frame" id="arr-frame" data-i18n="events.arr_frame">arrivals in this window — people entering, not people watching</p>
+          <p class="arr-scope" id="arr-scope" data-i18n="events.arr_scope">not narrowed by the filters below — this reads the stream and the window, nothing else</p>
 
-          <p class="arr-empty" id="arr-empty" hidden>No arrivals recorded yet. The source labels only appear once people start joining.</p>
+          <p class="arr-empty" id="arr-empty" hidden data-i18n="events.arr_empty">No arrivals recorded yet. The source labels only appear once people start joining.</p>
 
           <div id="arr-body" hidden>
             <table class="acct arr-src" id="arr-src">
-              <caption class="vhide">entries by arrival source</caption>
+              <caption class="vhide" data-i18n="events.cap_arrivals">entries by arrival source</caption>
               <colgroup>
                 <col style="width:52%"><col style="width:16%"><col style="width:16%"><col style="width:16%">
               </colgroup>
               <thead>
                 <tr>
-                  <th scope="col">source</th>
-                  <th scope="col">entries</th>
-                  <th scope="col">people</th>
-                  <th scope="col">share</th>
+                  <th scope="col" data-i18n="events.th_source">source</th>
+                  <th scope="col" data-i18n="events.th_entries">entries</th>
+                  <th scope="col" data-i18n="events.th_people">people</th>
+                  <th scope="col" data-i18n="events.th_share">share</th>
                 </tr>
               </thead>
               <tbody id="arr-src-rows"></tbody>
@@ -1270,7 +1404,7 @@
             <p class="arr-follow" id="arr-follow" hidden></p>
 
             <div class="arr-spark-wrap" id="arr-spark-wrap" hidden>
-              <p class="acc-h">arrivals per hour</p>
+              <p class="acc-h" data-i18n="events.arrivals_per_hour">arrivals per hour</p>
               <div class="arr-spark" id="arr-spark"></div>
               <p class="arr-axis mono" id="arr-axis">
                 <span id="arr-first-hour"></span><span id="arr-last-hour"></span>
@@ -1283,132 +1417,242 @@
           <!-- Outside #arr-body on purpose: the caveat is the panel's honesty
                footer, so it survives the empty state too and never scrolls. -->
           <div class="arr-foot" id="arr-foot">
-            <p class="arr-caveat" id="arr-caveat">TikTok labels each entry, not each viewer; unlabelled entries are counted, not hidden.</p>
-            <p class="arr-caveat arr-warn" id="arr-warn" hidden>A third or more of arrivals were unlabelled, so treat the split as indicative.</p>
+            <p class="arr-caveat" id="arr-caveat" data-i18n="events.arr_caveat">TikTok labels each entry, not each viewer; unlabelled entries are counted, not hidden.</p>
+            <p class="arr-caveat arr-warn" id="arr-warn" hidden data-i18n="events.arr_warn">A third or more of arrivals were unlabelled, so treat the split as indicative.</p>
           </div>
         </div>
       </section>
     </div>
 
-    <p class="band-msg" id="band-msg">Loading the summary…</p>
+    <p class="band-msg" id="band-msg" data-i18n="events.summary_loading">Loading the summary…</p>
   </section>
 
   <!-- Filters sit against the feed they narrow, not against the band above:
        the band is a summary of a different endpoint and is not filtered. -->
-  <section class="filters" id="filters" aria-label="filter the event log">
+  <section class="filters" id="filters" data-i18n-aria="events.filters_aria" aria-label="filter the event log">
     <div class="fbar">
-      <div class="toggles" id="f-types" role="group" aria-label="event types"></div>
+      <div class="toggles" id="f-types" role="group" data-i18n-aria="events.types_aria" aria-label="event types"></div>
       <div class="fsearch">
-        <label class="vhide" for="f-q">search events</label>
+        <label class="vhide" for="f-q" data-i18n="events.search_label">search events</label>
         <input id="f-q" type="search" autocomplete="off" spellcheck="false"
+               data-i18n-ph="events.search_placeholder"
                placeholder="search text, user, gift…">
       </div>
-      <div class="frange" id="f-range" role="group" aria-label="time range"></div>
+      <div class="frange" id="f-range" role="group" data-i18n-aria="events.range_aria" aria-label="time range"></div>
       <button type="button" class="fmore" id="f-more" aria-expanded="false"
-              aria-controls="f-panel">More filters</button>
+              aria-controls="f-panel" data-i18n="events.more_filters">More filters</button>
       <button type="button" class="fclear" id="f-clear" disabled
+              data-i18n="events.clear_all" data-i18n-title="events.clear_none_title"
               title="no filters to clear">clear all</button>
     </div>
 
-    <div class="chips" id="f-chips" hidden aria-label="applied filters"></div>
+    <div class="chips" id="f-chips" hidden data-i18n-aria="events.chips_aria" aria-label="applied filters"></div>
 
     <div class="fpanel" id="f-panel" hidden>
       <div class="fgrid">
         <div class="fld">
-          <label class="flabel" for="f-user">user</label>
+          <label class="flabel" for="f-user" data-i18n="events.fld_user">user</label>
           <input id="f-user" type="text" autocomplete="off" spellcheck="false"
+                 data-i18n-ph="events.ph_name_or_id"
                  placeholder="name or user id">
         </div>
 
         <div class="fld">
-          <span class="flabel" id="f-gift-label">gift · exact name</span>
+          <span class="flabel" id="f-gift-label" data-i18n="events.fld_gift">gift · exact name</span>
           <div class="giftpick" id="f-gifts" role="group" aria-labelledby="f-gift-label">
-            <p class="ghost">open the panel to load gift names</p>
+            <p class="ghost" data-i18n="events.gift_loading">open the panel to load gift names</p>
           </div>
         </div>
 
         <div class="fld">
-          <span class="flabel">diamonds</span>
+          <span class="flabel" data-i18n="events.fld_diamonds">diamonds</span>
           <div class="pair">
-            <input id="f-dmin" type="number" min="0" step="1" placeholder="min" aria-label="minimum diamonds">
+            <input id="f-dmin" type="number" min="0" step="1"
+                   data-i18n-ph="events.ph_min" data-i18n-aria="events.aria_min_diamonds"
+                   placeholder="min" aria-label="minimum diamonds">
             <span class="fdash" aria-hidden="true">–</span>
-            <input id="f-dmax" type="number" min="0" step="1" placeholder="max" aria-label="maximum diamonds">
+            <input id="f-dmax" type="number" min="0" step="1"
+                   data-i18n-ph="events.ph_max" data-i18n-aria="events.aria_max_diamonds"
+                   placeholder="max" aria-label="maximum diamonds">
           </div>
           <span class="hint" id="f-diamond-hint"></span>
         </div>
 
         <div class="fld">
-          <span class="flabel">repeat</span>
+          <span class="flabel" data-i18n="events.fld_repeat">repeat</span>
           <div class="pair">
-            <input id="f-rmin" type="number" min="1" step="1" placeholder="min" aria-label="minimum repeat count">
+            <input id="f-rmin" type="number" min="1" step="1"
+                   data-i18n-ph="events.ph_min" data-i18n-aria="events.aria_min_repeat"
+                   placeholder="min" aria-label="minimum repeat count">
             <span class="fdash" aria-hidden="true">–</span>
-            <input id="f-rmax" type="number" min="1" step="1" placeholder="max" aria-label="maximum repeat count">
+            <input id="f-rmax" type="number" min="1" step="1"
+                   data-i18n-ph="events.ph_max" data-i18n-aria="events.aria_max_repeat"
+                   placeholder="max" aria-label="maximum repeat count">
           </div>
-          <span class="hint">how many times a gift was sent in one frame</span>
+          <span class="hint" data-i18n="events.hint_repeat">how many times a gift was sent in one frame</span>
         </div>
 
         <div class="fld">
-          <span class="flabel">likes</span>
+          <span class="flabel" data-i18n="events.fld_likes">likes</span>
           <div class="pair">
-            <input id="f-lmin" type="number" min="0" step="1" placeholder="min" aria-label="minimum likes">
+            <input id="f-lmin" type="number" min="0" step="1"
+                   data-i18n-ph="events.ph_min" data-i18n-aria="events.aria_min_likes"
+                   placeholder="min" aria-label="minimum likes">
             <span class="fdash" aria-hidden="true">–</span>
-            <input id="f-lmax" type="number" min="0" step="1" placeholder="max" aria-label="maximum likes">
+            <input id="f-lmax" type="number" min="0" step="1"
+                   data-i18n-ph="events.ph_max" data-i18n-aria="events.aria_max_likes"
+                   placeholder="max" aria-label="maximum likes">
           </div>
           <span class="hint" id="f-like-hint"></span>
         </div>
 
         <div class="fld">
-          <span class="flabel">events</span>
+          <span class="flabel" data-i18n="events.fld_events">events</span>
           <label class="check" for="f-cmd">
-            <input id="f-cmd" type="checkbox"> commands only
+            <input id="f-cmd" type="checkbox"> <span data-i18n="events.commands_only">commands only</span>
           </label>
           <label class="check" for="f-join">
-            <input id="f-join" type="checkbox"> include joins
+            <input id="f-join" type="checkbox"> <span data-i18n="events.include_joins">include joins</span>
           </label>
+          <div class="checks" id="f-guests" role="group"
+               data-i18n-aria="events.fld_guest" aria-label="guest activity">
+            <label class="check" for="f-t-guest-join">
+              <input id="f-t-guest-join" type="checkbox" data-gtype="guest_join">
+              <span data-i18n="events.type_guest_join">guest joined</span>
+            </label>
+            <label class="check" for="f-t-guest-leave">
+              <input id="f-t-guest-leave" type="checkbox" data-gtype="guest_leave">
+              <span data-i18n="events.type_guest_leave">guest left</span>
+            </label>
+            <label class="check" for="f-t-cohost-start">
+              <input id="f-t-cohost-start" type="checkbox" data-gtype="cohost_start">
+              <span data-i18n="events.type_cohost_start">co-host started</span>
+            </label>
+            <label class="check" for="f-t-cohost-end">
+              <input id="f-t-cohost-end" type="checkbox" data-gtype="cohost_end">
+              <span data-i18n="events.type_cohost_end">co-host ended</span>
+            </label>
+          </div>
         </div>
 
         <div class="fld">
-          <span class="flabel">server order</span>
-          <div class="frange" id="f-order" role="group" aria-label="server order">
-            <button type="button" data-order="desc" aria-pressed="true">newest first</button>
-            <button type="button" data-order="asc" aria-pressed="false">oldest first</button>
+          <span class="flabel" data-i18n="events.fld_order">server order</span>
+          <div class="frange" id="f-order" role="group"
+               data-i18n-aria="events.order_aria" aria-label="server order">
+            <button type="button" data-order="desc" aria-pressed="true"
+                    data-i18n="events.order_desc">newest first</button>
+            <button type="button" data-order="asc" aria-pressed="false"
+                    data-i18n="events.order_asc">oldest first</button>
           </div>
-          <span class="hint">pages are fetched in this order; the list is always drawn newest first</span>
+          <span class="hint" data-i18n="events.hint_order">pages are fetched in this order; the list is always drawn newest first</span>
         </div>
       </div>
     </div>
+    <!-- The export is the same filtered set this page is showing, in four
+         formats the server already renders. The menu is here and not in the
+         bar so a long label in German cannot push the search box off the row. -->
+    <div class="fexport" id="fexport">
+      <button type="button" class="fmore" id="export-btn" aria-expanded="false"
+              aria-haspopup="menu" aria-controls="export-menu">
+        <span data-i18n="events.export">export</span>
+        <span class="caret" aria-hidden="true">▾</span>
+      </button>
+      <ul class="fmenu" id="export-menu" role="menu" hidden
+          aria-labelledby="export-btn">
+        <li role="none">
+          <button type="button" role="menuitem" data-format="csv">
+            <span class="fmt">CSV</span>
+            <span class="what" data-i18n="events.export_csv">spreadsheet</span>
+          </button>
+        </li>
+        <li role="none">
+          <button type="button" role="menuitem" data-format="json">
+            <span class="fmt">JSON</span>
+            <span class="what" data-i18n="events.export_json">raw rows</span>
+          </button>
+        </li>
+        <li role="none">
+          <button type="button" role="menuitem" data-format="xlsx">
+            <span class="fmt">XLSX</span>
+            <span class="what" data-i18n="events.export_xlsx">Excel workbook</span>
+          </button>
+        </li>
+        <li role="none">
+          <button type="button" role="menuitem" data-format="pdf">
+            <span class="fmt">PDF</span>
+            <span class="what" data-i18n="events.export_pdf">printable</span>
+          </button>
+        </li>
+      </ul>
+    </div>
   </section>
 
-  <p class="empty" id="empty"><strong>No events yet.</strong><span id="empty-why"></span></p>
+  <p class="empty" id="empty"><strong data-i18n="events.empty_title">No events yet.</strong><span id="empty-why"></span></p>
 
   <p class="empty" id="empty-filtered" hidden>
-    <strong>No events match these filters.</strong>
+    <strong data-i18n="events.empty_filtered_title">No events match these filters.</strong>
     <span id="empty-filtered-why"></span>
-    <button type="button" class="act" id="empty-clear">Clear all filters</button>
+    <button type="button" class="act" id="empty-clear" data-i18n="events.empty_clear">Clear all filters</button>
   </p>
 
-  <ol class="log" id="log" aria-live="polite" aria-label="events, newest first"></ol>
+  <!-- Chat translation, the way WeChat reads a foreign room: the original
+       stays exactly where it is and the translation sits under it, smaller and
+       muted. Off by default; the choice and the target are remembered per
+       browser, not per stream. -->
+  <div class="tlbar" id="tlbar">
+    <label class="tl-switch" for="tl-on">
+      <input type="checkbox" id="tl-on">
+      <span data-i18n="events.tl_toggle">auto translate chat</span>
+    </label>
+    <label class="tl-what" for="tl-target" data-i18n="events.tl_target">translate to</label>
+    <select id="tl-target"></select>
+    <span class="tl-state" id="tl-state" hidden></span>
+  </div>
+
+  <ol class="log" id="log" aria-live="polite" data-i18n-aria="events.log_aria" aria-label="events, newest first"></ol>
 
   <div class="pager" id="pager" hidden>
-    <button type="button" id="load-more" hidden>Load older events ↓</button>
+    <button type="button" id="load-more" hidden data-i18n="events.load_older">Load older events ↓</button>
     <span class="note" id="pager-note" hidden></span>
   </div>
 
   <div class="foot">
-    <span>history: <span class="mono" id="stat-backfill">0</span> from <span class="mono">/api/events</span></span>
-    <span>seen in this view: <span class="mono" id="stat-seen">0</span></span>
-    <span>kept: <span class="mono" id="stat-kept">0</span> / <span class="mono" id="stat-cap">500</span> rows</span>
-    <span>matches: <span class="mono" id="stat-match">—</span><span id="stat-match-note"></span></span>
+    <span><span data-i18n="events.foot_history">history:</span>
+      <span class="mono" id="stat-backfill">0</span>
+      <span data-i18n="events.foot_from">from</span> <span class="mono">/api/events</span></span>
+    <span><span data-i18n="events.foot_seen">seen in this view:</span>
+      <span class="mono" id="stat-seen">0</span></span>
+    <span><span data-i18n="events.foot_kept">kept:</span>
+      <span class="mono" id="stat-kept">0</span> /
+      <span class="mono" id="stat-cap">500</span>
+      <span data-i18n="events.foot_rows">rows</span></span>
+    <span><span data-i18n="events.foot_matches">matches:</span>
+      <span class="mono" id="stat-match">—</span><span id="stat-match-note"></span></span>
   </div>
 
-  <button class="jump" id="jump" hidden aria-label="Jump to the newest event"
-          title="Jump to the newest event">↑ newest</button>
+  <button class="jump" id="jump" hidden data-i18n-aria="events.jump"
+          data-i18n-title="events.jump" aria-label="Jump to the newest event"
+          title="Jump to the newest event">↑ <span data-i18n="events.jump_text">newest</span></button>
 </main>
 
 <script src="/overlays/overlay-client.js"></script>
 <script>
   (function () {
     'use strict';
+
+    /* Every word this page writes goes through T(). The English lives in
+       frontend/locales/en.json, the markup keeps its English as the fallback,
+       and a page with no dictionary still reads as a page. */
+    var I18n = window.TikBoxI18n || null;
+    function T(key, vars) { return I18n ? I18n.t(key, vars) : key; }
+    function nfmt(n) { return I18n ? I18n.number(n) : String(n); }
+    function nfmtFixed(n, digits) {
+      return I18n
+        ? I18n.number(n, { minimumFractionDigits: digits, maximumFractionDigits: digits })
+        : Number(n).toLocaleString('en-US', {
+          minimumFractionDigits: digits, maximumFractionDigits: digits
+        });
+    }
 
     /* This page is a diagnostic surface: it shows what actually arrived, so
        every value rendered here is viewer-supplied text and goes in through
@@ -1424,21 +1668,21 @@
        "24 h" on the button and "last 24 h" beside the number are the same
        window, spelled for a glance and for a read. */
     var WINDOWS = {
-      day: 'last 24 h',
-      hour: 'last hour',
-      session: 'this session'
+      day: 'events.win_label_day',
+      hour: 'events.win_label_hour',
+      session: 'events.win_label_session'
     };
     /* [by_type key, plural label] -- every type is shown, so a row that reads
        zero is a measurement, not a gap. "like events" is the count of like
        events in the window; the room's own like total is a different number
        and is labelled separately above the grid. */
     var TYPES = [
-      ['like', 'like events'],
-      ['chat', 'chat'],
-      ['gift', 'gifts'],
-      ['follow', 'follows'],
-      ['share', 'shares'],
-      ['subscribe', 'subscribes']
+      ['like', 'events.type_like_events'],
+      ['chat', 'events.type_chat'],
+      ['gift', 'events.type_gift'],
+      ['follow', 'events.type_follow'],
+      ['share', 'events.type_share'],
+      ['subscribe', 'events.type_subscribe']
     ];
     /* The gift table runs two triplets to a row (the header repeats), so six
        gift types cost three rows instead of six. That keeps the band off the
@@ -1620,14 +1864,16 @@
       var d = data || {};
       if (type === 'chat') {
         var body = d.comment || d.message || d.text || '';
-        return body ? clip(body, 90) : 'chat frame with no text';
+        /* The whole message, wrapped, never cut: a translation sits under this
+           line and the original has to stay fully readable above it. */
+        return body ? String(body).replace(/\s+/g, ' ').trim() : T('events.chat_no_text');
       }
       if (type === 'like') {
         var n = num(d.like_count) || num(d.count);
-        return n ? '\u00d7' + n.toLocaleString('en-US') + ' likes' : 'like';
+        return n ? '\u00d7' + nfmt(n) + ' ' + T('events.word_likes') : T('events.word_like');
       }
       if (type === 'gift') {
-        var name = clip(d.gift_name || 'gift', 40);
+        var name = clip(d.gift_name || T('events.word_gift'), 40);
         var count = num(d.repeat_count) || 1;
         var diamonds = 0;
         if (typeof window.giftDiamonds === 'function') {
@@ -1636,13 +1882,26 @@
         /* "1 diamond", not "1 diamonds": a one-diamond gift is common (Heart
            Me is one) and the plural on a single unit reads as a bug. */
         return name + ' \u00d7' + count +
-          (diamonds ? ' \u00b7 ' + diamonds.toLocaleString('en-US') +
-            (diamonds === 1 ? ' diamond' : ' diamonds') : '');
+          (diamonds ? ' \u00b7 ' + nfmt(diamonds) + ' ' +
+            (diamonds === 1 ? T('events.word_diamond') : T('events.word_diamonds')) : '');
       }
-      if (type === 'follow') return 'followed';
-      if (type === 'share') return 'shared the stream';
-      if (type === 'subscribe') return 'subscribed';
-      if (type === 'join') return 'joined';
+      if (type === 'follow') return T('events.summary_followed');
+      if (type === 'share') return T('events.summary_shared');
+      if (type === 'subscribe') return T('events.summary_subscribed');
+      if (type === 'join') return T('events.summary_joined');
+      /* The name is the row's own column, so the sentence starts after it:
+         "Kim" + "joined the guest box" reads as one line across the row. */
+      if (type === 'guest_join' || type === 'guest_leave' ||
+          type === 'cohost_start' || type === 'cohost_end') {
+        var trace = guestTrace(type, d);
+        var line =
+          type === 'guest_join' ? T('events.sum_guest_joined') :
+          type === 'guest_leave' ? T('events.sum_guest_left') :
+          type === 'cohost_start' ? T('events.sum_cohost_started') :
+          T('events.sum_cohost_ended');
+        var box = occupancyLine(trace, type);
+        return box ? line + ' \u00b7 ' + box : line;
+      }
       var guess = d.comment || d.message || d.text || d.gift_name;
       return guess ? clip(guess, 90) : '';
     }
@@ -1657,7 +1916,24 @@
     }
 
     function viewerOf(event) {
-      return clip(event.display_name || event.username || '', 40);
+      /* A link-layer frame can know only an id. An id is a worse name than a
+         handle, but a blank column reads as a broken row. */
+      return clip(event.display_name || event.username || event.user_id || '', 40);
+    }
+
+    /* The Heart Me chip is OUR inference from this stream's gift history, never
+       TikTok's own "heart available" flag -- the wire carries no such field.
+       "never" renders nothing: a wall of "never" is noise, not information. */
+    var HEART_CHIP_TITLE = "inferred from this stream's gift history, not from TikTok";
+    function heartChipFor(heart) {
+      if (!heart || heart.state === 'never') return null;
+      var chip = document.createElement('span');
+      chip.className = 'hm-chip' + (heart.state === 'sent_today' ? ' today' : '');
+      chip.textContent = heart.state === 'sent_today'
+        ? 'heart today'
+        : 'heart \u00b7 ' + (heart.days_since == null ? 'earlier' : heart.days_since + 'd ago');
+      chip.title = HEART_CHIP_TITLE;
+      return chip;
     }
 
     function isLoud(type) {
@@ -1676,20 +1952,47 @@
 
       var type = document.createElement('span');
       type.className = 'type mono';
-      type.textContent = clip(entry.type || 'event', 14);
+      type.textContent = clip(typeWord(entry.type), 14);
 
       var user = document.createElement('span');
       user.className = 'user';
-      user.textContent = entry.user;
+      var userName = document.createElement('span');
+      userName.className = 'nm';
+      userName.textContent = entry.user;
+      user.appendChild(userName);
+      var heartChip = heartChipFor(entry.heart);
+      if (heartChip) user.appendChild(heartChip);
 
       var summary = document.createElement('span');
       summary.className = 'summary';
-      summary.textContent = entry.summary;
+      if (entry.trace) {
+        /* Leading, so it sits at the start of the sentence in both directions:
+         right in Arabic, left in English. */
+        var inferred = entry.trace.inferred;
+        if (inferred) {
+          var badge = document.createElement('span');
+          badge.className = 'inf';
+          badge.textContent = T('events.inferred');
+          badge.title = T('events.inferred_title');
+          summary.appendChild(badge);
+        }
+        var traceLine = traceTitle(entry.trace);
+        if (traceLine) summary.title = traceLine;
+      }
+      summary.appendChild(document.createTextNode(entry.summary));
+      /* The row keeps its identity: a translation that lands a second later is
+         drawn into this row, not into a new one. */
+      li.dataset.id = entry.id;
+      if (entry.type === 'chat') {
+        li.dataset.chat = '1';
+        if (entry.text && entry.text !== entry.summary) summary.title = entry.text;
+      }
 
       li.appendChild(time);
       li.appendChild(type);
       li.appendChild(user);
       li.appendChild(summary);
+      tlDecorate(li, entry);
       return li;
     }
 
@@ -1733,32 +2036,29 @@
       emptyFilteredEl.hidden = !empty || !filtered;
       if (empty && filtered) {
         emptyFilteredWhy.textContent = f.types.length === 0
-          ? 'No event type is switched on, so nothing can match. The other filters still stand.'
-          : 'Nothing stored on the server answers to this exact combination. ' +
-            'Removing a filter or widening the range usually brings rows back.';
+          ? T('events.empty_no_type')
+          : T('events.empty_no_match');
         return;
       }
       if (!empty) return;
       var why;
       if (connState === 'live') {
-        why = 'The event socket is connected, so anything TikTok sends for this ' +
-          'stream will appear here. Either the stream is not live yet, or ' +
-          'nothing has happened since this page opened.';
+        why = T('events.empty_live');
       } else if (connState === 'reconnecting') {
-        why = 'The event socket is reconnecting. Until it is back, this page can ' +
-          'only show what the backend has already stored.';
+        why = T('events.empty_reconnecting');
       } else {
-        why = 'The event socket is down and no history came back from the API. ' +
-          'If that lasts, check that the backend is up and that the ingest ' +
-          'daemon is connected.';
+        why = T('events.empty_down');
       }
       emptyWhy.textContent = why;
     }
 
+    var lastConnDetail = '';
     function setConn(state, detail) {
       connState = state;
+      lastConnDetail = detail || '';
       connEl.dataset.state = state;
-      connEl.textContent = detail || state;
+      connEl.textContent = T('events.conn_' +
+        String(detail || state).replace(/[^a-zA-Z]+/g, '_'));
       paintEmpty();
     }
 
@@ -1828,12 +2128,18 @@
           ts: ev.timestamp,
           type: type,
           user: viewerOf(ev),
-          summary: summarize(type, payloadOf(ev))
+          heart: ev.heart_me || null,
+          summary: summarize(type, payloadOf(ev)),
+          trace: guestTrace(type, payloadOf(ev)),
+          /* The full comment, kept for translation: the row shows 90 characters
+             and the translation must not be built from the shortened line. */
+          text: type === 'chat' ? chatBody(ev) : ''
         };
         /* No stamp reads as "now" in the row, so it sorts as now as well. */
         var at = slotFor(msFromStamp(entry.ts) || Date.now());
         model.splice(at, 0, entry);
         logEl.insertBefore(rowFor(entry, animate), logEl.children[at] || null);
+        tlQueue(entry);
         added += 1;
         /* Backfill counts too. It is the same stored event either way, and the
            old counter only moved on socket frames, so a quiet minute with 200
@@ -1858,12 +2164,96 @@
        reads the same. "join" is real and always reported in by_type, but it is
        rare enough that it lives behind "More filters" instead of taking a chip
        in the one line the bar is allowed to cost. */
-    var ALL_TYPES = ['chat', 'gift', 'like', 'follow', 'subscribe', 'share', 'join'];
+    var ALL_TYPES = ['chat', 'gift', 'like', 'follow', 'subscribe', 'share', 'join',
+      'guest_join', 'guest_leave', 'cohost_start', 'cohost_end'];
     var BAR_TYPES = ['chat', 'gift', 'like', 'follow', 'subscribe', 'share'];
+    /* The noun for a type is a key, so the toggles and the chip row say it in
+       the reader's language; events.type_* is the plural the band uses. */
     var TYPE_WORD = {
-      chat: 'chat', gift: 'gift', like: 'like', follow: 'follow',
-      subscribe: 'subscribe', share: 'share', join: 'join'
+      chat: 'events.word_chat', gift: 'events.word_gift', like: 'events.word_like',
+      follow: 'events.word_follow', subscribe: 'events.word_subscribe',
+      share: 'events.word_share', join: 'events.word_join',
+      guest_join: 'events.word_guest', guest_leave: 'events.word_guest',
+      cohost_start: 'events.word_cohost', cohost_end: 'events.word_cohost'
     };
+
+    /* The reason a link-layer row carries is a short English phrase from a
+       fixed set. It reaches the reader as a title, in their language: the
+       English words are a key here, never text on the page. */
+    var REASON_KEY = {
+      'roster': 'events.reason_roster',
+      'a room joined the box': 'events.reason_room_joined',
+      'a room left the box': 'events.reason_room_left',
+      'a guest took a seat': 'events.reason_guest_seated',
+      'a guest left the seat': 'events.reason_guest_unseated',
+      'join_direct': 'events.reason_join_direct',
+      'leave': 'events.reason_leave',
+      'kick_out': 'events.reason_kick_out',
+      'our room left the group': 'events.reason_our_room_left',
+      'group down to one room': 'events.reason_group_single',
+      'layout_state seat occupancy': 'events.reason_seat_occupancy'
+    };
+
+    function typeWord(type) {
+      var key = TYPE_WORD[type] || ('events.word_' + type);
+      var word = T(key);
+      return word === key ? String(type || T('events.word_event')) : word;
+    }
+
+    /* A count that is not there is not zero: it is nothing to say. */
+    function countOf(value) {
+      var n = Number(value);
+      return value === null || value === undefined || value === '' || !isFinite(n) ? null : n;
+    }
+
+    function reasonText(raw) {
+      if (!raw) return '';
+      var key = REASON_KEY[String(raw)];
+      return key ? T(key) : T('events.reason_unknown');
+    }
+
+    /* What a link-layer frame has to say beyond its sentence: whether TikTok
+       said it or the box layout implied it, why, and how full the box was. */
+    function guestTrace(type, data) {
+      if (type !== 'guest_join' && type !== 'guest_leave' &&
+          type !== 'cohost_start' && type !== 'cohost_end') return null;
+      var detail = (data && data.detail) || {};
+      var before = detail.before && detail.before.occupancy;
+      var after = detail.after && detail.after.occupancy;
+      return {
+        inferred: detail.inferred === true,
+        reason: reasonText(detail.reason),
+        before: countOf(before),
+        after: countOf(after)
+      };
+    }
+
+    /* Only a co-host row says how full the box is, and only in the right
+       tense: when it starts, how many are in it now; when it ends, how many
+       were. A guest row stays a plain sentence -- its before/after is in the
+       title. A number that is not there says nothing. */
+    function occupancyLine(trace, type) {
+      if (type === 'cohost_start') {
+        return trace.after === null ? '' : T('events.sum_occupancy', { n: String(trace.after) });
+      }
+      if (type === 'cohost_end') {
+        return trace.before === null ? '' : T('events.sum_occupancy_was', { n: String(trace.before) });
+      }
+      return '';
+    }
+
+    function traceTitle(trace) {
+      var bits = [];
+      if (trace.inferred) bits.push(T('events.trace_inferred'));
+      if (trace.reason) bits.push(trace.reason);
+      if (trace.before !== null && trace.after !== null) {
+        bits.push(T('events.trace_occupancy',
+          { before: String(trace.before), after: String(trace.after) }));
+      } else if (trace.after !== null) {
+        bits.push(T('events.sum_occupancy', { n: String(trace.after) }));
+      }
+      return bits.join(' \u00b7 ');
+    }
     /* 15m | 1h | 24h | 7d | all, in seconds. 0 is "no lower bound", and all is
        the default so a bare /events still means the whole stored history. */
     var RANGES = [['15m', 900], ['1h', 3600], ['24h', 86400], ['7d', 604800], ['all', 0]];
@@ -2042,8 +2432,7 @@
           view.cursor = null;
           view.ended = true;
           paintPager({
-            note: 'The event history could not be read (' + err.message +
-              '). The live tail still arrives over the socket.'
+            note: T('events.history_error', { e: err.message })
           });
           paintEmpty();
         });
@@ -2074,7 +2463,7 @@
       if (!f.types.length) {
         /* No type selected: nothing can match, and "no event_type at all"
            means every type to the endpoint, so this never becomes a request. */
-        paintPager({ note: 'No event type is selected, so the feed is empty.' });
+        paintPager({ note: T('events.feed_empty_no_type') });
         paintToggles();
         return Promise.resolve();
       }
@@ -2177,12 +2566,12 @@
       var n = matchCount();
       matchEl.textContent = n === null ? '\u2014' : fmtInt(n);
       var note = '';
-      if (statsStale) note = ' \u00b7 stats stale';
-      else if (view.pages > 1) note = ' \u00b7 ' + view.pages + ' pages';
+      if (statsStale) note = ' \u00b7 ' + T('events.stats_stale');
+      else if (view.pages > 1) note = ' \u00b7 ' + T('events.pages', { n: nfmt(view.pages) });
       matchNoteEl.textContent = note;
       matchEl.title = statsAt
-        ? 'from /api/events/stats at ' + clock(statsAt) + ', under every filter except the type toggles'
-        : 'no answer from /api/events/stats yet';
+        ? T('events.match_title', { t: clock(statsAt) })
+        : T('events.match_none');
     }
 
     function paintHints() {
@@ -2197,12 +2586,12 @@
          quietly short is worse than none. The exact total lives in the gift
          accounting, which asks a different endpoint for it. */
       diamondHint.textContent = s.capped === true
-        ? 'the gift list is capped by the server'
+        ? T('events.hint_gift_capped')
         : '';
       var likes = readCount(s.like_increment_total);
-      likeHint.textContent = likes === null ? '' : fmtInt(likes) + ' like increments in view';
+      likeHint.textContent = likes === null ? '' : T('events.hint_likes', { n: fmtInt(likes) });
       var max = readCount(s.like_room_max);
-      likeHint.title = max === null ? '' : 'the room like counter reached ' + fmtInt(max);
+      likeHint.title = max === null ? '' : T('events.hint_likes_title', { n: fmtInt(max) });
     }
 
     /* ---------------------------------------------------- gift accounting */
@@ -2261,10 +2650,7 @@
         rounded = Math.round(n * 100) / 100;
       }
       if (rounded === 0) return '< $0.01';
-      return '$' + rounded.toLocaleString('en-US', {
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits
-      });
+      return '$' + nfmtFixed(rounded, digits);
     }
 
     var SUBCENT = '< $0.01';
@@ -2289,12 +2675,12 @@
       var lo = usdText(low, underlying, w);
       var hi = usdText(high, underlying, w);
       if (lo === null && hi === null) return null;
-      if (lo === null) return 'up to ' + approx(hi);
-      if (hi === null) return 'from ' + approx(lo);
+      if (lo === null) return T('events.money_up_to', { v: approx(hi) });
+      if (hi === null) return T('events.money_from', { v: approx(lo) });
       if (lo === hi) return approx(lo);
       /* A floor under a cent is "up to" its ceiling: "< $0.01\u2013$0.01"
          cannot be read aloud. */
-      if (lo === SUBCENT || lo === ZERO) return 'up to ' + approx(hi);
+      if (lo === SUBCENT || lo === ZERO) return T('events.money_up_to', { v: approx(hi) });
       return '\u2248 ' + lo + '\u2013' + hi;
     }
 
@@ -2305,11 +2691,11 @@
       if (m === null) return '';
       m = m.replace(/^\$/, '');
       var r = rateText(rate);
-      if (r) return 'midpoint $' + m + ' at ' + r + '/diamond';
+      if (r) return T('events.mid_at_rate', { m: m, r: r });
       var rl = rateText(low);
       var rh = rateText(high);
-      if (rl && rh) return 'midpoint $' + m + ' (rate ' + rl + '\u2013' + rh + ' per diamond)';
-      return 'midpoint $' + m;
+      if (rl && rh) return T('events.mid_rate_range', { m: m, lo: rl, hi: rh });
+      return T('events.mid', { m: m });
     }
 
     /* The rate is quoted as the response gives it: rounding 0.005 to a cent
@@ -2360,24 +2746,29 @@
       var range = moneyRange(p.low, p.high, behind);
       if (wideMoney() && p.low !== p.high) {
         return accCell(range || '\u2014', (cls || '') + ' mono',
-          'midpoint ' + (money(p.mid, behind) || '\u2014'));
+          T('events.payout_midpoint', { v: money(p.mid, behind) || '\u2014' }));
       }
       var td = accCell(money(p.mid, behind) || '\u2014', (cls || '') + ' mono');
-      if (range) td.title = range + ' across third-party diamond rates';
+      if (range) td.title = T('events.payout_range_title', { range: range });
       return td;
     }
 
     function windowWords() {
-      if (f.range === '15m') return 'last 15 m';
-      if (f.range === '1h') return 'last hour';
-      if (f.range === '24h') return 'last 24 h';
-      if (f.range === '7d') return 'last 7 d';
-      return 'all stored history';
+      if (f.range === '15m') return T('events.win_15m');
+      if (f.range === '1h') return T('events.win_1h');
+      if (f.range === '24h') return T('events.win_24h');
+      if (f.range === '7d') return T('events.win_7d');
+      return T('events.win_all');
     }
 
-    function count(n, word) {
-      return fmtInt(n) + ' ' + word + (n === 1 ? '' : 's');
+    /* "14 gifts", "1 gift". The noun is a keyed pair, so a language that does
+       not pluralise with an s (or has three forms) is not forced into the
+       English rule; callers keep passing the English noun they used to. */
+    function noun(n, word) {
+      var base = 'events.c.' + String(word).replace(/[^a-zA-Z]+/g, '_');
+      return n === 1 ? T(base) : T(base + '_many');
     }
+    function count(n, word) { return fmtInt(n) + ' ' + noun(n, word); }
 
     /* Relative, because "when" in a gift table is a question about now. */
     function relStamp(stamp) {
@@ -2419,7 +2810,7 @@
         .catch(function (err) {
           if (token !== acc.token) return;
           console.warn('[events] gift accounting failed:', err);
-          acc.error = 'The gift accounting could not be read (' + err.message + ').';
+          acc.error = T('events.acc_error', { e: err.message });
           paintAccounting();
         });
     }
@@ -2445,7 +2836,7 @@
     function paintAccounting() {
       accPanelEl.hidden = !acc.open;
       accTogEl.setAttribute('aria-expanded', acc.open ? 'true' : 'false');
-      accTogEl.setAttribute('aria-label', acc.open ? 'hide gift accounting' : 'show gift accounting');
+      accTogEl.setAttribute('aria-label', T(acc.open ? 'events.acc_hide' : 'events.acc_show'));
       accTogEl.querySelector('.caret').textContent = acc.open ? '\u25be' : '\u25b8';
       if (!acc.open) return;
 
@@ -2454,7 +2845,7 @@
         accTotalsEl.replaceChildren();
         var wait = document.createElement('span');
         wait.className = 'n';
-        wait.textContent = acc.error || 'Reading the gift accounting…';
+        wait.textContent = acc.error || T('events.acc_reading');
         accTotalsEl.appendChild(wait);
         accNoteEl.hidden = true;
         accPayoutEl.hidden = true;
@@ -2481,13 +2872,12 @@
       if (totalFrames === 0) {
         var none = document.createElement('span');
         none.className = 'n';
-        none.textContent = 'No gifts in this window.';
+        none.textContent = T('events.gift_empty');
         accTotalsEl.appendChild(none);
       } else if (allUnpriced) {
         var flat = document.createElement('span');
         flat.className = 'n';
-        flat.textContent = count(totalFrames, 'gift') +
-          ', none with a published diamond price.';
+        flat.textContent = T('events.acc_all_unpriced', { gifts: count(totalFrames, 'gift') });
         accTotalsEl.appendChild(flat);
       } else {
         var facts = [];
@@ -2529,7 +2919,7 @@
       } else {
         var payMain = document.createElement('span');
         payMain.className = 'n';
-        payMain.textContent = payoutLine + ' estimated payout';
+        payMain.textContent = T('events.acc_payout', { v: payoutLine });
         accPayoutEl.appendChild(payMain);
         var mid = midpointText(t.est_payout_usd, t.usd_per_diamond,
           t.usd_per_diamond_low, t.usd_per_diamond_high, diamonds);
@@ -2537,7 +2927,7 @@
           var midEl = document.createElement('span');
           midEl.className = 'acc-mid';
           midEl.textContent = mid;
-          midEl.title = 'the midpoint of the range, at the rate the server configured';
+          midEl.title = T('events.acc_mid_title');
           accPayoutEl.appendChild(midEl);
         }
         accPayoutEl.hidden = false;
@@ -2554,8 +2944,8 @@
       } else {
         var spentEl = document.createElement('span');
         spentEl.className = 'n';
-        spentEl.textContent = spentLine + ' spent by viewers (estimated)';
-        spentEl.title = 'coin price varies by pack, region and in-app purchase';
+        spentEl.textContent = T('events.acc_spend', { v: spentLine });
+        spentEl.title = T('events.acc_spend_title');
         accSpendEl.appendChild(spentEl);
         accSpendEl.hidden = false;
       }
@@ -2575,14 +2965,14 @@
       /* Caveats, in the order an operator will ask about them: coupons that do
          not exist, then what the server could not see. */
       var notes = [];
-      if (acc.error) notes.push(acc.error + ' Showing the last answer that worked.');
+      if (acc.error) notes.push(T('events.acc_stale', { e: acc.error }));
       if (unknown > 0 && !allUnpriced) {
         notes.push(unknown === 1
-          ? '1 gift has no published price and is excluded from diamonds and dollars.'
-          : count(unknown, 'gift') + ' have no published price and are excluded from diamonds and dollars.');
+          ? T('events.acc_unknown_one')
+          : T('events.acc_unknown_many', { gifts: count(unknown, 'gift') }));
       }
       if (d.window && d.window.capped === true) {
-        notes.push('The server capped this window, so these totals cover only what it returned.');
+        notes.push(T('events.acc_capped'));
       }
       accNoteEl.textContent = notes.join(' ');
       accNoteEl.hidden = notes.length === 0;
@@ -2611,9 +3001,11 @@
       var totalNames = readCount(d.by_gift_total);
       var truncation = '';
       if (hiddenGifts > 0) {
-        truncation = 'Top ' + fmtInt(shownNames) + ' gift types shown \u2014 ' +
-          count(hiddenGifts, 'more gift type') +
-          (totalNames !== null ? ' not listed.' : ' not listed.');
+        truncation = T('events.acc_top', {
+          shown: fmtInt(shownNames),
+          more: count(hiddenGifts, 'more gift type'),
+          total: totalNames !== null ? fmtInt(totalNames) : ''
+        });
       }
       accGiftCapEl.textContent = truncation;
       accGiftCapEl.hidden = !truncation;
@@ -2621,7 +3013,7 @@
       var gifterFrag = document.createDocumentFragment();
       for (var k = 0; k < acc.gifters.length; k++) {
         var who = acc.gifters[k] && typeof acc.gifters[k] === 'object' ? acc.gifters[k] : {};
-        var name2 = String(who.display_name || who.username || who.user_id || 'unknown');
+        var name2 = String(who.display_name || who.username || who.user_id || T('events.unknown_name'));
         var handle = who.username && String(who.username) !== name2
           ? '@' + String(who.username) : '';
         var tr2 = document.createElement('tr');
@@ -2651,10 +3043,10 @@
       var more = Math.max(0, acc.total - acc.gifters.length);
       accMoreEl.hidden = totalFrames === 0 || more <= 0;
       accMoreEl.disabled = false;
-      accMoreEl.textContent = 'Show ' + fmtInt(Math.min(GIFTER_PAGE, more)) + ' more';
+      accMoreEl.textContent = T('events.show_n_more', { n: fmtInt(Math.min(GIFTER_PAGE, more)) });
       accCountEl.textContent = totalFrames === 0 ? ''
         : (more > 0
-          ? fmtInt(acc.gifters.length) + ' of ' + count(acc.total, 'gifter')
+          ? T('events.count_of', { n: fmtInt(acc.gifters.length), all: count(acc.total, 'gifter') })
           : count(acc.total, 'gifter'));
       accMoreWrapEl.hidden = totalFrames === 0;
     }
@@ -2696,14 +3088,20 @@
        with a muted note: an unrecognised label is information, and dropping it
        would be a lie. */
     var ARRIVAL_SOURCE_FAMILIES = [
-      ['homepage_hot-', 'Recommended feed'],
-      ['follow_recommend-', 'Follow recommendation'],
-      ['homepage_follow-', 'Following feed'],
-      ['live_merge-', 'Live merge'],
-      ['message-', 'Message'],
-      ['push-', 'Push notification'],
-      ['others_homepage-', 'Other surface']
+      ['homepage_hot-', 'events.arr_src_recommended', 'Recommended feed'],
+      ['follow_recommend-', 'events.arr_src_follow_recommend', 'Follow recommendation'],
+      ['homepage_follow-', 'events.arr_src_following', 'Following feed'],
+      ['live_merge-', 'events.arr_src_live_merge', 'Live merge'],
+      ['message-', 'events.arr_src_message', 'Message'],
+      ['push-', 'events.arr_src_push', 'Push notification'],
+      ['others_homepage-', 'events.arr_src_other', 'Other surface']
     ];
+
+    /* The node harness evaluates this slice on its own, with no dictionary and
+       no i18n runtime, so the English is carried here as the fallback and the
+       page reads its dictionary when there is one. */
+    function word(key, english) { return typeof T === 'function' ? T(key) : english; }
+    function notLabelled() { return word('events.arr_not_labelled', 'Not labelled'); }
 
     var SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -2736,11 +3134,11 @@
     function spanWords(seconds) {
       var s = Number(seconds);
       if (!isFinite(s) || s <= 0) return '';
-      if (s < 3600) return 'last ' + Math.round(s / 60) + ' m';
-      if (s === 3600) return 'last hour';
-      if (s < 86400) return 'last ' + Math.round(s / 3600) + ' h';
-      if (s === 86400) return 'last 24 h';
-      return 'last ' + Math.round(s / 86400) + ' d';
+      if (s < 3600) return T('events.span_minutes', { n: nfmt(Math.round(s / 60)) });
+      if (s === 3600) return T('events.span_hour');
+      if (s < 86400) return T('events.span_hours', { n: nfmt(Math.round(s / 3600)) });
+      if (s === 86400) return T('events.span_24h');
+      return T('events.span_days', { n: nfmt(Math.round(s / 86400)) });
     }
 
     /* Local wall clock, because "when" in this panel is a question about the
@@ -2781,17 +3179,17 @@
        raw value rides beside the label). */
     function arrivalSourceParts(raw) {
       if (raw === null || raw === undefined) {
-        return { label: 'Not labelled', container: '' };
+        return { label: notLabelled(), container: '' };
       }
       var key = String(raw).trim();
       if (key === '' || key.toLowerCase() === 'unknown') {
-        return { label: 'Not labelled', container: key };
+        return { label: notLabelled(), container: key };
       }
       for (var i = 0; i < ARRIVAL_SOURCE_FAMILIES.length; i++) {
         var prefix = ARRIVAL_SOURCE_FAMILIES[i][0];
         if (key.indexOf(prefix) === 0) {
           return {
-            label: ARRIVAL_SOURCE_FAMILIES[i][1],
+            label: word(ARRIVAL_SOURCE_FAMILIES[i][1], ARRIVAL_SOURCE_FAMILIES[i][2]),
             container: arrivalContainer(key.slice(prefix.length))
           };
         }
@@ -2827,14 +3225,14 @@
         /* "Push notification · push" says the same word twice. When every word
            of the container already appears in the family's label, the container
            adds nothing and is dropped. */
-        if (container && parts.label !== 'Not labelled') {
+        if (container && parts.label !== notLabelled()) {
           var labelWords = parts.label.toLowerCase().split(' ');
           var redundant = container.toLowerCase().split(' ').every(function (word) {
             return labelWords.indexOf(word) !== -1;
           });
           if (redundant) container = '';
         }
-        if (container && parts.label !== 'Not labelled') {
+        if (container && parts.label !== notLabelled()) {
           head = parts.label + ' \u00b7 ' + container;
         }
         td.appendChild(document.createTextNode(head));
@@ -2845,7 +3243,7 @@
            value beside the label: the server reports it as its own row, so
            hiding it would leave two rows that look identical and look like a
            bug, while merging them would invent a people count. */
-        if (parts.container && parts.label === 'Not labelled') {
+        if (parts.container && parts.label === notLabelled()) {
           appendSecondary(td, parts.container, 'mono');
         }
         return td;
@@ -2855,8 +3253,9 @@
       code.textContent = parts.container;
       td.appendChild(code);
       td.title = parts.container;
-      var note = appendSecondary(td, 'unmapped', 'arr-unmapped');
-      note.title = 'this surface is not in the page\u2019s dictionary yet, so it is shown as the server sent it';
+      var note = appendSecondary(td, word('events.arr_unmapped', 'unmapped'), 'arr-unmapped');
+      note.title = word('events.arr_unmapped_title',
+        'this surface is not in the page\u2019s dictionary yet, so it is shown as the server sent it');
       return td;
     }
 
@@ -2899,8 +3298,9 @@
       svg.setAttribute('viewBox', '0 0 ' + W + ' ' + H);
       svg.setAttribute('preserveAspectRatio', 'none');
       svg.setAttribute('role', 'img');
-      svg.setAttribute('aria-label', 'arrivals per hour, ' + pts.length
-        + (pts.length === 1 ? ' hour' : ' hours') + ', peak ' + fmtInt(max));
+      svg.setAttribute('aria-label', T('events.spark_aria', {
+        hours: count(pts.length, 'hour'), peak: fmtInt(max)
+      }));
 
       /* One bar per hour bucket, because an hour is a bucket and not a point
          on a curve: a line would say people arrived "between" hours. A bucket
@@ -2917,8 +3317,7 @@
         bar.setAttribute('height', String(Math.round(h * 10) / 10));
         bar.setAttribute('fill', '#0b5466');
         var tip = document.createElementNS(SVG_NS, 'title');
-        tip.textContent = hourLabel(pts[i].ms) + ' \u00b7 ' + fmtInt(pts[i].n)
-          + (pts[i].n === 1 ? ' arrival' : ' arrivals');
+        tip.textContent = hourLabel(pts[i].ms) + ' \u00b7 ' + count(pts[i].n, 'arrival');
         bar.appendChild(tip);
         svg.appendChild(bar);
       }
@@ -2960,7 +3359,7 @@
 
       if (!d) {
         arrHeadlineEl.hidden = false;
-        arrHeadlineEl.textContent = arr.error || 'Reading the arrivals\u2026';
+        arrHeadlineEl.textContent = arr.error || T('events.arr_reading');
         arrRecEl.hidden = true;
         arrBodyEl.hidden = true;
         arrEmptyEl.hidden = true;
@@ -2976,8 +3375,8 @@
       var age = untilMs ? Math.max(0, Date.now() - untilMs) : 0;
       if (untilMs && age > ARRIVAL_STALE_MS) {
         arrAsofEl.hidden = false;
-        arrAsofEl.textContent = 'as of ' + agePhrase(age);
-        arrAsofEl.title = 'this window ended at ' + new Date(untilMs).toString();
+        arrAsofEl.textContent = T('events.arr_asof', { when: agePhrase(age) });
+        arrAsofEl.title = T('events.arr_asof_title', { when: new Date(untilMs).toString() });
       } else {
         arrAsofEl.hidden = true;
       }
@@ -2998,7 +3397,7 @@
 
       arrHeadlineEl.replaceChildren();
       var nArrivals = document.createElement('span');
-      nArrivals.textContent = fmtInt(total) + (total === 1 ? ' arrival' : ' arrivals');
+      nArrivals.textContent = count(total, 'arrival');
       arrHeadlineEl.appendChild(nArrivals);
       var sep = document.createElement('span');
       sep.className = 'sep';
@@ -3007,8 +3406,8 @@
       var nPeople = document.createElement('span');
       nPeople.className = 'arr-people';
       nPeople.textContent = people === null
-        ? 'people unknown'
-        : fmtInt(people) + (people === 1 ? ' person' : ' people');
+        ? T('events.arr_people_unknown')
+        : count(people, 'person');
       arrHeadlineEl.appendChild(nPeople);
 
       /* The recommended-feed share: the answer most people came for. Stated
@@ -3024,7 +3423,7 @@
            surfaces, and that is worth one plain sentence. */
         arrRecEl.hidden = false;
         arrRecEl.className = 'arr-rec arr-none';
-        arrRecEl.textContent = 'no arrivals from the recommended feed in this window';
+        arrRecEl.textContent = T('events.arr_rec_none');
       } else if (recShare === null) {
         arrRecEl.hidden = true;
       } else {
@@ -3034,15 +3433,15 @@
         var approx = document.createElement('span');
         approx.className = 'arr-approx';
         approx.textContent = '\u2248 ';
-        approx.title = 'rounded to the nearest whole percent';
+        approx.title = T('events.arr_rounded_title');
         arrRecEl.appendChild(approx);
         arrRecEl.appendChild(document.createTextNode(
-          Math.round(recShare * 100) + '% arrived from the recommended feed'));
+          T('events.arr_rec_pct', { pct: nfmt(Math.round(recShare * 100)) })));
         if (recEntries !== null) {
           var more = document.createElement('span');
           more.className = 'arr-rec-more';
-          more.textContent = fmtInt(recEntries) + (recEntries === 1 ? ' entry' : ' entries')
-            + (recUsers === null ? '' : ' from ' + fmtInt(recUsers) + (recUsers === 1 ? ' person' : ' people'));
+          more.textContent = count(recEntries, 'entry')
+            + (recUsers === null ? '' : ' ' + T('events.arr_from_people', { people: count(recUsers, 'person') }));
           arrRecEl.appendChild(more);
         }
       }
@@ -3083,7 +3482,7 @@
       } else {
         arrFollowEl.hidden = false;
         var label = document.createElement('span');
-        label.textContent = 'follower status \u00b7 ';
+        label.textContent = T('events.arr_follower_status');
         arrFollowEl.appendChild(label);
         var pairs = [];
         if (follower !== null) pairs.push([follower, 'follower']);
@@ -3095,8 +3494,7 @@
           num.className = 'n';
           num.textContent = fmtInt(pairs[i][0]);
           arrFollowEl.appendChild(num);
-          arrFollowEl.appendChild(document.createTextNode(
-            ' ' + pairs[i][1] + (pairs[i][0] === 1 ? '' : 's')));
+          arrFollowEl.appendChild(document.createTextNode(' ' + noun(pairs[i][0], pairs[i][1])));
         }
       }
 
@@ -3125,8 +3523,8 @@
           /* The last answer stays on screen, because it is still the last thing
              the server said -- but the window it described is now old, and the
              stale line above says so on its own. */
-          arr.error = 'The arrival sources could not be read (' + errText(err) + ').'
-            + (arr.data ? ' Showing the last answer that worked.' : '');
+          arr.error = T('events.arr_error', { e: errText(err) })
+            + (arr.data ? ' ' + T('events.arr_showing_last') : '');
           paintArrivals();
         });
     }
@@ -3150,7 +3548,7 @@
       arr.open = open;
       arrPanelEl.hidden = !open;
       arrTogEl.setAttribute('aria-expanded', open ? 'true' : 'false');
-      arrTogEl.setAttribute('aria-label', open ? 'hide the arrival source split' : 'show the arrival source split');
+      arrTogEl.setAttribute('aria-label', T(open ? 'events.arr_hide' : 'events.arr_show'));
       arrTogEl.querySelector('.caret').textContent = open ? '\u25be' : '\u25b8';
       if (!open) return;
       paintArrivals();
@@ -3173,7 +3571,7 @@
         b.className = 'tog';
         b.dataset.type = t;
         var word = document.createElement('span');
-        word.textContent = TYPE_WORD[t];
+        word.textContent = T(TYPE_WORD[t] || ('events.word_' + t));
         var count = document.createElement('span');
         count.className = 'n';
         count.textContent = '\u00b7';
@@ -3188,10 +3586,20 @@
         var rb = document.createElement('button');
         rb.type = 'button';
         rb.dataset.range = RANGES[j][0];
-        rb.textContent = RANGES[j][0];
+        rb.textContent = T('events.range_' + RANGES[j][0]);
         ranges.appendChild(rb);
       }
       rangeEl.replaceChildren(ranges);
+    }
+
+    /* The four link-layer types are offered in the filter panel rather than as
+       chips: six type chips already fill the bar at 900 px, and these four are
+       a corner of the log, not a headline of it. */
+    function paintGuestChecks() {
+      var boxes = document.querySelectorAll('#f-guests input[data-gtype]');
+      for (var i = 0; i < boxes.length; i++) {
+        boxes[i].checked = typeOn(boxes[i].dataset.gtype);
+      }
     }
 
     function paintToggles() {
@@ -3203,9 +3611,10 @@
         kids[i].setAttribute('aria-pressed', typeOn(t) ? 'true' : 'false');
         var n = readCount(byType ? byType[t] : null);
         kids[i].lastChild.textContent = n === null ? '\u00b7' : compact(n);
-        kids[i].title = 'show or hide ' + TYPE_WORD[t] + ' events \u00b7 ' +
-          (n === null ? 'no count from the stats endpoint'
-            : compact(n) + ' ' + TYPE_WORD[t] + ' match the other filters');
+        var typeWord = T(TYPE_WORD[t] || ('events.word_' + t));
+        kids[i].title = n === null
+          ? T('events.toggle_title_unknown', { type: typeWord })
+          : T('events.toggle_title', { type: typeWord, n: compact(n) });
       }
       var rangeKids = rangeEl.children;
       for (var j = 0; j < rangeKids.length; j++) {
@@ -3217,6 +3626,7 @@
         orderKids[k].setAttribute('aria-pressed',
           orderKids[k].dataset.order === f.order ? 'true' : 'false');
       }
+      paintGuestChecks();
     }
 
     /* The inputs are written from state only when state changed underneath
@@ -3246,22 +3656,22 @@
 
     function chipSpecs() {
       var out = [];
-      if (f.user) out.push({ label: 'user: ' + f.user, kind: 'user', value: '' });
+      if (f.user) out.push({ label: T('events.chip_user', { v: f.user }), kind: 'user', value: '' });
       for (var g = 0; g < f.gifts.length; g++) {
-        out.push({ label: 'gift: ' + f.gifts[g], kind: 'gift', value: f.gifts[g] });
+        out.push({ label: T('events.chip_gift', { v: f.gifts[g] }), kind: 'gift', value: f.gifts[g] });
       }
       if (f.dmin !== '' || f.dmax !== '') {
-        out.push({ label: 'diamonds ' + band(f.dmin, f.dmax), kind: 'diamonds', value: '' });
+        out.push({ label: T('events.chip_diamonds', { v: band(f.dmin, f.dmax) }), kind: 'diamonds', value: '' });
       }
       if (f.rmin !== '' || f.rmax !== '') {
-        out.push({ label: 'repeat ' + band(f.rmin, f.rmax), kind: 'repeat', value: '' });
+        out.push({ label: T('events.chip_repeat', { v: band(f.rmin, f.rmax) }), kind: 'repeat', value: '' });
       }
       if (f.lmin !== '' || f.lmax !== '') {
-        out.push({ label: 'likes ' + band(f.lmin, f.lmax), kind: 'likes', value: '' });
+        out.push({ label: T('events.chip_likes', { v: band(f.lmin, f.lmax) }), kind: 'likes', value: '' });
       }
-      if (f.cmd) out.push({ label: 'commands only', kind: 'cmd', value: '' });
-      if (!typeOn('join')) out.push({ label: 'joins hidden', kind: 'join', value: '' });
-      if (f.order === 'asc') out.push({ label: 'oldest page first', kind: 'order', value: '' });
+      if (f.cmd) out.push({ label: T('events.chip_cmd'), kind: 'cmd', value: '' });
+      if (!typeOn('join')) out.push({ label: T('events.chip_join'), kind: 'join', value: '' });
+      if (f.order === 'asc') out.push({ label: T('events.chip_order'), kind: 'order', value: '' });
       return out;
     }
 
@@ -3279,8 +3689,8 @@
         b.className = 'chip';
         b.dataset.kind = specs[i].kind;
         b.dataset.value = specs[i].value;
-        b.setAttribute('aria-label', 'remove filter: ' + specs[i].label);
-        b.title = 'remove this filter';
+        b.setAttribute('aria-label', T('events.chip_remove', { v: specs[i].label }));
+        b.title = T('events.chip_remove_title');
         var what = document.createElement('span');
         what.className = 'what';
         what.textContent = specs[i].label;
@@ -3299,7 +3709,7 @@
     function paintClear() {
       var on = anyFilter();
       clearEl.disabled = !on;
-      clearEl.title = on ? 'remove every filter' : 'no filters to clear';
+      clearEl.title = on ? T('events.clear_everything') : T('events.clear_none_title');
     }
 
     function paintPager(opt) {
@@ -3309,13 +3719,11 @@
       if (o.note) {
         note = o.note;
       } else if (model.length && view.ended) {
-        note = anyFilter()
-          ? 'End of this set \u2014 no older events match these filters.'
-          : 'End of stored history \u2014 no older events.';
+        note = anyFilter() ? T('events.end_of_set') : T('events.end_of_history');
       }
       loadMoreEl.hidden = !more;
       loadMoreEl.disabled = false;
-      loadMoreEl.textContent = 'Load older events \u2193';
+      loadMoreEl.textContent = T('events.load_older');
       pagerNoteEl.textContent = note;
       pagerNoteEl.hidden = !note;
       pagerEl.hidden = !more && !note;
@@ -3393,7 +3801,7 @@
       if (!giftOptions || !giftOptions.length) {
         var none = document.createElement('p');
         none.className = 'ghost';
-        none.textContent = 'No gift types in this window.';
+        none.textContent = T('events.gift_picker_empty');
         frag.appendChild(none);
       } else {
         for (var i = 0; i < giftOptions.length; i++) {
@@ -3402,7 +3810,7 @@
         if (giftOptionsCapped) {
           var capped = document.createElement('p');
           capped.className = 'ghost';
-          capped.textContent = 'List capped by the server: the rarest gift types are not shown.';
+          capped.textContent = T('events.gift_picker_capped');
           frag.appendChild(capped);
         }
       }
@@ -3612,7 +4020,7 @@
       moreEl.addEventListener('click', function () {
         var open = moreEl.getAttribute('aria-expanded') !== 'true';
         moreEl.setAttribute('aria-expanded', open ? 'true' : 'false');
-        moreEl.textContent = open ? 'Fewer filters' : 'More filters';
+        moreEl.textContent = open ? T('events.fewer_filters') : T('events.more_filters');
         panelEl.hidden = !open;
         if (open) refreshGiftOptions();
       });
@@ -3664,6 +4072,19 @@
         applyFilters();
       });
 
+      var guestBoxes = document.querySelectorAll('#f-guests input[data-gtype]');
+      for (var g = 0; g < guestBoxes.length; g++) {
+        guestBoxes[g].addEventListener('change', function (ev) {
+          var t = ev.target.dataset.gtype;
+          var want = ev.target.checked;
+          if (typeOn(t) === want) return;
+          f.types = ALL_TYPES.filter(function (x) {
+            return x === t ? want : typeOn(x);
+          });
+          applyFilters();
+        });
+      }
+
       joinEl.addEventListener('change', function () {
         var want = joinEl.checked;
         if (typeOn('join') === want) return;
@@ -3676,7 +4097,7 @@
       loadMoreEl.addEventListener('click', function () {
         if (!view.cursor) return;
         loadMoreEl.disabled = true;
-        loadMoreEl.textContent = 'Loading…';
+        loadMoreEl.textContent = T('events.loading');
         fetchPage(true);
       });
 
@@ -3703,7 +4124,7 @@
       accMoreEl.addEventListener('click', function () {
         if (acc.nextOffset >= acc.total) return;
         accMoreEl.disabled = true;
-        accMoreEl.textContent = 'Loading…';
+        accMoreEl.textContent = T('events.loading');
         loadAccounting(acc.nextOffset);
       });
 
@@ -3797,11 +4218,28 @@
     /* Only enabled streams, plus one explicit "all streams". The picker used to
        list `default`, a disabled and empty row: an option with nothing behind
        it is a dead end, not a choice. */
+    var streamOptions = [];
+
+    /* The picker's own labels are the only translated text in it; the ids
+       inside are data. Re-run on a language switch without touching which
+       stream is selected. */
+    function relabelStreams() {
+      var opts = selectEl.options;
+      for (var i = 0; i < opts.length; i++) {
+        if (opts[i].value === 'all') {
+          opts[i].textContent = T('events.all_streams');
+        } else if (streamOptions.indexOf(opts[i].value) === -1) {
+          opts[i].textContent = T('events.stream_disabled', { v: opts[i].value });
+        }
+      }
+    }
+
     function applyStreams(enabled) {
+      streamOptions = enabled.slice();
       selectEl.replaceChildren();
       var all = document.createElement('option');
       all.value = 'all';
-      all.textContent = 'all streams';
+      all.textContent = T('events.all_streams');
       selectEl.appendChild(all);
       for (var i = 0; i < enabled.length; i++) {
         var opt = document.createElement('option');
@@ -3817,7 +4255,7 @@
         if (stream !== 'all' && enabled.indexOf(stream) === -1) {
           var extra = document.createElement('option');
           extra.value = stream;
-          extra.textContent = stream + ' (disabled)';
+          extra.textContent = T('events.stream_disabled', { v: stream });
           selectEl.appendChild(extra);
         }
       } else {
@@ -3855,7 +4293,7 @@
       lastLiveAt = 0;
       resetViewers();
       bandEl.dataset.state = 'loading';
-      bandMsgEl.textContent = 'Loading the summary…';
+      bandMsgEl.textContent = T('events.summary_loading');
       bandMsgEl.hidden = false;
       paintEmpty();
       counters();
@@ -3885,11 +4323,11 @@
 
     function ageWords(ms) {
       var s = Math.floor(ms / 1000);
-      if (s < 1) return 'now';
-      if (s < 60) return s + 's';
-      if (s < 3600) return Math.floor(s / 60) + 'm';
-      if (s < 86400) return Math.floor(s / 3600) + 'h';
-      return Math.floor(s / 86400) + 'd';
+      if (s < 1) return T('events.age_now');
+      if (s < 60) return T('events.age_seconds', { n: nfmt(s) });
+      if (s < 3600) return T('events.age_minutes', { n: nfmt(Math.floor(s / 60)) });
+      if (s < 86400) return T('events.age_hours', { n: nfmt(Math.floor(s / 3600)) });
+      return T('events.age_days', { n: nfmt(Math.floor(s / 86400)) });
     }
 
     /* The whole phrase, so the < 1 s case is a phrase and not a unit: "now"
@@ -3897,8 +4335,8 @@
        what rendered "last event now ago". Every caller that says when
        something happened goes through here. */
     function agePhrase(ms) {
-      if (Math.floor(ms / 1000) < 1) return 'just now';
-      return ageWords(ms) + ' ago';
+      if (Math.floor(ms / 1000) < 1) return T('events.age_just_now');
+      return T('events.age_ago', { v: ageWords(ms) });
     }
 
     /* One line, three states, recomputed every second:
@@ -3912,20 +4350,20 @@
       var at = Math.max(summaryLastAt, newestRow, lastLiveAt);
       if (!at) {
         if (ageEl.dataset.state !== 'unknown') ageEl.dataset.state = 'unknown';
-        if (ageEl.textContent !== 'last event unknown') {
-          ageEl.textContent = 'last event unknown';
+        if (ageEl.textContent !== T('events.age_unknown')) {
+          ageEl.textContent = T('events.age_unknown');
         }
         if (ageEl.title) ageEl.removeAttribute('title');
         return;
       }
       var age = Math.max(0, Date.now() - at);
       var state = age >= STALE_MS ? 'stale' : (age >= QUIET_MS ? 'quiet' : 'fresh');
-      var text = 'last event ' + agePhrase(age);
-      if (state === 'quiet') text += ' \u00b7 quiet';
-      if (state === 'stale') text += ' \u00b7 nothing arriving';
+      var text = T('events.age_last_event', { v: agePhrase(age) });
+      if (state === 'quiet') text += ' \u00b7 ' + T('events.age_quiet');
+      if (state === 'stale') text += ' \u00b7 ' + T('events.age_nothing');
       if (ageEl.dataset.state !== state) ageEl.dataset.state = state;
       if (ageEl.textContent !== text) ageEl.textContent = text;
-      var stamp = 'newest event on record at ' + clock(at);
+      var stamp = T('events.age_stamp', { t: clock(at) });
       if (ageEl.title !== stamp) ageEl.title = stamp;
     }
 
@@ -4006,11 +4444,11 @@
     }
 
     function fmtInt(value) {
-      return Number(value).toLocaleString('en-US');
+      return nfmt(Number(value));
     }
 
     function errText(err) {
-      return (err && err.message) || 'request failed';
+      return (err && err.message) || T('events.request_failed');
     }
 
     /* A count is a measurement only when it is a real, non-negative number.
@@ -4034,7 +4472,7 @@
         var li = document.createElement('li');
         var label = document.createElement('span');
         label.className = 't';
-        label.textContent = TYPES[i][1];
+        label.textContent = T(TYPES[i][1]);
         var count = document.createElement('span');
         count.className = 'n mono';
         var n = map ? readCount(map[TYPES[i][0]]) : null;
@@ -4049,6 +4487,7 @@
 
     /* Gift names are viewer-supplied: textContent only, never markup. */
     function renderGifts(gifts) {
+      lastGifts = gifts;
       var list = [];
       if (Array.isArray(gifts)) {
         for (var i = 0; i < gifts.length; i++) {
@@ -4109,8 +4548,9 @@
       var more = list.length - shown;
       giftMoreEl.hidden = more <= 0;
       if (more > 0) {
-        giftMoreEl.textContent = '+ ' + more + ' more gift ' +
-          (more === 1 ? 'type' : 'types') + ' \u00b7 the feed has every row';
+        giftMoreEl.textContent = T('events.gift_more', {
+          more: count(more, 'more gift type')
+        });
       }
     }
 
@@ -4122,10 +4562,10 @@
     function renderRoomLikes(value) {
       var total = readCount(value);
       sumLikesEl.classList.toggle('unknown', total === null);
-      sumLikesEl.textContent = total === null ? 'unavailable' : fmtInt(total);
+      sumLikesEl.textContent = total === null ? T('events.unavailable') : fmtInt(total);
       sumLikesEl.title = total === null
-        ? 'the summary reported no room like total for this stream'
-        : 'likes for the whole room, not just ' + WINDOWS[summaryWindow];
+        ? T('events.room_likes_none')
+        : T('events.room_likes_all', { w: T(WINDOWS[summaryWindow]) });
     }
 
     /* One door for a viewer count: the summary answer and the socket frame both
@@ -4143,7 +4583,7 @@
         if (!viewers.at) {
           viewers.count = null;
           viewers.peak = null;
-          viewers.missing = 'no viewer count from the server';
+          viewers.missing = 'events.no_viewer_count';
         }
         paintViewers();
         return;
@@ -4191,12 +4631,12 @@
       if (n === null) {
         if (viewers.missing) {
           state = 'unknown';
-          countText = 'unavailable';
-          ageText = viewers.missing;
+          countText = T('events.unavailable');
+          ageText = T(viewers.missing);
         } else {
           state = 'pending';
           countText = '\u2014';
-          ageText = 'no count yet';
+          ageText = T('events.no_count_yet');
         }
       } else {
         var age = Math.max(0, Date.now() - viewers.at);
@@ -4204,8 +4644,8 @@
           ? 'fresh'
           : (age < VIEWERS_NOW_MS ? 'quiet' : 'stale');
         countText = fmtInt(n);
-        ageText = state === 'fresh' ? 'live' : agePhrase(age);
-        if (state === 'stale') ageText += ' \u00b7 not updating';
+        ageText = state === 'fresh' ? T('events.state_live') : agePhrase(age);
+        if (state === 'stale') ageText += ' \u00b7 ' + T('events.not_updating');
       }
       if (nowEl.dataset.state !== state) nowEl.dataset.state = state;
       nowCountEl.classList.toggle('unknown', n === null);
@@ -4215,9 +4655,9 @@
          the badge's own timing is inspectable instead of implied. */
       var cadence = viewersCadenceMs();
       nowEl.title = n === null
-        ? 'the concurrent viewer count the room has right now, not a window total'
-        : 'concurrent viewers in the room right now \u2014 not a window total' +
-          (cadence ? ' \u00b7 a new count arrives about every ' + ageWords(cadence) : '');
+        ? T('events.viewers_title_none')
+        : T('events.viewers_title') +
+          (cadence ? ' \u00b7 ' + T('events.viewers_cadence', { v: ageWords(cadence) }) : '');
       if (viewers.peak === null) {
         nowPeakWrap.hidden = true;
       } else {
@@ -4242,18 +4682,22 @@
        yet, that is "unavailable" -- the page does not know the room is empty. */
     function viewersSummaryFailed() {
       if (viewers.at) return; // a count is on screen and keeps ageing honestly
-      viewers.missing = 'summary did not answer';
+      viewers.missing = 'events.summary_no_answer';
       paintViewers();
     }
 
+    var lastSummary = null;
+    var lastGifts = null;
+
     function renderSummary(data) {
+      lastSummary = data;
       var total = readCount(data.total);
       if (total === null) throw new Error('summary has no total');
 
       renderRoomLikes(data.likes_total);
       sumTotalEl.textContent = fmtInt(total);
-      sumUnitEl.textContent = 'events \u00b7 ' + WINDOWS[summaryWindow];
-      sumRateEl.title = 'average events per minute across ' + WINDOWS[summaryWindow];
+      sumUnitEl.textContent = T('events.unit_events_window', { w: T(WINDOWS[summaryWindow]) });
+      sumRateEl.title = T('events.rate_title', { w: T(WINDOWS[summaryWindow]) });
 
       /* Rate from the window the endpoint actually measured, never from frames
          this page happened to catch. */
@@ -4264,15 +4708,16 @@
         sumRateEl.textContent = rate >= 10
           ? fmtInt(Math.round(rate))
           : (Math.round(rate * 10) / 10).toFixed(1);
-        sumRateLabelEl.textContent = 'events / min avg';
+        sumRateLabelEl.textContent = T('events.rate_label');
       } else {
         sumRateEl.textContent = '\u2014';
-        sumRateLabelEl.textContent = 'events / min, window unknown';
+        sumRateLabelEl.textContent = T('events.rate_label_unknown');
       }
 
       var unique = readCount(data.unique_viewers);
       sumViewersWrap.hidden = unique === null;
-      sumViewersLabelEl.textContent = 'unique viewers \u00b7 ' + WINDOWS[summaryWindow];
+      sumViewersLabelEl.textContent =
+        T('events.viewers_label_window', { w: T(WINDOWS[summaryWindow]) });
       if (unique !== null) sumViewersEl.textContent = fmtInt(unique);
 
       /* The live count rides in the same answer but is not a window figure:
@@ -4296,7 +4741,7 @@
         })
         .then(function (data) {
           if (token !== summaryToken) return; // a newer question was asked
-          if (!data || typeof data !== 'object') throw new Error('not an object');
+          if (!data || typeof data !== 'object') throw new Error(T('events.not_an_object'));
           summaryLastAt = msFromStamp(data.last_event_at);
           renderSummary(data);
           summaryOk = true;
@@ -4311,11 +4756,13 @@
              nothing; after one, it keeps that answer and dates it. */
           if (!summaryOk) {
             bandEl.dataset.state = 'error';
-            bandMsgEl.textContent = 'Summary unavailable \u2014 ' + SUMMARY_PATH +
-              ' did not answer (' + errText(err) + '). The feed below is live.';
+            bandMsgEl.textContent = T('events.summary_unavailable', {
+              path: SUMMARY_PATH, e: errText(err)
+            });
           } else {
-            bandMsgEl.textContent = 'Summary refresh failed (' + errText(err) +
-              '). Showing the answer from ' + clock(summaryAt) + '.';
+            bandMsgEl.textContent = T('events.summary_failed', {
+              e: errText(err), t: clock(summaryAt)
+            });
           }
           bandMsgEl.hidden = false;
         });
@@ -4338,7 +4785,7 @@
       summaryOk = false;
       summaryAt = 0;
       bandEl.dataset.state = 'loading';
-      bandMsgEl.textContent = 'Loading the summary…';
+      bandMsgEl.textContent = T('events.summary_loading');
       bandMsgEl.hidden = false;
       refreshSummary();
     });
@@ -4483,8 +4930,433 @@
     streamEl.textContent = stream;
     paintEmpty();
     counters();
+    /* ------------------------------------------------- chat translation */
+
+    /* WeChat's shape, because it is the one people already read: the original
+       stays exactly where it was and a translation sits under it, smaller and
+       muted. Nothing here ever replaces, shortens or folds the original, so a
+       wrong translation cannot hide the message it got wrong.
+     *
+     * The work is batched: rows arrive one at a time and leave in one request a
+     * second, because a busy room is dozens of chat frames a minute and forty
+     * one-text requests is how a per-IP rate limit gets hit. Failures are
+     * silent under the rows and stated once in the bar. */
+    var TL_STORE_ON = 'tikbox_chat_translate';
+    var TL_STORE_TARGET = 'tikbox_chat_target';
+    var TL_BATCH_MS = 1000;    // coalesce new rows for about a second
+    var TL_MAX_TEXTS = 20;     // the endpoint's batch ceiling
+    var TL_MAX_CHARS = 400;    // ... its per-text ceiling
+    var TL_MAX_TOTAL = 4000;   // ... and its per-request ceiling
+
+    var tl = {
+      on: false,
+      target: 'en',
+      touched: false,  // the operator chose a target, so the UI language stops steering it
+      cache: {},       // id + target -> { text, note }
+      queue: [],
+      timer: 0,
+      busy: false,
+      down: false      // failed or rate-limited: stop asking, say so once
+    };
+
+    function chatBody(ev) {
+      var d = payloadOf(ev);
+      var body = d.comment || d.message || d.text || '';
+      if (typeof body !== 'string') return '';
+      return body.replace(/\s+/g, ' ').trim().slice(0, TL_MAX_CHARS);
+    }
+
+    function tlStoreRead(key) {
+      try { return window.localStorage.getItem(key); } catch (err) { return null; }
+    }
+    function tlStoreWrite(key, value) {
+      try { window.localStorage.setItem(key, value); } catch (err) { /* private mode */ }
+    }
+
+    function tlCacheKey(id) { return id + '\u0000' + tl.target; }
+    function tlCached(id) {
+      var key = tlCacheKey(id);
+      return Object.prototype.hasOwnProperty.call(tl.cache, key) ? tl.cache[key] : null;
+    }
+
+    /* One message id is asked about once. A record with no text is a real
+       answer -- passthrough, or the message is already in the target language --
+       and is cached so it is never asked again either. */
+    function tlRemember(id, text, note) {
+      tl.cache[tlCacheKey(id)] = { text: text || '', note: note || '' };
+    }
+
+    function tlBar() { return document.getElementById('tlbar'); }
+    function tlStateEl() { return document.getElementById('tl-state'); }
+
+    function tlSay(text) {
+      var el = tlStateEl();
+      if (!el) return;
+      el.textContent = text || '';
+      el.hidden = !text;
+    }
+
+    /* The selector lists the page's own languages, English always among them,
+       and defaults to the language the page is being read in. */
+    function tlRebuildSelect() {
+      var select = document.getElementById('tl-target');
+      if (!select) return;
+      var langs = I18n && I18n.langs ? I18n.langs : [{ code: 'en', name: 'English' }];
+      select.replaceChildren();
+      var have = false;
+      for (var i = 0; i < langs.length; i++) {
+        var opt = document.createElement('option');
+        opt.value = langs[i].code;
+        opt.textContent = langs[i].name;
+        if (langs[i].code === tl.target) { opt.selected = true; have = true; }
+        select.appendChild(opt);
+      }
+      if (!have) {
+        var en = document.createElement('option');
+        en.value = 'en';
+        en.textContent = 'English';
+        en.selected = true;
+        select.appendChild(en);
+        tl.target = 'en';
+      }
+      select.disabled = !tl.on;
+    }
+
+    /* Split only when a comment is longer than one request may carry. The
+       pieces are rejoined with the whitespace they were cut on, so a long
+       sentence does not lose its spaces in a language that needs them. */
+    function tlSplit(text) {
+      var parts = [];
+      var rest = text;
+      while (rest.length > TL_MAX_CHARS) {
+        var cut = rest.lastIndexOf(' ', TL_MAX_CHARS);
+        if (cut < TL_MAX_CHARS * 0.5) cut = TL_MAX_CHARS;
+        parts.push(rest.slice(0, cut).replace(/\s+$/, ''));
+        rest = rest.slice(cut).replace(/^\s+/, '');
+      }
+      if (rest) parts.push(rest);
+      return parts.length ? parts : [text];
+    }
+
+    function tlQueue(entry) {
+      if (!tl.on || tl.down || !entry || entry.type !== 'chat' || !entry.text) return;
+      if (tlCached(entry.id)) return;
+      for (var i = 0; i < tl.queue.length; i++) if (tl.queue[i].id === entry.id) return;
+      tl.queue.push({
+        id: entry.id,
+        parts: tlSplit(entry.text),
+        next: 0,
+        pieces: [],
+        same: false,
+        note: ''
+      });
+      if (!tl.timer && !tl.busy) tl.timer = window.setTimeout(tlFlush, TL_BATCH_MS);
+    }
+
+    function tlFlush() {
+      tl.timer = 0;
+      if (!tl.on || tl.down || tl.busy || !tl.queue.length) return;
+      var target = tl.target;
+      var picked = [];
+      var texts = [];
+      var total = 0;
+      while (tl.queue.length && picked.length < TL_MAX_TEXTS) {
+        var item = tl.queue[0];
+        var chunk = item.parts[item.next];
+        if (!chunk) { tl.queue.shift(); continue; }
+        if (picked.length && chunk.length + total > TL_MAX_TOTAL) break;
+        picked.push({ item: item, chunk: chunk });
+        texts.push(chunk);
+        total += chunk.length;
+        item.next += 1;
+        if (item.next >= item.parts.length) tl.queue.shift();
+      }
+      if (!texts.length) return;
+
+      tl.busy = true;
+      fetch('/api/translate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ texts: texts, target: target })
+      }).then(function (res) {
+        if (res.status === 429) return null;
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      }).then(function (data) {
+        tl.busy = false;
+        if (!data) return tlFailed();
+        var results = data && Array.isArray(data.results) ? data.results : [];
+        var failedItems = 0;
+        for (var i = 0; i < picked.length; i++) {
+          var item = picked[i].item;
+          var rec = results[i] || {};
+          /* One text the engine could not do is that row's problem, not the
+             batch's: the other rows in the same answer are good and are drawn.
+             The failed row is remembered as "nothing to show" so it is not
+             asked again in a loop; it shows its original and nothing under it.
+             Only when every text in a batch failed is the engine called
+             unavailable, and that is said once, in the bar. */
+          if (rec.error) {
+            failedItems += 1;
+            item.same = true;
+            item.next = item.parts.length;
+          }
+          /* Already in the target language, or nothing to translate: the
+             original is the message, so nothing is drawn under it. */
+          if (rec.passthrough === true || (rec.source && rec.source === target)) {
+            item.same = true;
+          }
+          if (!item.same) {
+            item.pieces.push(String(rec.translated === undefined ? '' : rec.translated));
+          }
+          if (rec.quality === 'degraded') item.note = 'events.tl_degraded';
+          if (item.next >= item.parts.length) {
+            var text = item.same ? '' : item.pieces.join(' ');
+            if (failedItems < picked.length) tlRemember(item.id, item.same ? '' : text, item.note);
+            tlPaintRow(item.id);
+          }
+        }
+        if (failedItems && failedItems === picked.length) tlFailed();
+      }).catch(function () { tl.busy = false; tlFailed(); })
+        .then(function () {
+          if (tl.on && !tl.down && tl.queue.length && !tl.timer) {
+            tl.timer = window.setTimeout(tlFlush, TL_BATCH_MS);
+          }
+        });
+    }
+
+    /* A failed batch says one thing, in the bar, and stops asking. The rows
+       keep their original and nothing appears under them: forty "translation
+       failed" lines would bury the chat they were meant to help read. */
+    function tlFailed() {
+      tl.down = true;
+      tl.queue = [];
+      tlSay(T('events.tl_unavailable'));
+    }
+
+    function tlRow(id) {
+      var kids = logEl.children;
+      for (var i = 0; i < kids.length; i++) if (kids[i].dataset.id === id) return kids[i];
+      return null;
+    }
+
+    /* The translation is a block inside the summary cell: under the original at
+       every width, in front of nothing. */
+    function tlPaintRow(id) {
+      var li = tlRow(id);
+      if (!li) return;
+      var summary = li.querySelector('.summary');
+      if (!summary) return;
+      var old = summary.querySelector('.tl');
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      var rec = tlCached(id);
+      if (!rec || !rec.text) return;
+      var line = document.createElement('span');
+      line.className = 'tl';
+      line.setAttribute('dir', 'auto');
+      line.lang = tl.target;
+      line.textContent = rec.text;
+      if (rec.note) {
+        var note = document.createElement('span');
+        note.className = 'tl-note';
+        note.textContent = T(rec.note);
+        line.appendChild(note);
+      }
+      summary.appendChild(line);
+    }
+
+    function tlDecorate(li, entry) {
+      if (!tl.on || !entry || entry.type !== 'chat') return;
+      var rec = tlCached(entry.id);
+      if (!rec) return;
+      if (!rec.text) return;
+      var summary = li.querySelector('.summary');
+      if (!summary) return;
+      var line = document.createElement('span');
+      line.className = 'tl';
+      line.setAttribute('dir', 'auto');
+      line.lang = tl.target;
+      line.textContent = rec.text;
+      if (rec.note) {
+        var note = document.createElement('span');
+        note.className = 'tl-note';
+        note.textContent = T(rec.note);
+        line.appendChild(note);
+      }
+      summary.appendChild(line);
+    }
+
+    /* Turning it on asks about what is already on screen, oldest first, so the
+       rows a reader is looking at fill in rather than the newest twenty. */
+    function tlBacklog() {
+      tl.queue = [];
+      for (var i = model.length - 1; i >= 0; i--) tlQueue(model[i]);
+      if (tl.queue.length && !tl.timer && !tl.busy) {
+        tl.timer = window.setTimeout(tlFlush, TL_BATCH_MS);
+      }
+    }
+
+    function tlRepaintAll() {
+      var rows = logEl.children;
+      for (var i = 0; i < rows.length; i++) {
+        var li = rows[i];
+        var summary = li.querySelector('.summary');
+        if (summary) {
+          var old = summary.querySelector('.tl');
+          if (old && old.parentNode) old.parentNode.removeChild(old);
+        }
+        var rec = li.dataset.id ? tlCached(li.dataset.id) : null;
+        if (rec && rec.text) tlPaintRow(li.dataset.id);
+      }
+    }
+
+    function tlSetOn(on) {
+      tl.on = !!on;
+      tlStoreWrite(TL_STORE_ON, tl.on ? 'on' : 'off');
+      tl.down = false;
+      tlSay('');
+      var select = document.getElementById('tl-target');
+      if (select) select.disabled = !tl.on;
+      if (!tl.on) {
+        tl.queue = [];
+        if (tl.timer) { window.clearTimeout(tl.timer); tl.timer = 0; }
+        tlRepaintAll();
+        return;
+      }
+      tlBacklog();
+    }
+
+    function tlInit() {
+      var box = document.getElementById('tl-on');
+      var select = document.getElementById('tl-target');
+      if (!box || !select) return;
+      var savedTarget = tlStoreRead(TL_STORE_TARGET);
+      tl.target = savedTarget || (I18n && I18n.lang) || 'en';
+      tl.touched = !!savedTarget;
+      tlRebuildSelect();
+      box.checked = tlStoreRead(TL_STORE_ON) === 'on';
+      box.addEventListener('change', function () { tlSetOn(box.checked); });
+      select.addEventListener('change', function () {
+        tl.target = select.value;
+        tl.touched = true;
+        tlStoreWrite(TL_STORE_TARGET, tl.target);
+        tl.down = false;
+        tlSay('');
+        if (tl.on) tlBacklog();
+        tlRepaintAll();
+      });
+      tl.on = box.checked;
+      select.disabled = !tl.on;
+    }
+
+    /* -------------------------------------------------------- export menu */
+
+    /* Four formats, one filtered set: the URL is built from the same filters
+       the feed is using, so the file and the page cannot disagree. */
+    function exportUrl(format) {
+      var p = new URLSearchParams();
+      p.set('format', format);
+      if (stream && stream !== 'all') p.set('stream', stream);
+      withFilters(p, { types: true, skipGift: false });
+      rollingWindow(p);
+      p.set('order', f.order);
+      return '/api/events/export?' + p.toString();
+    }
+
+    function exportMenu() { return document.getElementById('export-menu'); }
+    function exportBtn() { return document.getElementById('export-btn'); }
+
+    function closeExport() {
+      var menu = exportMenu();
+      var btn = exportBtn();
+      if (!menu || !btn) return;
+      menu.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+    }
+
+    function openExport() {
+      var menu = exportMenu();
+      var btn = exportBtn();
+      if (!menu || !btn) return;
+      menu.hidden = false;
+      btn.setAttribute('aria-expanded', 'true');
+      var first = menu.querySelector('button[data-format]');
+      if (first) first.focus();
+    }
+
+    function downloadExport(format) {
+      var a = document.createElement('a');
+      a.href = exportUrl(format);
+      a.rel = 'noopener';
+      a.download = '';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      closeExport();
+    }
+
+    function exportInit() {
+      var btn = exportBtn();
+      var menu = exportMenu();
+      if (!btn || !menu) return;
+      btn.addEventListener('click', function () {
+        if (menu.hidden) openExport(); else closeExport();
+      });
+      menu.addEventListener('click', function (ev) {
+        var item = ev.target && ev.target.closest ? ev.target.closest('button[data-format]') : null;
+        if (item) downloadExport(item.getAttribute('data-format'));
+      });
+      document.addEventListener('click', function (ev) {
+        if (menu.hidden) return;
+        if (btn.contains(ev.target) || menu.contains(ev.target)) return;
+        closeExport();
+      });
+      document.addEventListener('keydown', function (ev) {
+        if (menu.hidden) return;
+        if (ev.key === 'Escape') { closeExport(); btn.focus(); ev.preventDefault(); }
+      });
+    }
+
+    /* --------------------------------------------------- after a language */
+
+    /* Switching the language re-runs the markup pass in i18n.js; everything
+       this page painted itself has to be redrawn here, or the band, the chips
+       and every row keep the language they were drawn in. */
+    function relabelPage() {
+      if (I18n && !tl.touched) {
+        tl.target = I18n.lang || 'en';
+        tlRebuildSelect();
+      }
+      logEl.replaceChildren();
+      for (var i = 0; i < model.length; i++) logEl.appendChild(rowFor(model[i], false));
+      counters();
+      paintAge();
+      paintViewers();
+      paintEmpty();
+      buildBar();
+      paintToggles();
+      relabelStreams();
+      paintChips();
+      paintClear();
+      paintPanel();
+      paintPager();
+      if (stats) paintStats();
+      if (lastSummary) {
+        try { renderSummary(lastSummary); } catch (err) { /* a stale answer is not worth a throw */ }
+      }
+      if (lastGifts) renderGifts(lastGifts);
+      if (acc.open) { acc.error = ''; paintAccounting(); }
+      if (arr.open) { arr.error = ''; paintArrivals(); }
+      if (connState) setConn(connState, lastConnDetail);
+      tlSay(tl.down ? T('events.tl_unavailable') : '');
+      tlRepaintAll();
+    }
+
     paintAge();
     paintViewers();
+    tlInit();
+    exportInit();
+    if (I18n && typeof I18n.onChange === 'function') I18n.onChange(relabelPage);
     /* The stream is settled before the first read: with no ?stream= the picker
        decides which enabled stream to follow, and asking for history or a
        socket before that would scope them to the wrong thing. */
