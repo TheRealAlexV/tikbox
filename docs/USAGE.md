@@ -380,6 +380,118 @@ The daemon's in-memory probe (`/api/ingest/status` → `member_probe`) still
 exists and now also reports non-zero `distinct_users_by_source`; the database is
 the durable copy a page or overlay should query.
 
+### 6.10 Exporting the event log and the revenue report
+
+Both are plain `GET` downloads with no auth, same as the pages that offer them.
+Paste the address into a browser and the file lands in `~/Downloads`.
+
+**Event log** — the same rows the log page is showing, because the export calls
+the page's own filter parser and `WHERE` builder:
+
+```
+curl -s -OJ 'http://127.0.0.1:8980/api/events/export?stream=<stream_id>&last=24h&format=csv'
+```
+
+- Filters are exactly `/api/events`'s: `stream`, `event_type`, `user_id`, `user`,
+  `q`, `gift`, `min_`/`max_diamonds`, `min_`/`max_repeat`, `min_`/`max_like`,
+  `since`/`until`, `last`, `is_command`, `order`.
+- `format` is one of `csv`, `json`, `xlsx`, `pdf`; anything else is a 400 that
+  lists the four.
+- `limit` defaults to 10,000 and is capped at 50,000. The response carries
+  `X-Total-Count` and `X-Truncated` so a client can say so; the PDF caps at
+  5,000 rows and prints a note on its last page when it had to stop early.
+- CSV is UTF-8 **with a BOM** so Excel opens Chinese comments correctly; the
+  columns are `timestamp_iso, timestamp_unix, stream_id, event_type, user_id,
+  username, display_name, to_username, to_display_name, comment, gift_name,
+  gift_count, diamond_count, diamonds_total, like_count, is_command,
+  raw_source`.
+- `gift_count` is the wire's `repeat_count` (the streak's running total), and
+  `diamonds_total` is that frame's own diamond value — it is deliberately **not**
+  `diamond_count × gift_count`, so a sum down the column equals the revenue
+  total instead of billing a combo once per step.
+- `raw_source` is `real` or `sim` (from `events.is_simulated`), the one origin
+  marker exported. `raw_payload` is **never** exported: it holds the whole
+  upstream frame, including ids and text nobody asked for.
+- Filenames: `tikbox_<stream>_events_<yyyymmdd-HHMM>.<ext>` (`all` when no
+  stream was given).
+
+**Revenue** — what the gift frames in a window were worth:
+
+```
+curl -s 'http://127.0.0.1:8980/api/revenue?stream=<stream_id>&last=24h'
+curl -s -OJ 'http://127.0.0.1:8980/api/revenue/export?stream=<stream_id>&last=24h&format=xlsx'
+```
+
+`/api/revenue` returns `totals` (`frames`, `diamonds`, `unique_gifters`,
+`unique_gifts`, `est_payout_low/mid/high_usd`, `est_gift_cost_low/high_usd`,
+`unknown_price_frames`, the three `usd_per_diamond_*` constants and the rate
+labels verbatim), `by_gift` (`gift_limit`/`gift_offset`, default 20, max 200, plus
+`by_gift_more`), `by_gifter` (`gifter_limit`/`gifter_offset`, default 25, max 100,
+plus `by_gifter_more`), `by_day`, and `hourly` (both UTC). Ranges, never single
+figures; cents are rounded per row, and a sub-cent estimate is returned as the
+small number it is — the page decides how to print it. `unknown_price_frames`
+counts gift frames with no usable price, which contribute 0 diamonds and are
+named rather than quietly priced as free.
+
+The export carries the same four blocks as sections (Totals, By gift, By gifter,
+By day) in all four formats, with a `meta` sheet/object describing the window and
+filters. Revenue exports ignore the pagination parameters on purpose: a download
+is the whole window. `by gifter` is capped at 5,000 rows in a download.
+
+**Who earned it (recipients).** In a guest box the diamond goes to the guest on
+the box, not to the host, so `/api/revenue` also reports `by_recipient` (one row
+per recipient: `to_username`, `to_display_name`, `entries`, `diamonds`, the three
+payout estimates, `share_of_diamonds`; `recipient_limit`/`recipient_offset`,
+default 25, max 100, with `by_recipient_more`). `totals.split` then splits the
+window three ways — `to_host`, `to_guests`, `unknown_recipient` — and
+`sum(by_recipient.diamonds) + unknown_recipient.diamonds` always equals
+`totals.diamonds` exactly.
+
+- `to_host` is only filled when the database names the stream's anchor
+  (`streams.streamer_handle`) and a recipient matches it. When it does not,
+  `split.host_unknown` is `true`, `to_host` stays at zero, `split.note` says why,
+  and every named recipient is reported as a guest. Nothing is guessed into the
+  host slot.
+- A gift frame with no recipient recorded is **never** credited to its sender —
+  that would pay the host for a guest's diamond. It goes to `unknown_recipient`
+  (or, when the `to_user_id`/`to_username`/`to_display_name` columns are not in
+  the table yet, the entire window does), and the payout columns of that bucket
+  say what it is worth.
+- `totals.metrics` carries the numbers a streamer asks for:
+  `diamonds_per_gifter`, `diamonds_per_recipient`, `gifters_who_also_received`
+  (the guest-swap pattern), `received_by_non_host_share`, and
+  `top_recipient_share` (concentration: 1.0 when one recipient took everything).
+
+The event export carries `to_username` and `to_display_name` beside the sender's
+columns, and the revenue export has a `By recipient` section in all four formats.
+Both are safe to read before the recipient columns exist: the code probes
+`PRAGMA table_info(events)` and degrades to blank cells / an empty table rather
+than failing.
+
+Both endpoints share `/api/events/gifts`'s accounting: diamonds are summed once
+per frame, never multiplied by the streak count.
+
+**Who may download.** These are bulk copies of chat text and gift money, so they
+sit behind the tenant boundary in `backend/app/scoping.py`:
+
+- an **overlay key** is refused with 403 `{"detail": "overlay keys cannot read
+  the event log"}` on all three routes, whatever stream it names and whether or
+  not `TIKBOX_REQUIRE_SCOPE` is on — an overlay key reads overlays;
+- a **code/streamer session** is narrowed to its own stream; asking for another
+  stream is a 403, never a silent fallback to the caller's own;
+- with no credential and `TIKBOX_REQUIRE_SCOPE=false`, nothing changes: the
+  requested stream (or all streams) is exported, exactly as before. With the
+  flag on, an uncredentialed request is a 401 `{"detail": "login required"}`.
+
+**Turning enforcement on.** `TIKBOX_REQUIRE_SCOPE` covers HTTP reads (`/events`,
+`/api/events*`, `/api/points*`, TTS audio) and `TIKBOX_WS_REQUIRE_SCOPE` covers live
+`/ws` frames. Both ship `false`, and they stay that way until each stream's OBS
+sources already carry a credential: set that stream's access code or mint its
+overlay key, point the source at the `?k=` URL, confirm the overlay still updates,
+and only then flip the flag for the whole box. Flipping first blanks or freezes the
+overlays that are on air, because every existing source is cookieless, and sends
+`/events` to `/stream/login`.
+
 ---
 
 ## 7. Configuration reference
@@ -576,6 +688,9 @@ Read from `backend/app/routers/` on the date of writing. `auth` = requires
 | `/api/events/gifts` | GET | no | gift accounting over the same filters (plus `gifter_limit`/`gifter_offset`): `totals` with `diamonds`, a **payout range** and a **viewer gift-cost range** plus the constants used, `by_gift` (top 20 + `more`), paginated `by_gifter` and `by_gifter_total`. Every money figure is an estimate and carries its label. |
 | `/api/overlay/visibility` | GET / POST | POST only | Overlays Show/Hide |
 | `/api/events/arrivals` | GET | no | arrival sources (§6.9): filters `stream`, `since`/`until` (epoch s, `until` clamped to now) or `last` (`30m`…`7d`, default 24 h); returns `window`, `total`, `unique_users`, `by_source`, `by_client_type`, `followers`, `recommended`, `unlabelled`, `hourly`. `share` is of observed entries, not viewers. |
+| `/api/events/export` | GET | no | the filtered event list as a file (§6.10): `format=csv\|json\|xlsx\|pdf`, every `/api/events` filter, `limit` default 10 000 / max 50 000; `X-Total-Count` and `X-Truncated` headers; no `raw_payload` ever. |
+| `/api/revenue` | GET | no | revenue roll-up over gift frames (§6.10): `totals` (ranges + rate labels + `unknown_price_frames` + `split` host/guests/unknown + `metrics`), paginated `by_gift` / `by_gifter` / `by_recipient`, `by_day`, `hourly`. |
+| `/api/revenue/export` | GET | no | the revenue report as a file (§6.10): Totals, By gift, By gifter, By recipient, By day in `csv\|json\|xlsx\|pdf`. |
 | `/api/overlay/clear` | POST | yes | Panic Clear |
 | `/api/overlay/rotator/next` | POST | yes | Rotator Next |
 | `/api/overlay/rotator/pause` | POST | yes | Rotator Pause |
