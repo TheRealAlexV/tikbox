@@ -43,6 +43,7 @@ RECIPIENT_STREAM = "gifts-recipient"
 NONAME_STREAM = "gifts-noname"
 SESSION_STREAM = "gifts-session"
 GROUP_STREAM = "gifts-group"
+EDGE_STREAM = "gifts-edge"
 
 DAY1 = "2026-01-05T10:00:00+00:00"
 DAY2 = "2026-01-06T12:00:00+00:00"
@@ -101,7 +102,8 @@ def client():
 @pytest.fixture(scope="module", autouse=True)
 def seeded(client):
     streams = (STREAM, EMPTY_STREAM, REPEAT_STREAM, BULK_STREAM,
-               RECIPIENT_STREAM, NONAME_STREAM, SESSION_STREAM, GROUP_STREAM)
+               RECIPIENT_STREAM, NONAME_STREAM, SESSION_STREAM, GROUP_STREAM,
+               EDGE_STREAM)
     with get_connection() as conn:
         for sid in streams:
             conn.execute("DELETE FROM events WHERE stream_id = ?", (sid,))
@@ -167,6 +169,20 @@ def seeded(client):
                 "ug", "gina", "Gina", PRICEY, 10, 2, group="g1")
         _insert(conn, GROUP_STREAM, "g1d", "2026-05-01T10:00:03+00:00",
                 "ug", "gina", "Gina", PRICEY, 10, 5, group="g1")
+        # a frame with neither a sender identity nor a gift identity
+        conn.execute(
+            "INSERT OR REPLACE INTO events "
+            "(id, event_type, timestamp, user_id, username, display_name, "
+            "raw_payload, processed, is_simulated, stream_id) "
+            "VALUES ('e1', 'gift', ?, '', '', '', ?, 1, 0, ?)",
+            (_ts("2026-06-01T10:00:00+00:00"),
+             json.dumps({"id": "e1", "event_type": "gift",
+                         "timestamp": _ts("2026-06-01T10:00:00+00:00"),
+                         "user_id": "", "username": "",
+                         "data": {"diamond_count": 1, "repeat_count": 1}}),
+             EDGE_STREAM),
+        )
+
         # no group id: one standalone send at price 7
         _insert(conn, GROUP_STREAM, "g2", "2026-05-01T11:00:00+00:00",
                 "ug", "gina", "Gina", ROSE, 7, 1, group="0")
@@ -246,7 +262,7 @@ def test_by_session_rows_are_exact(client):
     assert day1["diamonds"] == 30003
     assert day1["unique_gifters"] == 3
     assert day1["duration_s"] == 360  # 10:00:00 -> 10:06:00 observed span
-    assert day1["top_gifter"] == {"user_id": "u3", "name": "carol", "diamonds": 29999}
+    assert day1["top_gifter"] == {"user_id": "u3", "name": "Carol", "handle": "carol", "diamonds": 29999}
     assert day1["top_gift"]["name"] == "Rose"
     assert day1["top_gift"]["count"] == 4
     assert day1["top_gift"]["diamonds"] == 4
@@ -256,7 +272,7 @@ def test_by_session_rows_are_exact(client):
     assert day2["sends"] == 2
     assert day2["diamonds"] == 103
     assert day2["unique_gifters"] == 2
-    assert day2["top_gifter"] == {"user_id": "u2", "name": "bob", "diamonds": 100}
+    assert day2["top_gifter"] == {"user_id": "u2", "name": "Bob", "handle": "bob", "diamonds": 100}
     assert day2["top_gift"]["name"] == "Rose"
     assert day2["top_gift"]["count"] == 3
     assert day2["top_gift"]["diamonds"] == 3
@@ -266,7 +282,7 @@ def test_by_session_rows_are_exact(client):
     assert day3["sends"] == 3
     assert day3["diamonds"] == 4
     assert day3["unique_gifters"] == 3
-    assert day3["top_gifter"] == {"user_id": None, "name": "dave", "diamonds": 2}
+    assert day3["top_gifter"] == {"user_id": None, "name": "Dave", "handle": "dave", "diamonds": 2}
 
 
 def test_by_gifter_rows_are_exact(client):
@@ -290,7 +306,7 @@ def test_by_gifter_rows_are_exact(client):
     assert (carol["gifts"], carol["sends"], carol["diamonds"]) == (1, 1, 29999)
     assert carol["sessions"] == 1
 
-    dave = next(row for row in body["by_gifter"] if row["name"] == "dave")
+    dave = next(row for row in body["by_gifter"] if row["name"] == "Dave")
     assert dave["user_id"] is None  # no id in the frame; keyed by username
     assert dave["name_source"] == "frame"
 
@@ -404,15 +420,19 @@ def test_nameless_gifter_resolves_name_from_history_with_provenance(client):
     assert len(body["by_gifter"]) == 1
     gifter = body["by_gifter"][0]
     assert gifter["user_id"] == "ghost"
-    assert gifter["name"] == "GhostUser"
+    assert gifter["name"] == "Ghost"
+    assert gifter["handle"] == "GhostUser"
+    assert gifter["resolved"] is True
     assert gifter["name_source"] == "history"
 
     ledger = client.get("/api/gifts/ledger", params={
         "stream": NONAME_STREAM, **WINDOW,
     }).json()["rows"]
     gift_row = next(row for row in ledger if row["id"] == "n1")
-    assert gift_row["gifter"]["name"] == "GhostUser"
+    assert gift_row["gifter"]["name"] == "Ghost"
+    assert gift_row["gifter"]["handle"] == "GhostUser"
     assert gift_row["gifter"]["name_source"] == "history"
+    assert gift_row["gifter"]["resolved"] is True
 
 
 # ------------------------------------------------------------ query count ---
@@ -576,7 +596,8 @@ def test_ledger_row_shape_is_the_contract_key_for_key(client):
     row = body["rows"][0]
     assert set(row) == {"id", "timestamp", "stream_id", "gifter", "gift",
                         "recipient"}
-    assert set(row["gifter"]) == {"user_id", "name", "name_source"}
+    assert set(row["gifter"]) == {"user_id", "name", "handle", "name_source",
+                                   "resolved"}
     assert set(row["gift"]) == {"gift_id", "name", "count", "diamonds"}
     assert isinstance(row["gift"]["count"], int)
     assert isinstance(row["gift"]["diamonds"], int)
@@ -630,3 +651,32 @@ def test_group_id_prices_a_streak_once_even_out_of_order(client):
     }).json()["rows"]
     assert sum(row["gift"]["diamonds"] for row in rows) == body["totals"]["diamonds"]
     assert [row["gift"]["count"] for row in rows] == [1, 2, 0, 2, 1]
+
+
+def test_sends_three_totals_agree_even_with_unresolved_sender_and_gift(client):
+    body = _summary(client)
+    per_gift = sum(row["sends"] for row in body["by_gift"])
+    per_gifter = sum(row["sends"] for row in body["by_gifter"])
+    assert per_gift == body["totals"]["sends"] == per_gifter
+    assert sum(row["count"] for row in body["by_gift"]) == body["totals"]["gifts"]
+
+
+def test_unresolved_sender_is_marked_not_invented(client):
+    body = _summary(client, EDGE_STREAM, {
+        "from": "2026-06-01T00:00:00Z", "to": "2026-06-02T00:00:00Z",
+    })
+    assert body["totals"]["gifts"] == 1
+    row = body["by_gifter"][0]
+    assert row["user_id"] is None
+    assert row["name"] == ""
+    assert row["handle"] is None
+    assert row["resolved"] is False
+
+
+def test_by_gifter_rows_carry_name_and_handle(client):
+    body = _summary(client)
+    alice = _by_gifter(body, "u1")
+    assert alice["name"] == "Alice"
+    assert alice["handle"] == "alice"
+    assert alice["resolved"] is True
+    assert alice["user_id"] == "u1"

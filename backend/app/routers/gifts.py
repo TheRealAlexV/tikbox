@@ -594,11 +594,16 @@ def _summary(conn, stream, start, end, tz_name: str) -> dict:
               for key, val in folded["gifts"].items()}
     for gkey, g in folded["gifters"].items():
         name_item = resolved.get(gkey, {})
-        name = (name_item.get("username") or g["username"]
-                or name_item.get("display_name") or g["display_name"] or "")
+        # `name` is the display name the page shows; `handle` is the stable
+        # @username it keeps in the tooltip and the event-log link.
+        name = (g["display_name"] or name_item.get("display_name")
+                or g["username"] or name_item.get("username") or "")
+        handle = (g["username"] or name_item.get("username") or "")
         gifter_out.append({
             "user_id": g["user_id"],
             "name": name,
+            "handle": handle or None,
+            "resolved": bool(g["user_id"] or handle or name),
             "name_source": name_item.get("name_source") or "none",
             "gifts": g["gifts"],
             "sends": g["sends"],
@@ -639,13 +644,17 @@ def _summary(conn, stream, start, end, tz_name: str) -> dict:
                 key=lambda item: (item[1], folded["gifters"][item[0]]["gifts"]),
             )
             top_person = resolved.get(top_key, {})
-            top_name = (top_person.get("username")
-                        or folded["gifters"][top_key]["username"]
+            top_name = (folded["gifters"][top_key]["display_name"]
                         or top_person.get("display_name")
-                        or folded["gifters"][top_key]["display_name"] or "")
+                        or folded["gifters"][top_key]["username"]
+                        or top_person.get("username") or "")
             top_gifter = {
                 "user_id": folded["gifters"][top_key]["user_id"],
                 "name": top_name,
+                "handle": (
+                    folded["gifters"][top_key]["username"]
+                    or top_person.get("username") or None
+                ),
                 "diamonds": top_diamonds,
             }
         session_out.append({
@@ -776,9 +785,15 @@ def gift_ledger(
                 "gifter": {
                     "user_id": (row["user_id"] or "").strip() or None,
                     "name": (
-                        username
-                        or (row["display_name"] or "").strip()
+                        (row["display_name"] or "").strip()
+                        or username
                         or None
+                    ),
+                    "handle": username or None,
+                    "resolved": bool(
+                        (row["user_id"] or "").strip()
+                        or username
+                        or (row["display_name"] or "").strip()
                     ),
                     "name_source": "frame" if username else "none",
                 },
@@ -806,10 +821,17 @@ def gift_ledger(
         for proxy, item in zip(proxies, items):
             if item["gifter"]["name_source"] not in ("frame", "history"):
                 item["gifter"]["name"] = (
-                    proxy["username"] or item["gifter"]["name"]
-                    or proxy["display_name"] or None
+                    proxy["display_name"] or item["gifter"]["name"]
+                    or proxy["username"] or None
+                )
+                item["gifter"]["handle"] = (
+                    item["gifter"]["handle"] or proxy["username"] or None
                 )
                 item["gifter"]["name_source"] = proxy["name_source"] or "none"
+            item["gifter"]["resolved"] = bool(
+                item["gifter"]["user_id"] or item["gifter"]["handle"]
+                or item["gifter"]["name"]
+            )
 
         return {
             "rows": items,
