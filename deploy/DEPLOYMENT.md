@@ -334,6 +334,29 @@ hop earlier than expected: `/ws`, `/events/ws`, `/overlay/ws`, `/ingest` each ne
 the `default` site owns `default_server` on 80 and 443, so an unknown Host lands there, not
 on TikBox. Never add `default_server` to this file to "make it work".
 
+**The streamer surface is the one edge carve-out that skips `auth_request`.** web01 puts
+`auth_request /oauth2/auth` in front of everything, which is right for the operator API and
+wrong for the streamer: a streamer is not an estate Google user, so the login page would be
+unreachable for exactly the people it exists for. Three locations in the tikbox vhost on
+web01 (the file is `/etc/nginx/sites-available/van.vaninollc.com.gated` — the tikbox vhost
+lives inside it) therefore proxy to `https://tikbox_ct` with **no** `auth_request`:
+
+| location | why it is open | what polices it |
+|---|---|---|
+| `location = /stream` | renders the page or 302s to `/stream/login` | the app: cookie verify, else redirect |
+| `location ^~ /stream/` | `/stream/login`, `/stream/callback`, `/stream/logout` | the app: single-use OAuth `state` |
+| `location ^~ /api/my/` | the page's own reads | the app: `require_streamer`, 401/403 |
+
+All three clear `X-Auth-Request-Email` and `X-Tikbox-Email` (`proxy_set_header ... ""`). That
+is load-bearing, not tidiness: the CT mints an operator session from `X-Auth-Request-Email`, so
+a skipped location that forwarded it would hand an anonymous caller the master key.
+
+Nothing else is on that list on purpose. `/events`, `/api/events`, `/settings` and
+`/api/streams` have no application auth yet, so exempting them at the edge would publish the
+full event log; they stay behind `auth_request` until the app polices them itself. Do **not**
+add `skip_auth_route` to `/opt/oauth2-proxy/auth.cfg` instead: that config serves 21 vhosts,
+so one entry there opens the path for every tenant on the box.
+
 ### Install the CT vhost
 
 ```bash
