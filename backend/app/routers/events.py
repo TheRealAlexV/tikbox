@@ -1,8 +1,13 @@
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from fastapi.responses import FileResponse, HTMLResponse
 from pathlib import Path
 from typing import List, Optional
+import base64
+import binascii
 import json
+import re
+import time
+from .. import config
 from ..db import get_connection
 from ..models import TikTokEvent
 
@@ -19,6 +24,384 @@ EVENTS_PAGE = Path(__file__).resolve().parents[3] / "frontend" / "events.html"
 
 page_router = APIRouter(tags=["events"])
 
+# Every event type the contract names, in contract order. by_type always carries
+# all seven keys, including the zeros, so a client can sum the toggles it has on.
+_EVENT_TYPES = ("chat", "gift", "like", "follow", "subscribe", "share", "join")
+
+_MAX_LIMIT = 200
+_DEFAULT_LIMIT = 50
+_MAX_WINDOW_SECONDS = 7 * 24 * 3600
+_DEFAULT_WINDOW_SECONDS = 24 * 3600
+_LAST_PATTERN = re.compile(r"([1-9]\d{0,3})([smhd])")
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+
+# Gift accounting (/gifts). The by_gift table is a top list, not a full table:
+# 20 names is what the picker shows above the fold, and `more` reports the rest so
+# the count is never a lie. The gifter table pages instead, because every name in
+# it is a person the operator may want to look up.
+_GIFT_TOP = 20
+_GIFTER_LIMIT_MAX = 100
+
+# What a diamond pays the streamer is a third-party estimate; what a gift costs the
+# viewer is a different, wider estimate. Both labels travel with the numbers so no
+# client can render either as a fact, and neither is ever collapsed to one figure.
+_RATE_LABEL = (
+    "estimated payout — not an official TikTok figure; TikTok publishes no "
+    "conversion rate and the real amount varies by region and rewards programme"
+)
+_GIFT_COST_LABEL = (
+    "estimated gift cost to viewers — coin price varies by pack, region and "
+    "in-app purchase"
+)
+
+# A gift's catalogue value is ~1 coin per diamond, and a coin sells for about
+# $0.0105 on web and up to ~$0.0152 in-app. Not config: these bracket a price
+# TikTok does not publish either, and only the payout side is operator-tunable.
+_COIN_USD_LOW = 0.0105
+_COIN_USD_HIGH = 0.0152
+
+# ---------------------------------------------------------------------------
+# JSON access. Every path below is a literal fixed here in the module; none of
+# them is ever built from a request parameter, so a caller cannot steer the
+# JSON walk. json_valid() keeps json_type/json_extract off a payload that is not
+# JSON at all (a pre-column row, or a corrupt one), and the outer CASE turns it
+# into NULL rather than an error.
+# ---------------------------------------------------------------------------
+
+def _json_text(path: str) -> str:
+    return (
+        "CASE WHEN json_valid(raw_payload) THEN "
+        f"json_extract(raw_payload, '{path}') END"
+    )
+
+
+def _json_number(path: str) -> str:
+    # A range only considers a real JSON number. Text, bool, null or a missing
+    # key is NULL here, and a NULL comparison is never true, so a range excludes
+    # it exactly as the contract asks.
+    return (
+        "CASE WHEN json_valid(raw_payload) THEN "
+        f"CASE WHEN json_type(raw_payload, '{path}') IN ('integer', 'real') "
+        f"THEN json_extract(raw_payload, '{path}') ELSE NULL END END"
+    )
+
+
+_COMMENT = _json_text("$.data.comment")
+_GIFT_NAME = _json_text("$.data.gift_name")
+_IS_COMMAND = _json_text("$.data.is_command")
+_DIAMONDS = _json_number("$.data.diamond_count")
+_REPEAT = _json_number("$.data.repeat_count")
+_LIKE = _json_number("$.data.like_count")
+_TOTAL_LIKES = _json_number("$.data.total_likes")
+
+# The free-text `user` filter is a case-insensitive substring of the same three
+# fields the live feed matches against, concatenated so one LIKE covers them.
+_USER_BLOB = (
+    "lower(coalesce(username, '') || ' ' || coalesce(display_name, '') "
+    "|| ' ' || coalesce(user_id, ''))"
+)
+
+
+def _bad(detail: str):
+    """Every invalid parameter is a 400, never FastAPI's default 422."""
+    raise HTTPException(status_code=400, detail=detail)
+
+
+def _safe_payload(raw_text):
+    """Parse the stored envelope, but never let a corrupt row 500 the feed.
+
+    A pre-column row or a half-written payload is returned as the raw string;
+    the client's own reader treats a non-object as "no body", so one bad row
+    costs one row, not the whole page.
+    """
+    if not raw_text:
+        return {}
+    try:
+        return json.loads(raw_text)
+    except (ValueError, TypeError):
+        return raw_text
+
+
+def _escape_like(text: str) -> str:
+    """Escape the LIKE metacharacters so ``%`` and ``_`` are literals."""
+    return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _parse_int(name: str, value) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        _bad(f"{name} must be an integer")
+
+
+def _parse_float(name: str, value) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        _bad(f"{name} must be a number")
+
+
+def _opt_int(name: str, value):
+    return None if value is None else _parse_int(name, value)
+
+
+def _opt_text(value):
+    return None if value in (None, "") else value
+
+
+def _encode_cursor(timestamp, event_id: str) -> str:
+    raw = f"{timestamp!r}|{event_id}".encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_cursor(token: str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+        _bad("invalid cursor")
+    padding = "=" * (-len(token) % 4)
+    try:
+        raw = base64.urlsafe_b64decode(token + padding).decode("utf-8")
+    except (binascii.Error, ValueError, UnicodeDecodeError):
+        _bad("invalid cursor")
+    timestamp_text, sep, event_id = raw.rpartition("|")
+    if not sep or not event_id:
+        _bad("invalid cursor")
+    try:
+        timestamp = float(timestamp_text)
+    except ValueError:
+        _bad("invalid cursor")
+    return timestamp, event_id
+
+
+def _parse_event_types(event_type) -> List[str]:
+    """Split, validate and de-duplicate the repeatable/comma-separated type list.
+
+    Shared by the feed, the stats roll-up and the gift accounting route so an
+    unknown type is the same 400 everywhere.
+    """
+    types: List[str] = []
+    for chunk in event_type or []:
+        for part in chunk.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if part not in _EVENT_TYPES:
+                _bad(f"unknown event_type: {part}")
+            if part not in types:
+                types.append(part)
+    return types
+
+
+def _parse_filters(
+    *, stream, event_type, user_id, user, q, gift,
+    min_diamonds, max_diamonds, min_repeat, max_repeat, min_like, max_like,
+    since, until, last, is_command, order, limit, cursor,
+):
+    """Validate and normalise every query parameter into one dict.
+
+    Both endpoints call this and then ``build_where`` so the feed and the
+    stats roll-up cannot drift apart.
+    """
+    filters = {}
+
+    filters["stream"] = _opt_text(stream)
+
+    types = _parse_event_types(event_type)
+
+    q_text = _opt_text(q)
+    if q_text is not None:
+        if types and "chat" not in types:
+            _bad("q matches chat comments and requires event_type=chat")
+        if not types:
+            types = ["chat"]
+    filters["types"] = types or None
+    filters["q"] = q_text
+
+    filters["user_id"] = _opt_text(user_id)
+    filters["user"] = _opt_text(user)
+    filters["gifts"] = [g for g in (gift or []) if g != ""] or None
+
+    filters["min_diamonds"] = _opt_int("min_diamonds", min_diamonds)
+    filters["max_diamonds"] = _opt_int("max_diamonds", max_diamonds)
+    filters["min_repeat"] = _opt_int("min_repeat", min_repeat)
+    filters["max_repeat"] = _opt_int("max_repeat", max_repeat)
+    filters["min_like"] = _opt_int("min_like", min_like)
+    filters["max_like"] = _opt_int("max_like", max_like)
+
+    for lo_name, lo, hi_name, hi in (
+        ("min_diamonds", filters["min_diamonds"], "max_diamonds", filters["max_diamonds"]),
+        ("min_repeat", filters["min_repeat"], "max_repeat", filters["max_repeat"]),
+        ("min_like", filters["min_like"], "max_like", filters["max_like"]),
+    ):
+        if lo is not None and hi is not None and lo > hi:
+            _bad(f"{lo_name} must not exceed {hi_name}")
+
+    since_value = None if since is None else _parse_float("since", since)
+    until_value = None if until is None else _parse_float("until", until)
+
+    if last is not None:
+        if since_value is not None:
+            _bad("last and since are mutually exclusive")
+        match = _LAST_PATTERN.fullmatch(last)
+        if match is None:
+            _bad("last must look like 30m or 7d")
+        seconds = int(match.group(1)) * _UNIT_SECONDS[match.group(2)]
+        if seconds > _MAX_WINDOW_SECONDS:
+            _bad("last must be 7d or less")
+        now = time.time()
+        since_value = now - seconds
+        until_value = now
+    elif since_value is not None and until_value is not None:
+        if not (since_value < until_value):
+            _bad("since must be before until")
+
+    # until is a ceiling, so pinning it to now is a clamp, never a rejection.
+    if until_value is not None:
+        now = time.time()
+        if until_value > now:
+            until_value = now
+    filters["since"] = since_value
+    filters["until"] = until_value
+
+    if is_command is None:
+        filters["is_command"] = None
+    elif is_command == "true":
+        filters["is_command"] = True
+    elif is_command == "false":
+        filters["is_command"] = False
+    else:
+        _bad("is_command must be true or false")
+
+    if order is None:
+        filters["order"] = None
+    elif order in ("asc", "desc"):
+        filters["order"] = order
+    else:
+        _bad("order must be asc or desc")
+
+    if limit is None:
+        filters["limit"] = None
+    else:
+        parsed_limit = _parse_int("limit", limit)
+        if parsed_limit < 1 or parsed_limit > _MAX_LIMIT:
+            _bad(f"limit must be between 1 and {_MAX_LIMIT}")
+        filters["limit"] = parsed_limit
+
+    filters["cursor"] = None if cursor is None else _decode_cursor(cursor)
+    return filters
+
+
+def build_where(filters) -> tuple[str, dict]:
+    """One ``WHERE`` clause for the feed and the stats roll-up alike."""
+    clauses: List[str] = []
+    params: dict = {}
+
+    if filters["stream"] is not None:
+        clauses.append("stream_id = :stream")
+        params["stream"] = filters["stream"]
+
+    if filters["types"]:
+        placeholders = []
+        for index, value in enumerate(filters["types"]):
+            key = f"type_{index}"
+            placeholders.append(f":{key}")
+            params[key] = value
+        clauses.append(f"event_type IN ({', '.join(placeholders)})")
+
+    if filters["user_id"] is not None:
+        clauses.append("user_id = :user_id")
+        params["user_id"] = filters["user_id"]
+
+    if filters["user"] is not None:
+        clauses.append(f"{_USER_BLOB} LIKE :user ESCAPE '\\'")
+        params["user"] = "%" + _escape_like(filters["user"].lower()) + "%"
+
+    if filters["q"] is not None:
+        clauses.append(f"({_COMMENT}) LIKE :q ESCAPE '\\'")
+        params["q"] = "%" + _escape_like(filters["q"]) + "%"
+
+    if filters["gifts"]:
+        placeholders = []
+        for index, value in enumerate(filters["gifts"]):
+            key = f"gift_{index}"
+            placeholders.append(f":{key}")
+            params[key] = value
+        clauses.append(f"({_GIFT_NAME}) IN ({', '.join(placeholders)})")
+
+    if filters["min_diamonds"] is not None:
+        clauses.append(f"({_DIAMONDS}) >= :min_diamonds")
+        params["min_diamonds"] = filters["min_diamonds"]
+    if filters["max_diamonds"] is not None:
+        clauses.append(f"({_DIAMONDS}) <= :max_diamonds")
+        params["max_diamonds"] = filters["max_diamonds"]
+
+    if filters["min_repeat"] is not None:
+        clauses.append(f"({_REPEAT}) >= :min_repeat")
+        params["min_repeat"] = filters["min_repeat"]
+    if filters["max_repeat"] is not None:
+        clauses.append(f"({_REPEAT}) <= :max_repeat")
+        params["max_repeat"] = filters["max_repeat"]
+
+    if filters["min_like"] is not None:
+        clauses.append(f"({_LIKE}) >= :min_like")
+        params["min_like"] = filters["min_like"]
+    if filters["max_like"] is not None:
+        clauses.append(f"({_LIKE}) <= :max_like")
+        params["max_like"] = filters["max_like"]
+
+    if filters["is_command"] is not None:
+        # Only a chat comment can carry the key; the explicit type keeps the
+        # filter honest when another type was also requested.
+        clauses.append("event_type = 'chat'")
+        if filters["is_command"]:
+            clauses.append(f"({_IS_COMMAND}) = 1")
+        else:
+            clauses.append(f"({_IS_COMMAND}) IS NOT 1")
+
+    if filters["since"] is not None:
+        clauses.append("timestamp >= :since")
+        params["since"] = filters["since"]
+    if filters["until"] is not None:
+        clauses.append("timestamp <= :until")
+        params["until"] = filters["until"]
+
+    if not clauses:
+        return "", params
+    return "WHERE " + " AND ".join(clauses), params
+
+
+def _and(where_sql: str, extra: str) -> str:
+    return f"{where_sql} AND {extra}" if where_sql else f"WHERE {extra}"
+
+
+def _resolve_window(filters, now: float) -> bool:
+    """Pin the reporting window and write it back into ``filters``.
+
+    Returns whether the window had to be capped. Shared by /stats and /gifts so
+    the two can never report different windows for the same query string, and the
+    caller must call it before ``build_where`` so the window reaches the SQL.
+    """
+    window_since = filters["since"]
+    window_until = filters["until"]
+    capped = False
+
+    if window_since is None and window_until is None:
+        window_until = now
+        window_since = window_until - _DEFAULT_WINDOW_SECONDS
+    elif window_until is None:
+        window_until = now
+    elif window_since is None:
+        window_since = window_until - _DEFAULT_WINDOW_SECONDS
+
+    if window_until > now:
+        window_until = now
+        capped = True
+    if (window_until - window_since) > _MAX_WINDOW_SECONDS:
+        capped = True
+
+    filters["since"] = window_since
+    filters["until"] = window_until
+    return capped
+
 
 @page_router.get("/events", response_class=HTMLResponse, include_in_schema=False)
 async def event_log_page():
@@ -27,36 +410,80 @@ async def event_log_page():
         raise HTTPException(status_code=404, detail="event log page is missing")
     return FileResponse(EVENTS_PAGE, headers={"Cache-Control": "no-store"})
 
+
 # NOTE: this GET is intentionally unauthenticated. It is read-only, exposes no
 # control surface, and the overlay/Stream Deck clients that poll it cannot attach
 # a header. The real boundary is the network layer: uvicorn binds 127.0.0.1 only
 # (see package.json) and a reverse proxy terminates auth in front of the backend.
 @router.get("", response_model=List[dict])
 async def list_events(
-    limit: int = Query(50, le=200),
-    event_type: Optional[str] = None,
-    stream: Optional[str] = Query(None, description="Limit to one stream; omit for all streams")
+    response: Response,
+    stream: Optional[str] = Query(None, description="Limit to one stream; omit for all streams"),
+    event_type: Optional[List[str]] = Query(None, description="Repeatable or comma-separated"),
+    user_id: Optional[str] = Query(None, description="Exact user id"),
+    user: Optional[str] = Query(None, description="Case-insensitive name/id substring"),
+    q: Optional[str] = Query(None, description="Case-insensitive comment substring; implies chat"),
+    gift: Optional[List[str]] = Query(None, description="Repeatable exact gift name"),
+    min_diamonds: Optional[str] = Query(None),
+    max_diamonds: Optional[str] = Query(None),
+    min_repeat: Optional[str] = Query(None),
+    max_repeat: Optional[str] = Query(None),
+    min_like: Optional[str] = Query(None),
+    max_like: Optional[str] = Query(None),
+    since: Optional[str] = Query(None, description="Epoch seconds"),
+    until: Optional[str] = Query(None, description="Epoch seconds; clamped to now"),
+    last: Optional[str] = Query(None, description="Window like 30m or 7d"),
+    is_command: Optional[str] = Query(None, description="true or false"),
+    order: Optional[str] = Query(None, description="asc or desc (default desc)"),
+    limit: Optional[str] = Query(None, description="1..200 (default 50)"),
+    cursor: Optional[str] = Query(None, description="Opaque keyset cursor"),
 ):
+    """Filtered event feed. The body stays a bare array; the next page's cursor
+    rides in ``X-Next-Cursor``."""
+    filters = _parse_filters(
+        stream=stream, event_type=event_type, user_id=user_id, user=user, q=q,
+        gift=gift, min_diamonds=min_diamonds, max_diamonds=max_diamonds,
+        min_repeat=min_repeat, max_repeat=max_repeat, min_like=min_like,
+        max_like=max_like, since=since, until=until, last=last,
+        is_command=is_command, order=order, limit=limit, cursor=cursor,
+    )
+    page_size = filters["limit"] if filters["limit"] is not None else _DEFAULT_LIMIT
+    direction = "ASC" if filters["order"] == "asc" else "DESC"
+
+    where_sql, params = build_where(filters)
+
+    cursor_value = filters["cursor"]
+    if cursor_value is not None:
+        comparator = "<" if direction == "DESC" else ">"
+        predicate = (
+            f"(timestamp {comparator} :cur_ts OR "
+            f"(timestamp = :cur_ts AND id {comparator} :cur_id))"
+        )
+        where_sql = _and(where_sql, predicate)
+        params["cur_ts"] = cursor_value[0]
+        params["cur_id"] = cursor_value[1]
+
+    params["fetch_limit"] = page_size + 1
+    sql = (
+        f"SELECT * FROM events {where_sql} "
+        f"ORDER BY timestamp {direction}, id {direction} LIMIT :fetch_limit"
+    )
+
     conn = get_connection()
     try:
         cursor = conn.cursor()
-        where = []
-        params: List[object] = []
-        if event_type:
-            where.append("event_type = ?")
-            params.append(event_type)
-        if stream:
-            where.append("stream_id = ?")
-            params.append(stream)
-        clause = f" WHERE {' AND '.join(where)}" if where else ""
-        cursor.execute(
-            f"SELECT * FROM events{clause} ORDER BY timestamp DESC LIMIT ?",
-            (*params, limit)
-        )
+        cursor.execute(sql, params)
         rows = cursor.fetchall()
+
+        next_cursor = None
+        if len(rows) > page_size:
+            rows = rows[:page_size]
+            last_row = rows[-1]
+            next_cursor = _encode_cursor(last_row["timestamp"], last_row["id"])
+
         result = []
         for row in rows:
-            raw = json.loads(row["raw_payload"]) if row["raw_payload"] else {}
+            raw = _safe_payload(row["raw_payload"])
             result.append({
                 "id": row["id"],
                 "event_type": row["event_type"],
@@ -68,6 +495,320 @@ async def list_events(
                 "processed": bool(row["processed"]),
                 "stream_id": row["stream_id"]
             })
+        if next_cursor is not None:
+            response.headers["X-Next-Cursor"] = next_cursor
         return result
     finally:
         conn.close()
+
+
+@router.get("/stats")
+async def events_stats(
+    stream: Optional[str] = Query(None),
+    event_type: Optional[List[str]] = Query(None),
+    user_id: Optional[str] = Query(None),
+    user: Optional[str] = Query(None),
+    q: Optional[str] = Query(None),
+    gift: Optional[List[str]] = Query(None),
+    min_diamonds: Optional[str] = Query(None),
+    max_diamonds: Optional[str] = Query(None),
+    min_repeat: Optional[str] = Query(None),
+    max_repeat: Optional[str] = Query(None),
+    min_like: Optional[str] = Query(None),
+    max_like: Optional[str] = Query(None),
+    since: Optional[str] = Query(None),
+    until: Optional[str] = Query(None),
+    last: Optional[str] = Query(None),
+    is_command: Optional[str] = Query(None),
+):
+    """Aggregate the same filtered set the feed would return.
+
+    Shares ``build_where`` with ``list_events`` so a count here and a row there
+    can never describe different sets. ``total`` is the sum of ``by_type`` so the
+    seven keys and the headline always agree.
+    """
+    filters = _parse_filters(
+        stream=stream, event_type=event_type, user_id=user_id, user=user, q=q,
+        gift=gift, min_diamonds=min_diamonds, max_diamonds=max_diamonds,
+        min_repeat=min_repeat, max_repeat=max_repeat, min_like=min_like,
+        max_like=max_like, since=since, until=until, last=last,
+        is_command=is_command, order=None, limit=None, cursor=None,
+    )
+
+    now = time.time()
+    capped = _resolve_window(filters, now)
+
+    where_sql, params = build_where(filters)
+
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+
+        cursor.execute(
+            f"SELECT event_type, COUNT(*) AS n FROM events {where_sql} "
+            "GROUP BY event_type",
+            params,
+        )
+        by_type = {name: 0 for name in _EVENT_TYPES}
+        for row in cursor.fetchall():
+            if row["event_type"] in by_type:
+                by_type[row["event_type"]] = row["n"]
+        total = sum(by_type.values())
+
+        like_where = _and(where_sql, "event_type = 'like'")
+        cursor.execute(
+            f"SELECT COALESCE(SUM({_LIKE}), 0) AS n FROM events {like_where}",
+            params,
+        )
+        like_increment_total = cursor.fetchone()["n"] or 0
+
+        cursor.execute(
+            f"SELECT MAX({_TOTAL_LIKES}) AS n FROM events {like_where}",
+            params,
+        )
+        like_room_max = cursor.fetchone()["n"]
+
+        gift_where = _and(
+            where_sql,
+            f"event_type = 'gift' AND ({_GIFT_NAME}) IS NOT NULL "
+            f"AND ({_GIFT_NAME}) != ''",
+        )
+        cursor.execute(
+            f"SELECT ({_GIFT_NAME}) AS gift_name, COUNT(*) AS frames, "
+            f"COALESCE(SUM({_DIAMONDS}), 0) AS diamonds, "
+            f"COALESCE(SUM({_REPEAT}), 0) AS repeat_sum "
+            f"FROM events {gift_where} GROUP BY gift_name "
+            "ORDER BY frames DESC, diamonds DESC LIMIT 8",
+            params,
+        )
+        by_gift = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+    return {
+        "total": total,
+        "by_type": by_type,
+        "like_increment_total": int(like_increment_total),
+        "like_room_max": like_room_max,
+        "by_gift": by_gift,
+        "range": {"since": float(filters["since"]), "until": float(filters["until"])},
+        "capped": capped,
+    }
+
+
+# Gift accounting. Read-only and unauthenticated for the same reason /stats is
+# (see the NOTE above list_events). It exists because the stats block above says
+# how many gift frames a room saw and nothing about what they were worth, and
+# pricing diamonds in the browser is how two clients end up disagreeing.
+@router.get("/gifts")
+async def events_gifts(
+    stream: Optional[str] = Query(None, description="Limit to one stream; omit for all streams"),
+    event_type: Optional[List[str]] = Query(None, description="Validated, then forced to gift"),
+    user_id: Optional[str] = Query(None, description="Exact user id"),
+    user: Optional[str] = Query(None, description="Substring of username, display name or user id"),
+    q: Optional[str] = Query(None, description="Substring of the gift name"),
+    gift: Optional[List[str]] = Query(None, description="Repeatable or comma-separated"),
+    min_diamonds: Optional[str] = Query(None),
+    max_diamonds: Optional[str] = Query(None),
+    min_repeat: Optional[str] = Query(None),
+    max_repeat: Optional[str] = Query(None),
+    min_like: Optional[str] = Query(None),
+    max_like: Optional[str] = Query(None),
+    since: Optional[str] = Query(None),
+    until: Optional[str] = Query(None),
+    last: Optional[str] = Query(None, description="30m, 6h, 7d; default 24h window"),
+    gifter_limit: Optional[str] = Query(None, description="1..100 (default 25)"),
+    gifter_offset: Optional[str] = Query(None, description="Rows to skip in by_gifter"),
+):
+    """What a room's gifts were worth over the window, priced server-side.
+
+    Same validator and the same ``build_where`` as ``/stats``, so a frame counted
+    here is a frame counted there. ``event_type`` is accepted for query-string
+    compatibility and then forced to ``gift``: the tokens are still validated (an
+    unknown one is a 400) but no other type can narrow or widen the answer.
+
+    Diamonds are only ever taken from a real JSON number. The guarded ``_DIAMONDS``
+    expression is NULL for a missing, absent or non-numeric price, so SUM skips it
+    and ``unknown_price_frames`` counts it: such a frame contributes 0 diamonds
+    and is reported, never quietly priced as a free gift.
+
+    The totals sum ``diamond_count`` once per stored frame and deliberately do NOT
+    multiply it by ``repeat_count``. ``repeat_count`` is the streak's running
+    total (see actions_engine), so a 5x combo arrives as frames carrying 1, 2, 3,
+    4, 5 and multiplying each frame would bill the same diamonds several times.
+    ``repeat_sum`` is reported beside the diamonds so combo length stays visible
+    without inflating the payout.
+
+    Money is a range, never a single number dressed as fact. TikTok publishes no
+    diamond-to-dollar rate (its virtual-items policy says diamonds are not money),
+    so ``est_payout_usd`` is the configured midpoint estimate, ``_low_usd`` and
+    ``_high_usd`` bracket the spread, each is echoed with the rate that produced
+    it, and ``rate_label`` says so in words. What viewers spent is a different,
+    wider estimate: a gift's catalogue value is ~1 coin per diamond, but a coin
+    sells for about $0.0105 on web and up to ~$0.0152 in-app, hence
+    ``est_gift_cost_low_usd``/``est_gift_cost_high_usd`` under their own label.
+    Every by_gift and by_gifter row carries the same three payout fields, so the
+    rows add up to the headline.
+
+    ``by_gift`` is a top list of 20 names with a ``more`` count for the remainder;
+    ``by_gifter`` pages over all of them and reports ``by_gifter_total`` so a
+    client can say "37 gifters" without downloading 37 rows. Gifters are keyed by
+    ``COALESCE(user_id, username)``, so two people sharing a display name stay
+    two people, and a frame is attributed to its user id whenever the payload has
+    one.
+    """
+    # Validate the caller's types (so a typo is still a 400), then ignore them:
+    # this route answers for gifts only.
+    _parse_event_types(event_type)
+
+    filters = _parse_filters(
+        stream=stream, event_type=["gift"], user_id=user_id, user=user, q=None,
+        gift=gift, min_diamonds=min_diamonds, max_diamonds=max_diamonds,
+        min_repeat=min_repeat, max_repeat=max_repeat, min_like=min_like,
+        max_like=max_like, since=since, until=until, last=last,
+        is_command=None, order=None, limit=None, cursor=None,
+    )
+    capped = _resolve_window(filters, time.time())
+
+    q_text = _opt_text(q)
+    where_sql, params = build_where(filters)
+    if q_text is not None:
+        # A gift frame carries no comment, so the free-text box matches the one
+        # text field a gift has: its stored name.
+        where_sql = _and(
+            where_sql,
+            f"lower(coalesce({_GIFT_NAME}, '')) LIKE :gift_q ESCAPE '\\'",
+        )
+        params["gift_q"] = "%" + _escape_like(q_text.lower()) + "%"
+
+    default_limit = min(max(config.GIFTER_LIMIT_DEFAULT, 1), _GIFTER_LIMIT_MAX)
+    if gifter_limit is None or gifter_limit.strip() == "":
+        limit_n = default_limit
+    else:
+        limit_n = _parse_int("gifter_limit", gifter_limit)
+        if limit_n < 1 or limit_n > _GIFTER_LIMIT_MAX:
+            _bad(f"gifter_limit must be between 1 and {_GIFTER_LIMIT_MAX}")
+
+    if gifter_offset is None or gifter_offset.strip() == "":
+        offset_n = 0
+    else:
+        offset_n = _parse_int("gifter_offset", gifter_offset)
+        if offset_n < 0:
+            _bad("gifter_offset must not be negative")
+
+    rate = float(config.USD_PER_DIAMOND)
+    rate_low = float(config.USD_PER_DIAMOND_LOW)
+    rate_high = float(config.USD_PER_DIAMOND_HIGH)
+    gift_where = _and(where_sql, f"{_GIFT_NAME} IS NOT NULL")
+
+    conn = get_connection()
+    try:
+        cursor = conn.cursor()
+
+        cursor.execute(
+            "SELECT COUNT(*) AS frames, "
+            f"COALESCE(SUM({_DIAMONDS}), 0) AS diamonds, "
+            f"COALESCE(SUM({_REPEAT}), 0) AS repeat_sum, "
+            f"COALESCE(SUM(CASE WHEN {_DIAMONDS} IS NULL THEN 1 ELSE 0 END), 0) "
+            "AS unknown_price_frames, "
+            "COUNT(DISTINCT COALESCE(user_id, username)) AS unique_gifters "
+            f"FROM events {where_sql}",
+            params,
+        )
+        totals = cursor.fetchone()
+
+        cursor.execute(
+            f"SELECT {_GIFT_NAME} AS gift_name, COUNT(*) AS frames, "
+            f"COALESCE(SUM({_REPEAT}), 0) AS repeat_sum, "
+            f"COALESCE(SUM({_DIAMONDS}), 0) AS diamonds, "
+            "COUNT(DISTINCT COALESCE(user_id, username)) AS gifters, "
+            "MAX(timestamp) AS last_at "
+            f"FROM events {gift_where} "
+            "GROUP BY gift_name "
+            "ORDER BY diamonds DESC, frames DESC, gift_name ASC "
+            f"LIMIT {_GIFT_TOP}",
+            params,
+        )
+        by_gift = [dict(row) for row in cursor.fetchall()]
+
+        # COUNT(DISTINCT expr) ignores NULL, so a frame with no gift name at all
+        # is left out of the top list's denominator instead of inventing a name.
+        cursor.execute(
+            f"SELECT COUNT(DISTINCT {_GIFT_NAME}) AS n FROM events {where_sql}",
+            params,
+        )
+        by_gift_total = int(cursor.fetchone()["n"] or 0)
+
+        cursor.execute(
+            "SELECT MAX(user_id) AS user_id, MAX(username) AS username, "
+            "MAX(display_name) AS display_name, COUNT(*) AS gifts, "
+            f"COALESCE(SUM({_DIAMONDS}), 0) AS diamonds, "
+            "MAX(timestamp) AS last_at "
+            f"FROM events {where_sql} "
+            "GROUP BY COALESCE(user_id, username) "
+            "ORDER BY diamonds DESC, gifts DESC, COALESCE(user_id, username) ASC "
+            "LIMIT :gifter_limit OFFSET :gifter_offset",
+            {**params, "gifter_limit": limit_n, "gifter_offset": offset_n},
+        )
+        by_gifter = [dict(row) for row in cursor.fetchall()]
+    finally:
+        conn.close()
+
+    def _count(value) -> int:
+        # diamond_count may be stored as a real (5.0); the contract is integers.
+        return int(round(float(value or 0)))
+
+    def _payouts(diamonds: int) -> dict:
+        """The three payout estimates for one diamond total, rounded to cents.
+
+        Same three constants for the headline and for every row, so a client can
+        add the rows up and land on the total.
+        """
+        return {
+            "est_payout_usd": round(float(diamonds) * rate, 2),
+            "est_payout_low_usd": round(float(diamonds) * rate_low, 2),
+            "est_payout_high_usd": round(float(diamonds) * rate_high, 2),
+        }
+
+    frames = _count(totals["frames"])
+    diamonds = _count(totals["diamonds"])
+    unique_gifters = _count(totals["unique_gifters"])
+
+    for row in by_gift:
+        row["frames"] = _count(row["frames"])
+        row["repeat_sum"] = _count(row["repeat_sum"])
+        row["diamonds"] = _count(row["diamonds"])
+        row["gifters"] = _count(row["gifters"])
+        row.update(_payouts(row["diamonds"]))
+
+    for row in by_gifter:
+        row["gifts"] = _count(row["gifts"])
+        row["diamonds"] = _count(row["diamonds"])
+        row.update(_payouts(row["diamonds"]))
+
+    return {
+        "window": {
+            "since": float(filters["since"]),
+            "until": float(filters["until"]),
+            "capped": capped,
+        },
+        "totals": {
+            "frames": frames,
+            "diamonds": diamonds,
+            "unique_gifters": unique_gifters,
+            **_payouts(diamonds),
+            "usd_per_diamond": rate,
+            "usd_per_diamond_low": rate_low,
+            "usd_per_diamond_high": rate_high,
+            "unknown_price_frames": _count(totals["unknown_price_frames"]),
+            "rate_label": _RATE_LABEL,
+            "est_gift_cost_low_usd": round(float(diamonds) * _COIN_USD_LOW, 2),
+            "est_gift_cost_high_usd": round(float(diamonds) * _COIN_USD_HIGH, 2),
+            "gift_cost_label": _GIFT_COST_LABEL,
+        },
+        "by_gift": by_gift,
+        "by_gift_total": by_gift_total,
+        "more": max(0, by_gift_total - len(by_gift)),
+        "by_gifter": by_gifter,
+        "by_gifter_total": unique_gifters,
+    }

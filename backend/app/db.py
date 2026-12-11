@@ -225,6 +225,18 @@ def init_db(db_path: str = DB_PATH) -> None:
             "CREATE INDEX IF NOT EXISTS idx_events_stream_type_time "
             "ON events (stream_id, event_type, timestamp)"
         )
+        # /api/events keyset paging orders by (timestamp, id) and walks the
+        # streamless feed newest-first from one ceiling; the second index covers
+        # the stream-scoped variant and the stats roll-up that adds event_type.
+        # Both are IF NOT EXISTS, created on the next start of an existing DB.
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_events_time_id "
+            "ON events (timestamp, id)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_events_stream_time_id "
+            "ON events (stream_id, timestamp, id)"
+        )
 
         # Schema version, so the next migration can read where it is instead of
         # inferring it from column probes. Never downgrade a newer value.
@@ -261,6 +273,25 @@ def init_db(db_path: str = DB_PATH) -> None:
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_streams_streamer_handle "
             "ON streams(streamer_handle)"
         )
+
+        # Stream ownership is an ACL, not a `streams` column. Two reasons:
+        #   1. It is a grant, not stream configuration. Deleting a row here
+        #      revokes a person's access in one statement and leaves the stream
+        #      untouched; a nullable column would need the same DELETE followed
+        #      by an UPDATE of a row CRUD also writes, i.e. two writers for one
+        #      fact.
+        #   2. `CREATE TABLE IF NOT EXISTS` adds it to old databases without an
+        #      ALTER TABLE, and the UNIQUE constraint makes the mapping 1:1 in
+        #      both directions by construction (one owner per stream, one stream
+        #      per owner) instead of by convention.
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS stream_owners (
+                open_id TEXT PRIMARY KEY,
+                stream_id TEXT NOT NULL UNIQUE REFERENCES streams(id),
+                granted_at REAL NOT NULL,
+                granted_by TEXT
+            );
+        """)
         now = time.time()
         handle = (os.getenv("TIKBOX_STREAMER_HANDLE") or "").strip() or "therealalexv"
         cursor.execute(

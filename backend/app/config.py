@@ -25,7 +25,6 @@ TIKBOX_MAX_STREAMS: int = int(os.getenv("TIKBOX_MAX_STREAMS", "5"))
 STREAM_KEYS_DIR: str = os.getenv(
     "TIKBOX_STREAM_KEYS_DIR", os.path.join(os.path.dirname(DB_PATH), "stream-keys")
 )
-AUTH_BOT_LIVE_URL: str = os.getenv("AUTH_BOT_LIVE_URL", "https://authbotlive.therealalexv.com")
 
 # --- Auth credentials ---------------------------------------------------------
 # Two distinct tokens, on purpose:
@@ -55,6 +54,34 @@ TIKBOX_SIMULATOR_TOKEN: str = os.getenv("TIKBOX_SIMULATOR_TOKEN", "")
 # and no cookie authenticates. The bearer-token paths above are unaffected.
 TIKBOX_OWNER_EMAIL: str = os.getenv("TIKBOX_OWNER_EMAIL", "").strip()
 TIKBOX_SESSION_SECRET: str = os.getenv("TIKBOX_SESSION_SECRET", "")
+
+# --- Streamer surface (TikTok Login Kit) --------------------------------------
+# The streamer cookie is a SEPARATE authority from the owner cookie above: a
+# TikTok account that owns one stream must not be able to reach the operator
+# API. Its secret is therefore its own variable and is never derived from
+# TIKBOX_SESSION_SECRET; the MAC input is domain-separated as well, so even an
+# operator who pastes the same value into both cannot mint a streamer session
+# with an owner-secret signature (see streamer_auth.py).
+#
+# Unset means the /stream surface FAILS CLOSED with 503 -- there is no
+# "fall back to the operator secret" path, because that fallback is exactly the
+# coupling domain separation exists to survive.
+TIKBOX_STREAMER_SESSION_SECRET: str = os.getenv("TIKBOX_STREAMER_SESSION_SECRET", "")
+
+# TikTok Login Kit is NOT spoken from here. AuthBotLive is the only app with
+# TikTok authorization (TikTok requests may not come from any other domain), so
+# TikBox talks to the AuthBotLive broker instead: it builds the broker's
+# authorize URL, and exchanges the returned one-time code server-side. No TikTok
+# host or credential appears in this repo.
+TIKBOX_AUTHBOTLIVE_URL: str = os.getenv(
+    "TIKBOX_AUTHBOTLIVE_URL", "https://authbotlive.therealalexv.com"
+).rstrip("/")
+# Service key for POST /api/oauth/exchange. Unset means GET /stream/login answers
+# 503 and mints nothing -- same fail-closed discipline as the session secret.
+TIKBOX_AUTHBOTLIVE_SERVICE_KEY: str = os.getenv("TIKBOX_AUTHBOTLIVE_SERVICE_KEY", "")
+TIKBOX_STREAMER_REDIRECT_URI: str = os.getenv(
+    "TIKBOX_STREAMER_REDIRECT_URI", "https://tikbox.therealexv.com/stream/callback"
+)
 
 # Treat any non-development environment as production so a missing token is
 # surfaced loudly at startup instead of quietly failing closed.
@@ -162,3 +189,19 @@ CORS_ORIGINS: list[str] = [
 
 DEFAULT_STREAMER_HANDLE: str = os.getenv("TIKBOX_STREAMER_HANDLE", "therealalexv")
 COMBO_DEBOUNCE_MS: int = int(os.getenv("TIKBOX_COMBO_DEBOUNCE_MS", "2000"))
+
+# --- Gift accounting ----------------------------------------------------------
+# `GET /api/events/gifts` prices diamonds here, not in the UI. TikTok publishes
+# no diamond-to-dollar rate at all (its virtual-items policy says diamonds are not
+# money), so every number below is a third-party estimate and every response
+# echoes the values it used. Half a cent per diamond is the 2026 consensus
+# midpoint (50% of a ~$0.01 coin); the low/high bounds bracket the spread the
+# sources actually disagree over, and they are configuration, not truth.
+USD_PER_DIAMOND: float = float(os.getenv("TIKBOX_USD_PER_DIAMOND", "0.005"))
+USD_PER_DIAMOND_LOW: float = float(os.getenv("TIKBOX_USD_PER_DIAMOND_LOW", "0.0025"))
+USD_PER_DIAMOND_HIGH: float = float(os.getenv("TIKBOX_USD_PER_DIAMOND_HIGH", "0.0053"))
+
+# The gifter table is paginated because a busy room has hundreds of gifters. This
+# is the page size when a request does not name one; the route caps whatever the
+# caller asks for at 100 regardless (see _GIFTER_LIMIT_MAX in routers/events.py).
+GIFTER_LIMIT_DEFAULT: int = int(os.getenv("TIKBOX_GIFTER_LIMIT_DEFAULT", "25"))

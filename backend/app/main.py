@@ -39,6 +39,7 @@ from .routers import (
     settings,
     streams,
     admin_nav,
+    stream,
 )
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -143,6 +144,8 @@ def create_app() -> FastAPI:
     application.include_router(ingest.router)
     application.include_router(settings.router)
     application.include_router(streams.router)
+    application.include_router(stream.page_router)  # streamer page at /stream
+    application.include_router(stream.api_router)  # /api/my/*, principal-scoped
 
     # Overlay pages and their assets have exactly one path: the overlay router.
     # There is deliberately no StaticFiles mount here -- a mount served every

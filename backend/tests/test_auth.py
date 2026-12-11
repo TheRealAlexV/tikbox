@@ -570,18 +570,11 @@ def test_ingest_status_requires_admin_token(admin_token, client):
 # (``TIKBOX_DEV_TOKENS=1``) *and* non-production. conftest.py sets the opt-in for
 # the suite so the branch is reachable; each test flips it per case.
 
-async def _no_authbot(_token):
-    return None
-
-
 @pytest.mark.parametrize("token", ["dev-secret-token", "tok_dev_anything"])
 def test_dev_tokens_are_not_credentials_without_opt_in(client, monkeypatch, token):
     """Regression lock: absence of the opt-in refuses, on a dev box."""
-    from backend.app.routers import auth as auth_router
-
     monkeypatch.setattr(config, "IS_PRODUCTION", False, raising=False)
     monkeypatch.setattr(config, "DEV_TOKENS_ENABLED", False, raising=False)
-    monkeypatch.setattr(auth_router.authbot_client, "verify_token", _no_authbot, raising=False)
 
     res = client.post("/api/auth/verify", json={"token": token})
 
@@ -594,11 +587,8 @@ def test_dev_tokens_are_not_credentials_without_opt_in(client, monkeypatch, toke
 
 @pytest.mark.parametrize("token", ["dev-secret-token", "tok_dev_anything"])
 def test_dev_tokens_work_with_opt_in_outside_production(client, monkeypatch, token):
-    from backend.app.routers import auth as auth_router
-
     monkeypatch.setattr(config, "IS_PRODUCTION", False, raising=False)
     monkeypatch.setattr(config, "DEV_TOKENS_ENABLED", True, raising=False)
-    monkeypatch.setattr(auth_router.authbot_client, "verify_token", _no_authbot, raising=False)
 
     res = client.post("/api/auth/verify", json={"token": token})
 
@@ -611,11 +601,8 @@ def test_dev_tokens_work_with_opt_in_outside_production(client, monkeypatch, tok
 @pytest.mark.parametrize("token", ["dev-secret-token", "tok_dev_anything"])
 def test_dev_tokens_are_not_credentials_in_production(client, monkeypatch, token):
     """The production gate holds on its own: opting in cannot re-enable it."""
-    from backend.app.routers import auth as auth_router
-
     monkeypatch.setattr(config, "IS_PRODUCTION", True, raising=False)
     monkeypatch.setattr(config, "DEV_TOKENS_ENABLED", True, raising=False)
-    monkeypatch.setattr(auth_router.authbot_client, "verify_token", _no_authbot, raising=False)
 
     res = client.post("/api/auth/verify", json={"token": token})
 

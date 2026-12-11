@@ -1,5 +1,8 @@
+import html
 import os
 from pathlib import Path
+from urllib.parse import quote
+
 from fastapi import APIRouter, HTTPException, Request, Depends, Query
 from fastapi.responses import HTMLResponse, FileResponse
 from pydantic import BaseModel
@@ -560,35 +563,177 @@ async def render_overlay(widget_name: str):
     
     return HTMLResponse(content=content)
 
+#: How old a ``stream_viewers`` row may be and still count as "frames are
+#: landing". Same 180 s window mostlikes/mostcomments use before they mark a
+#: board stale, so the hub cannot call a stream live while the overlay pinned to
+#: it is sitting there frozen -- that mismatch is the failure this page exists to
+#: stop, an operator trusting a source whose numbers stopped moving.
+VIEWERS_FRESH_S = 180
+
+#: The one explanation a disabled stream gets. A disabled stream stops feeding
+#: its overlays, so an OBS source pinned to it keeps its last numbers forever.
+DISABLED_REASON = "disabled — no longer ingesting, its overlays will not move"
+
+#: Shown instead of the widget list when there is nothing to point an overlay at.
+NO_STREAM_COPY = (
+    "No stream is enabled, so an overlay has nothing to follow. Enable a stream "
+    "on the Settings page and its widgets appear here."
+)
+
+
+def hub_streams(now: float | None = None) -> list[dict]:
+    """Every configured stream with the two facts the hub shows.
+
+    ``enabled`` decides whether the stream can be chosen at all; ``live`` decides
+    the dot's word. Liveness prefers the ``stream_viewers`` row the overlays
+    themselves read, because a fresh row means frames are still arriving and the
+    overlay is still moving. With no row (or a stale one) it falls back to the
+    ingest daemon's own connection state -- the same two signals, in the same
+    order of trust, that the overlays use.
+    """
+    # Imported here: ingest is a sibling router, and the hub only needs it at
+    # request time, so module import order never matters.
+    from .ingest import stream_status
+
+    stamp = time.time() if now is None else float(now)
+    conn = get_connection()
+    try:
+        stream_rows = conn.execute(
+            "SELECT id, enabled FROM streams ORDER BY sort_order, id"
+        ).fetchall()
+        viewer_rows = {
+            row["stream_id"]: row["updated_at"]
+            for row in conn.execute(
+                "SELECT stream_id, updated_at FROM stream_viewers"
+            ).fetchall()
+        }
+    finally:
+        conn.close()
+
+    out = []
+    for row in stream_rows:
+        sid = row["id"]
+        updated = viewer_rows.get(sid)
+        if isinstance(updated, (int, float)) and not isinstance(updated, bool):
+            live = (stamp - float(updated)) <= VIEWERS_FRESH_S
+        else:
+            state = str(stream_status.snapshot_one(sid).get("state") or "").lower()
+            live = state == "connected"
+        out.append({"id": sid, "enabled": bool(row["enabled"]), "live": live})
+    return out
+
+
+def _stream_chip(stream: dict, chosen: str | None) -> str:
+    """One entry in the hub's stream row: a dot, the id, the status word."""
+    sid = html.escape(stream["id"], quote=True)
+    if not stream["enabled"]:
+        # Not an anchor at all: a disabled stream cannot be picked, so there is
+        # nothing to click. The reason line under the row says why.
+        return (
+            f'<span class="stream is-disabled" '
+            f'title="{html.escape(DISABLED_REASON, quote=True)}">'
+            f'<span class="dot"></span>{sid}'
+            f'<span class="word">disabled</span></span>'
+        )
+    word = "live" if stream["live"] else "offline"
+    dot = "live" if stream["live"] else "off"
+    href = f'/overlays/?stream={quote(stream["id"], safe="")}'
+    if stream["id"] == chosen:
+        return (
+            f'<a class="stream is-current" href="{href}" aria-current="true">'
+            f'<span class="dot {dot}"></span>{sid}'
+            f'<span class="word">{word}</span></a>'
+        )
+    return (
+        f'<a class="stream" href="{href}">'
+        f'<span class="dot {dot}"></span>{sid}'
+        f'<span class="word">{word}</span></a>'
+    )
+
+
+def render_stream_selector(streams: list[dict], chosen: str | None) -> str:
+    """The row of streams at the top of the hub, plus its one-line explanations."""
+    chips = "".join(_stream_chip(s, chosen) for s in streams)
+    row = f'<div class="streams"><span class="streams-label">stream</span>{chips}</div>'
+    disablable = [s for s in streams if not s["enabled"]]
+    if not any(s["enabled"] for s in streams):
+        return row + f'<p class="streams-note">{html.escape(NO_STREAM_COPY)}</p>'
+    if disablable:
+        return row + f'<p class="streams-note">{html.escape(DISABLED_REASON)}</p>'
+    return row
+
+
+def hub_origin(request: Request) -> str:
+    """Scheme and host the operator reached this page on.
+
+    That is the address OBS can be pasted, behind the proxy or not. The proxy's
+    ``X-Forwarded-Proto`` wins for the scheme; with no Host header it falls back
+    to the loopback address the app itself listens on.
+    """
+    host = (request.headers.get("host") or "").strip()
+    if not host:
+        return f"http://127.0.0.1:{HTTP_PORT}"
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip()
+    return f"{proto if proto in ('http', 'https') else 'http'}://{host}"
+
+
+def render_widget_cards(chosen: str | None, origin: str) -> str:
+    """One card per widget, each pinned to ``chosen`` -- relative and absolute.
+
+    The absolute URL is the point: OBS takes a pasted URL, so the field holds the
+    full thing, selected on click, no clipboard permission asked for.
+    """
+    if chosen is None:
+        return ""
+    query = quote(chosen, safe="")
+    cards = []
+    for widget in OVERLAY_WIDGETS:
+        relative = f"/overlays/{widget}?stream={query}"
+        absolute = f"{origin}{relative}"
+        cards.append(
+            f'<div class="card">'
+            f'<div><h3>{widget}</h3>'
+            f'<p class="path">{html.escape(relative)}</p></div>'
+            f'<a href="{html.escape(relative, quote=True)}" target="_blank" '
+            f'rel="noopener" class="btn">Open</a>'
+            f'<label class="copy">copy URL'
+            f'<input type="text" readonly value="{html.escape(absolute, quote=True)}" '
+            f'onclick="this.select()" onfocus="this.select()">'
+            f"</label>"
+            f"</div>"
+        )
+    return "".join(cards)
+
+
 @router.get("/overlays", response_class=HTMLResponse)
 @router.get("/overlays/", response_class=HTMLResponse)
-async def list_overlays():
-    """Index page previewing all available standalone overlay URLs"""
+async def list_overlays(request: Request, stream: str | None = Query(None)):
+    """Hub: every widget, pinned to one chosen stream.
+
+    ``?stream=<id>`` on this page is the choice, and it is carried into every
+    widget link -- so a browser source opened from here follows the stream the
+    operator picked instead of whatever the first enabled stream happens to be.
+    Absent, unknown or disabled falls back to the first enabled stream: the same
+    rule an unscoped overlay read follows, so the two never disagree.
+    """
     index_path = OVERLAYS_DIR / "index.html"
     if not index_path.exists():
         raise HTTPException(status_code=404, detail="Index template not found")
-    
+
+    streams = hub_streams()
+    enabled_ids = [s["id"] for s in streams if s["enabled"]]
+    wanted = (stream or "").strip()
+    chosen = wanted if wanted in enabled_ids else (enabled_ids[0] if enabled_ids else None)
+
     with open(index_path, "r", encoding="utf-8") as f:
         content = f.read()
-    
-    cards_html = ""
-    for w in OVERLAY_WIDGETS:
-        cards_html += f"""
-        <div class="card">
-          <div>
-            <h3>{w}</h3>
-            <p>OBS Browser Source: <code>http://127.0.0.1:8980/overlays/{w}</code></p>
-          </div>
-          <a href="/overlays/{w}" target="_blank" class="btn">Open Preview</a>
-        </div>
-        """
-    
-    rendered = content.replace("{{ http_port }}", str(HTTP_PORT)).replace("{{ ws_port }}", str(HTTP_PORT))
-    if "{% for widget in widgets %}" in rendered:
-        start = rendered.find("{% for widget in widgets %}")
-        end = rendered.find("{% endfor %}") + len("{% endfor %}")
-        rendered = rendered[:start] + cards_html + rendered[end:]
-        
+
+    rendered = (
+        content.replace("{{ http_port }}", str(HTTP_PORT))
+        .replace("{{ ws_port }}", str(HTTP_PORT))
+        .replace("{{ stream_selector }}", render_stream_selector(streams, chosen))
+        .replace("{{ widget_cards }}", render_widget_cards(chosen, hub_origin(request)))
+    )
     return HTMLResponse(content=rendered)
 
 

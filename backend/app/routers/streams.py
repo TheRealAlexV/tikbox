@@ -314,6 +314,10 @@ def delete_stream(stream_id: str):
         # One transaction: either the stream and all its rows go, or nothing.
         deleted = conn.execute("DELETE FROM streams WHERE id = ?", (stream_id,)).rowcount
         if deleted:
+            # The streamer grant names the stream in its own row; left behind it
+            # would resolve an open_id to a stream that no longer exists (the FK
+            # is declarative here, not enforced), so it goes with the stream.
+            conn.execute("DELETE FROM stream_owners WHERE stream_id = ?", (stream_id,))
             conn.execute("DELETE FROM user_points WHERE stream_id = ?", (stream_id,))
             conn.execute("DELETE FROM gamification WHERE stream_id = ?", (stream_id,))
             conn.execute("DELETE FROM viewer_activity WHERE stream_id = ?", (stream_id,))
@@ -329,3 +333,87 @@ def delete_stream(stream_id: str):
     forget_stream(stream_id)
     logger.info("stream deleted: id=%s", stream_id)
     return {"deleted": stream_id}
+
+
+# --- stream ownership: the streamer surface's ACL ---------------------------
+#
+# A grant is one row in ``stream_owners``: open_id -> stream_id. It is what
+# ``streamer_auth.require_streamer`` reads on every request, so writing here is
+# the only way a TikTok account gets a streamer page and deleting here revokes
+# it on the next request (no cookie carries the mapping).
+#
+# Where the operator gets ``open_id``: TikTok's basic scope returns no handle,
+# so the person signs in at /stream/login and the page tells them "not linked
+# yet" with a truncated id, while the backend journal carries the full value on
+# the line ``Streamer login complete: open_id=...``. The operator copies that
+# value here. (The grant cannot be created from the page: a mutating streamer
+# route is exactly the surface this design keeps at zero.)
+
+
+class StreamOwner(BaseModel):
+    open_id: str
+
+
+def _owner_or_404(conn, stream_id: str):
+    """One stream's grant row, or None. A missing *stream* is a 404 first."""
+    exists = conn.execute("SELECT 1 FROM streams WHERE id = ?", (stream_id,)).fetchone()
+    if exists is None:
+        raise HTTPException(status_code=404, detail=f"stream '{stream_id}' does not exist")
+    return conn.execute(
+        "SELECT open_id, granted_at FROM stream_owners WHERE stream_id = ?",
+        (stream_id,),
+    ).fetchone()
+
+
+@router.get("/{stream_id}/owner")
+def get_stream_owner(stream_id: str):
+    """The grant for one stream, or ``null`` when nobody owns it yet."""
+    with closing(get_connection()) as conn:
+        row = _owner_or_404(conn, stream_id)
+    if row is None:
+        return None
+    return {"open_id": row["open_id"], "granted_at": row["granted_at"]}
+
+
+@router.put("/{stream_id}/owner")
+def put_stream_owner(stream_id: str, body: StreamOwner):
+    """Grant (or move) ownership of one stream to one open_id.
+
+    Both directions are UNIQUE in the table, so a reassignment is two deletes in
+    the same transaction: whoever held this stream loses it, and whoever this
+    open_id pointed at loses them; then this pair is written. Upserting without
+    the first delete would fail on the ``stream_id`` unique index whenever the
+    new person is replacing someone.
+    """
+    open_id = (body.open_id or "").strip()
+    if not open_id:
+        raise HTTPException(status_code=400, detail="open_id must not be empty")
+    if len(open_id) > 200:
+        raise HTTPException(status_code=400, detail="open_id is too long")
+    now = time.time()
+    with closing(get_connection()) as conn:
+        _owner_or_404(conn, stream_id)
+        conn.execute("DELETE FROM stream_owners WHERE stream_id = ?", (stream_id,))
+        conn.execute("DELETE FROM stream_owners WHERE open_id = ?", (open_id,))
+        conn.execute(
+            "INSERT INTO stream_owners (open_id, stream_id, granted_at, granted_by) "
+            "VALUES (?, ?, ?, ?)",
+            (open_id, stream_id, now, "operator"),
+        )
+        conn.commit()
+    logger.info("stream owner granted: stream=%s open_id=%s", stream_id, open_id)
+    return {"stream_id": stream_id, "open_id": open_id, "granted_at": now}
+
+
+@router.delete("/{stream_id}/owner")
+def delete_stream_owner(stream_id: str):
+    """Revoke one stream's grant. Idempotent: no row still reports the outcome."""
+    with closing(get_connection()) as conn:
+        _owner_or_404(conn, stream_id)
+        removed = conn.execute(
+            "DELETE FROM stream_owners WHERE stream_id = ?", (stream_id,)
+        ).rowcount
+        conn.commit()
+    if removed:
+        logger.info("stream owner revoked: stream=%s", stream_id)
+    return {"stream_id": stream_id, "revoked": bool(removed)}

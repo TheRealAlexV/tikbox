@@ -41,6 +41,102 @@ from contextlib import closing
 from ..db import get_connection
 
 
+def _as_int(value):
+    """int for a finite number, else None. A frame is untrusted input."""
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+#: Caps mirror the daemon's own bounds, so a hostile or buggy frame cannot
+#: grow the stored status row past a fixed shape.
+_MEMBER_LABEL_CAP = 200
+_MEMBER_SAMPLE_CAP = 20
+
+
+def _sanitize_member_probe(raw):
+    """The daemon's in-memory member probe, sanitised for the status API.
+
+    Depth-limited to the three shapes it actually has (label->count maps,
+    a three-field follower split, and a sample list), ints only, capped. A
+    daemon that does not send the field yields ``None``.
+    """
+    if not isinstance(raw, dict):
+        return None
+
+    def _label_map(value):
+        if not isinstance(value, dict):
+            return {}
+        out = {}
+        for key, count in list(value.items())[:_MEMBER_LABEL_CAP]:
+            count = _as_int(count)
+            if count is not None:
+                out[str(key)[:64]] = count
+        return out
+
+    followers = raw.get("followers_vs_not")
+    safe_followers = {"follower": 0, "non_follower": 0, "unknown": 0}
+    if isinstance(followers, dict):
+        for key in safe_followers:
+            value = _as_int(followers.get(key))
+            safe_followers[key] = value if value is not None else 0
+
+    samples = []
+    raw_samples = raw.get("sample_log")
+    if isinstance(raw_samples, list):
+        for item in raw_samples[:_MEMBER_SAMPLE_CAP]:
+            if not isinstance(item, dict):
+                continue
+            samples.append(
+                {
+                    "enter_type": (
+                        str(item.get("enter_type"))[:32]
+                        if item.get("enter_type") is not None
+                        else None
+                    ),
+                    "client_enter_source": (
+                        str(item.get("client_enter_source"))[:64]
+                        if item.get("client_enter_source") is not None
+                        else None
+                    ),
+                    "client_enter_type": (
+                        str(item.get("client_enter_type"))[:64]
+                        if item.get("client_enter_type") is not None
+                        else None
+                    ),
+                    "first_seen": _as_int(item.get("first_seen")),
+                    "last_seen": _as_int(item.get("last_seen")),
+                    "count": _as_int(item.get("count")),
+                }
+            )
+
+    return {
+        "member_frames": _as_int(raw.get("member_frames")),
+        "member_malformed": _as_int(raw.get("member_malformed")),
+        "window_start": _as_int(raw.get("window_start")),
+        "window_ms": _as_int(raw.get("window_ms")),
+        "by_enter_source": _label_map(raw.get("by_enter_source")),
+        "by_enter_type": _label_map(raw.get("by_enter_type")),
+        "by_client_enter_type": _label_map(raw.get("by_client_enter_type")),
+        "distinct_users_by_source": _label_map(raw.get("distinct_users_by_source")),
+        "followers_vs_not": safe_followers,
+        "sample_log": samples,
+    }
+
+
+#: Plain per-stream counters the daemon tallies. Passed through verbatim; the
+#: page decides how to render a missing one (an em dash, never a zero).
+COUNTER_FIELDS = (
+    "timestamp_fallbacks",
+    "emote_events",
+    "emote_malformed",
+    "emote_url_rejected",
+    "social_unclassified",
+    "refunded_today",
+    "switches_today",
+    "pool_attempts_hour",
+    "pool_ceiling",
+)
+
+
 class StreamStatusRegistry:
     """Latest per-stream state, as reported by the daemon.
 
@@ -67,11 +163,27 @@ class StreamStatusRegistry:
             entry["last_error"] = str(row["last_error"])[:300] if row.get("last_error") else None
             used = row.get("attempts_used_today")
             entry["attempts_used_today"] = int(used) if isinstance(used, (int, float)) else None
+            # The cap the daemon actually enforced, so the page cannot print
+            # "2% of 1200" against a number no process uses.
+            cap = row.get("attempts_cap")
+            entry["attempts_cap"] = int(cap) if isinstance(cap, (int, float)) and cap > 0 else None
             # The daemon knows the sign-server budget per window; the operator
             # needs the same numbers the daemon used to decide to back off.
             for name in ("remaining_minute", "remaining_hour", "remaining_day"):
                 value = row.get(name)
                 entry[name] = int(value) if isinstance(value, (int, float)) else None
+            # Charges the daemon handed back because the attempt was free (the
+            # room was offline: the offline check runs before the signed fetch).
+            refunded = row.get("refunded_today")
+            entry["refunded_today"] = (
+                int(refunded) if isinstance(refunded, (int, float)) and refunded >= 0 else None
+            )
+            # The steady interval an offline room is re-probed at, so the page
+            # can say how stale "offline" is.
+            recheck = row.get("offline_recheck_ms")
+            entry["offline_recheck_ms"] = (
+                int(recheck) if isinstance(recheck, (int, float)) and recheck > 0 else None
+            )
             allowed_at = row.get("next_allowed_at")
             entry["next_allowed_at"] = (
                 float(allowed_at) / 1000.0 if isinstance(allowed_at, (int, float)) and allowed_at else None
@@ -79,6 +191,79 @@ class StreamStatusRegistry:
             entry["last_failure_class"] = (
                 str(row["last_failure_class"])[:32] if row.get("last_failure_class") else None
             )
+            # How much of the pool the stream can walk, and which member it is
+            # on right now. The id is the daemon's masked display id (first
+            # four + last four, or a digest prefix), never the key itself; the
+            # length clamp is a second guard so a malformed frame cannot paste a
+            # long secret into the page or the status payload.
+            keys_total = row.get("keys_total")
+            entry["keys_total"] = int(keys_total) if isinstance(keys_total, (int, float)) and keys_total >= 0 else None
+            keys_available = row.get("keys_available")
+            entry["keys_available"] = (
+                int(keys_available) if isinstance(keys_available, (int, float)) and keys_available >= 0 else None
+            )
+            entry["key_id"] = str(row["key_id"])[:32] if row.get("key_id") else None
+            # Attempts that ended in a failure classification (not_live, auth,
+            # rate_limited, unknown) rather than in a connection. Derived by the
+            # daemon from its per-class failure counters; see connector
+            # ``getStatus``.
+            wasted = row.get("attempts_wasted")
+            entry["attempts_wasted"] = int(wasted) if isinstance(wasted, (int, float)) and wasted >= 0 else None
+            # The per-class split behind ``attempts_wasted``: which failure
+            # classification ate the budget. Keys are the daemon's own class
+            # names, bounded and clamped because a status frame is untrusted.
+            by_class = row.get("attempts_wasted_by_class")
+            entry["attempts_wasted_by_class"] = (
+                {
+                    str(k)[:32]: int(v)
+                    for k, v in by_class.items()
+                    if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+                }
+                if isinstance(by_class, dict) else {}
+            )
+            # Ingest counters. Each is a plain tally on the daemon; anything
+            # that is not a number stays None so the page prints an em dash.
+            # A missing number is not a zero, and that difference is what stops
+            # a silently dead code path from looking healthy.
+            for name in COUNTER_FIELDS:
+                entry[name] = _as_int(row.get(name))
+            # Sticky-key guards: how many rotations happened today, whether the
+            # daily cap that bounds them is reached, and the pool-wide guards
+            # (attempts this hour against the ceiling, and whether every key is
+            # parked at once). ``pool_cooled_until`` arrives in epochs-ms like
+            # ``next_allowed_at``; seconds is what the page compares against.
+            switches = row.get("switches_today")
+            entry["switches_today"] = (
+                int(switches) if isinstance(switches, (int, float)) and not isinstance(switches, bool) and switches >= 0 else None
+            )
+            reached = row.get("switch_cap_reached")
+            entry["switch_cap_reached"] = bool(reached) if isinstance(reached, bool) else None
+            cooled = row.get("pool_cooled_down")
+            entry["pool_cooled_down"] = bool(cooled) if isinstance(cooled, bool) else None
+            cooled_until = row.get("pool_cooled_until")
+            entry["pool_cooled_until"] = (
+                float(cooled_until) / 1000.0
+                if isinstance(cooled_until, (int, float)) and not isinstance(cooled_until, bool) and cooled_until
+                else None
+            )
+            # Optional per-key breakdown. The daemon does not emit it yet, so the
+            # page synthesises one row from the active key; when it does, this
+            # is the shape it must send:
+            #   keys: [{key_id, remaining_minute, remaining_hour, remaining_day,
+            #           attempts_used_today, streams: [stream_id, ...]}]
+            keys = row.get("keys")
+            entry["keys"] = [
+                {
+                    "key_id": str(k.get("key_id"))[:32] if k.get("key_id") else None,
+                    "remaining_minute": _as_int(k.get("remaining_minute")),
+                    "remaining_hour": _as_int(k.get("remaining_hour")),
+                    "remaining_day": _as_int(k.get("remaining_day")),
+                    "attempts_used_today": _as_int(k.get("attempts_used_today")),
+                    "streams": [str(s)[:64] for s in k.get("streams", [])] if isinstance(k.get("streams"), list) else [],
+                }
+                for k in keys
+                if isinstance(k, dict)
+            ] if isinstance(keys, list) else []
             entry["budget_exhausted"] = bool(row.get("budget_exhausted"))
             # Frames the daemon's vendored library shim dropped, and the split by
             # message method. Optional: a daemon older than this field simply
@@ -90,6 +275,9 @@ class StreamStatusRegistry:
                 {str(k): int(v) for k, v in by_method.items() if isinstance(v, (int, float))}
                 if isinstance(by_method, dict) else {}
             )
+            # Member-frame probe. Optional, capped and ints-only; older daemons
+            # simply omit it and the page treats it as absent.
+            entry["member_probe"] = _sanitize_member_probe(row.get("member_probe"))
             entry["reported_at"] = time.time()
             # A row the daemon marked ``stopped=True`` is one it has just taken
             # down: disabled, deleted, or backed out of. Keeping its old state
@@ -107,14 +295,39 @@ class StreamStatusRegistry:
             "last_event_at": row.get("last_event_at"),
             "last_error": row.get("last_error"),
             "attempts_used_today": row.get("attempts_used_today"),
+            "attempts_cap": row.get("attempts_cap"),
             "remaining_minute": row.get("remaining_minute"),
             "remaining_hour": row.get("remaining_hour"),
             "remaining_day": row.get("remaining_day"),
             "next_allowed_at": row.get("next_allowed_at"),
+            # How long an offline room waits between probes. Stored by
+            # ``apply_report`` above; without this line the daemon's value never
+            # reaches the route, and the page cannot say how stale "offline" is.
+            "offline_recheck_ms": row.get("offline_recheck_ms"),
             "last_failure_class": row.get("last_failure_class"),
             "budget_exhausted": row.get("budget_exhausted", False),
             "dropped_messages": row.get("dropped_messages"),
             "dropped_by_method": row.get("dropped_by_method", {}),
+            # Member-frame probe (measurement only; None when the daemon does
+            # not report it). Already sanitised on ingest.
+            "member_probe": row.get("member_probe"),
+            # Pool identity and size: which masked key this stream is on, how
+            # many it can walk, how many have capacity right now. Optional for
+            # an older daemon (None), so the page can say "no pool report".
+            "key_id": row.get("key_id"),
+            "keys_total": row.get("keys_total"),
+            "keys_available": row.get("keys_available"),
+            # Attempts that ended in a failure class instead of a connection.
+            "attempts_wasted": row.get("attempts_wasted"),
+            # ...and the per-class split, so waste can be attributed.
+            "attempts_wasted_by_class": row.get("attempts_wasted_by_class", {}),
+            # Ingest counters (see COUNTER_FIELDS). None means "not reported".
+            **{name: row.get(name) for name in COUNTER_FIELDS},
+            "switch_cap_reached": row.get("switch_cap_reached"),
+            "pool_cooled_down": row.get("pool_cooled_down"),
+            "pool_cooled_until": row.get("pool_cooled_until"),
+            # Optional per-key breakdown; empty when the daemon sends none.
+            "keys": row.get("keys", []),
         }
 
     def snapshot_all(self) -> list:

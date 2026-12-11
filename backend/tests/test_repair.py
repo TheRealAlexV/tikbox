@@ -272,6 +272,9 @@ def test_half_migrated_blacklist_still_rebuilds(tmp_path):
 # 5. Overlay ws_port consistency -------------------------------------------
 
 def test_overlay_index_uses_served_port(client):
-    body = client.get("/overlays").text
+    # The hub's copy-URL fields follow the host the operator reached it on (so a
+    # pasted URL works from another machine); reached on the served port, they
+    # carry that port.
+    body = client.get("/overlays", headers={"host": "127.0.0.1:8980"}).text
     assert "8981" not in body, "index must not advertise the unused WS port"
-    assert ":8980" in body
+    assert "http://127.0.0.1:8980/overlays/" in body

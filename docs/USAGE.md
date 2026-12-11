@@ -363,6 +363,9 @@ journal excerpt or a commit — show `$TIKBOX_ADMIN_TOKEN`, never its value.
 | `TIKBOX_ENV` | `development` | Any non-`development`/`dev`/`test` value makes a missing token an ERROR at startup instead of a warning. Set `production`. | no |
 | `TIKBOX_STREAMER_HANDLE` | `therealalexv` | TikTok handle the daemon follows. *ingest* reads it too (`connector.js:14`). | no |
 | `TIKBOX_COMBO_DEBOUNCE_MS` | `2000` | How long a gift streak is held to merge combo events. | no |
+| `TIKBOX_USD_PER_DIAMOND` | `0.005` | Payout estimate per diamond used by `/api/events/gifts`. **Not an official rate** — TikTok publishes none; this is the 2026 third-party consensus midpoint (half of a ~$0.01 coin), and the response says so. | no |
+| `TIKBOX_USD_PER_DIAMOND_LOW` | `0.0025` | Lower bound of the same payout estimate. | no |
+| `TIKBOX_USD_PER_DIAMOND_HIGH` | `0.0053` | Upper bound of the same payout estimate. | no |
 | `EULER_API_KEY` | *(empty)* | EulerStream key for the TikTok connector. May be empty: the free Community tier covers the connect. Needed only for extended gift info and `sendChat`, which the daemon does not use (`connector.js:83-89`). | **secret** |
 | `AUTH_BOT_LIVE_URL` | `https://authbotlive.therealalexv.com` | Base URL for viewer-token verification (`authbot_client.py`). | no |
 | `TIKBOX_HA_URL` | `http://127.0.0.1:8123` | Home Assistant base URL. | no |
@@ -534,7 +537,9 @@ Read from `backend/app/routers/` on the date of writing. `auth` = requires
 |---|---|---|---|
 | `/healthz` | GET | no | §2, §3 |
 | `/api/ingest/status` | GET | yes | Ingest Status key |
-| `/api/events` | GET | no | event log tail (`limit`, `event_type`) |
+| `/api/events` | GET | no | event log tail; filters: `stream`, `event_type`, `user_id`, `user`, `q`, `gift`, `min_`/`max_diamonds`, `min_`/`max_repeat`, `min_`/`max_like`, `since`/`until`, `last`, `is_command`, `order`, `limit`, `cursor` (next page in `X-Next-Cursor`) |
+| `/api/events/stats` | GET | no | same filters minus `limit`/`cursor`/`order`; `total`, `by_type`, `by_gift`, like totals, `range`, `capped` |
+| `/api/events/gifts` | GET | no | gift accounting over the same filters (plus `gifter_limit`/`gifter_offset`): `totals` with `diamonds`, a **payout range** and a **viewer gift-cost range** plus the constants used, `by_gift` (top 20 + `more`), paginated `by_gifter` and `by_gifter_total`. Every money figure is an estimate and carries its label. |
 | `/api/overlay/visibility` | GET / POST | POST only | Overlays Show/Hide |
 | `/api/overlay/clear` | POST | yes | Panic Clear |
 | `/api/overlay/rotator/next` | POST | yes | Rotator Next |

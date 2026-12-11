@@ -1,13 +1,26 @@
-from fastapi import APIRouter, HTTPException, Depends
+"""Viewer-token endpoint.
+
+There is no external token service behind this route. It used to call
+``authbot_client`` (``POST /api/auth/verify`` on authbotlive.therealalexv.com),
+which returns 404 on the live host -- the service does not provide that API.
+The client and its profile proxy are deleted rather than left to be "fixed" by
+the next person, so what remains is only the opt-in development fallback below.
+
+The route is deliberately unauthenticated (it IS the check) and fails closed: it
+accepts nothing unless TIKBOX_DEV_TOKENS=1 is set on a non-production box.
+"""
+
+from fastapi import APIRouter
 from pydantic import BaseModel
 from typing import Optional
 from .. import config
-from ..authbot_client import authbot_client
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
+
 class VerifyTokenRequest(BaseModel):
     token: str
+
 
 class VerifyTokenResponse(BaseModel):
     valid: bool
@@ -16,19 +29,11 @@ class VerifyTokenResponse(BaseModel):
     role: Optional[str] = "viewer"
     error: Optional[str] = None
 
+
 @router.post("/verify", response_model=VerifyTokenResponse)
 async def verify_token(req: VerifyTokenRequest):
-    # If Euler or AuthBot is available, verify token
-    res = await authbot_client.verify_token(req.token)
-    if res and res.get("valid"):
-        return VerifyTokenResponse(
-            valid=True,
-            user_id=res.get("user_id"),
-            username=res.get("username"),
-            role=res.get("role", "viewer")
-        )
-    # Fallback simulation validation, opt-in and development only. Two gates,
-    # because either alone has failed before:
+    # Development fallback, opt-in and development only. Two gates, because
+    # either alone has failed before:
     #   * TIKBOX_DEV_TOKENS=1 -- explicit operator opt-in. Unset means the branch
     #     is dead, so absence refuses rather than grants. The token strings are in
     #     git history and are therefore public; they must never be a default.
@@ -41,18 +46,6 @@ async def verify_token(req: VerifyTokenRequest):
             valid=True,
             user_id="dev_user_1",
             username="alexvanino",
-            role="admin"
+            role="admin",
         )
     return VerifyTokenResponse(valid=False, error="Invalid token")
-
-@router.get("/profile/{handle}")
-async def get_profile(handle: str):
-    res = await authbot_client.get_streamer_profile(handle)
-    if res:
-        return res
-    return {
-        "handle": handle,
-        "status": "offline",
-        "avatar_url": f"https://tikbox.therealalexv.com/avatars/{handle}.png",
-        "mock": True
-    }

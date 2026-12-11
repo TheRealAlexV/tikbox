@@ -83,14 +83,35 @@ def test_list_includes_default_and_never_returns_a_key(client):
         "last_event_at",
         "last_error",
         "attempts_used_today",
+        "attempts_cap",
         "remaining_minute",
         "remaining_hour",
         "remaining_day",
         "next_allowed_at",
+        "offline_recheck_ms",
         "last_failure_class",
         "budget_exhausted",
         "dropped_messages",
         "dropped_by_method",
+        "member_probe",
+        "key_id",
+        "keys_total",
+        "keys_available",
+        "attempts_wasted",
+        "attempts_wasted_by_class",
+        "timestamp_fallbacks",
+        "emote_events",
+        "emote_malformed",
+        "emote_url_rejected",
+        "social_unclassified",
+        "refunded_today",
+        "switches_today",
+        "switch_cap_reached",
+        "pool_attempts_hour",
+        "pool_ceiling",
+        "pool_cooled_down",
+        "pool_cooled_until",
+        "keys",
     }
     assert "euler_api_key" not in _public_text(response)
 
@@ -295,6 +316,34 @@ def test_status_route_merges_a_daemon_report(client):
     assert row["state"] == "connected"
     assert row["attempts_used_today"] == 3
     assert isinstance(row["last_event_at"], float)
+
+
+def test_the_offline_recheck_interval_reaches_the_route(client):
+    """The daemon's steady offline interval must survive the snapshot projection.
+
+    It is stored by ``apply_report``; a projection that forgets it leaves the page
+    unable to say how stale "offline" is, while the field still looks correct in
+    the registry.
+    """
+    stream_status.apply_report(
+        [{"id": "default", "state": "offline", "offline_recheck_ms": 300_000}]
+    )
+    assert stream_status.snapshot_one("default")["offline_recheck_ms"] == 300_000
+    body = client.get("/api/ingest/status", headers=AUTH).json()
+    assert body["streams"][0]["offline_recheck_ms"] == 300_000
+
+
+def test_an_absent_or_bogus_recheck_interval_is_none_not_zero(client):
+    stream_status.apply_report([{"id": "default", "state": "offline"}])
+    assert client.get("/api/ingest/status", headers=AUTH).json()["streams"][0][
+        "offline_recheck_ms"
+    ] is None
+    stream_status.apply_report(
+        [{"id": "default", "state": "offline", "offline_recheck_ms": "300000"}]
+    )
+    assert client.get("/api/ingest/status", headers=AUTH).json()["streams"][0][
+        "offline_recheck_ms"
+    ] is None
 
 
 def test_registry_forgets_a_deleted_stream():

@@ -31,14 +31,15 @@ from typing import Any, Iterable
 from .. import config
 from ..db import get_connection
 from . import overlay
-from .ingest import stream_status
+from .ingest import COUNTER_FIELDS, stream_status
 
 logger = logging.getLogger("tikbox.settings.page")
 
-#: Fallback matches ingest/src/attempt_budget.js DEFAULT_CAP. The daemon reads
-#: TIKBOX_ATTEMPT_CAP; when the backend is given the same value the meter is
-#: exact, otherwise it is a labelled default rather than a guess.
-DEFAULT_ATTEMPT_CAP = 1200
+#: Fallback used only when the daemon has not reported the cap it enforces.
+#: Matches ingest/src/attempt_budget.js DEFAULT_CAP (anonymous, no key). The
+#: daemon always sends its own attempts_cap, so this number is a labelled
+#: last resort rather than a second source of truth.
+DEFAULT_ATTEMPT_CAP = 100
 NEAR_CAP_RATIO = 0.8
 
 #: State -> (visible label, tone). Tone is a colour *plus* a dot and the label
@@ -46,6 +47,9 @@ NEAR_CAP_RATIO = 0.8
 STATE_LABELS = {
     "connected": ("Live", "ok"),
     "connecting": ("Connecting", "wait"),
+    # A time wait is not an outage and not a spent budget: the next attempt is
+    # already scheduled. "Budget spent" appears only for budget_exhausted.
+    "waiting": ("Next attempt soon", "wait"),
     "backoff": ("Retrying", "warn"),
     # An absorbed library throw: the ingest daemon caught it and kept the
     # connection, so this is a report, not an outage. The copy must not read
@@ -110,10 +114,58 @@ def stream_rows() -> tuple[list[dict], str | None]:
                     "last_event_at": status.get("last_event_at"),
                     "last_error": status.get("last_error"),
                     "attempts_used_today": status.get("attempts_used_today"),
+                    "attempts_cap": status.get("attempts_cap"),
+                    "last_failure_class": status.get("last_failure_class"),
+                    "budget_exhausted": bool(status.get("budget_exhausted")),
+                    "next_allowed_at": status.get("next_allowed_at"),
+                    # Pool state, as reported by the daemon. The key id is
+                    # already masked daemon-side and clamped backend-side; the
+                    # raw key never enters this dict (or the page).
+                    "key_id": status.get("key_id"),
+                    "keys_total": status.get("keys_total"),
+                    "keys_available": status.get("keys_available"),
+                    "remaining_minute": status.get("remaining_minute"),
+                    "remaining_hour": status.get("remaining_hour"),
+                    "remaining_day": status.get("remaining_day"),
+                    "attempts_wasted": status.get("attempts_wasted"),
+                    "attempts_wasted_by_class": status.get("attempts_wasted_by_class") or {},
+                    # Ingest counters and key-pool guards, exactly as the
+                    # registry reports them. Absent stays ``None`` so the page
+                    # can print an em dash instead of a zero it did not see.
+                    **{name: status.get(name) for name in COUNTER_FIELDS},
+                    "switch_cap_reached": status.get("switch_cap_reached"),
+                    "pool_cooled_down": status.get("pool_cooled_down"),
+                    "pool_cooled_until": status.get("pool_cooled_until"),
+                    "keys": status.get("keys") or [],
                 },
             }
         )
     return rows, None
+
+
+def stream_owners() -> tuple[dict[str, dict], str | None]:
+    """stream_id -> {"open_id", "granted_at"}, plus a stated error.
+
+    Read separately from ``stream_rows`` so a broken ``stream_owners`` read
+    costs one section, not the whole streams table. A stream with no entry here
+    has no streamer page yet, which is a normal state and is shown as one.
+    """
+    try:
+        with closing(get_connection()) as conn:
+            raw = conn.execute(
+                "SELECT open_id, stream_id, granted_at FROM stream_owners"
+            ).fetchall()
+    except Exception as exc:  # noqa: BLE001 - the page must render a stated error
+        logger.exception("settings page: could not read stream owners")
+        return {}, f"{exc.__class__.__name__}: {exc}"
+
+    return {
+        row["stream_id"]: {
+            "open_id": row["open_id"],
+            "granted_at": row["granted_at"],
+        }
+        for row in raw
+    }, None
 
 
 def economy_rows() -> list[tuple[str, str]]:
@@ -163,16 +215,59 @@ def _age(ts: Any, now: float) -> str:
     return f"{days}d ago"
 
 
+def short_open_id(open_id: Any) -> str:
+    """First 6 characters, an ellipsis, the last 4.
+
+    Every open_id shown by this page goes through here **before** it reaches the
+    HTML, so the browser never receives the full value: the long id lives in the
+    server log and in the database, and the page only needs enough to tell two
+    accounts apart.
+    """
+    oid = str(open_id or "").strip()
+    if not oid:
+        return ""
+    if len(oid) >= 12:
+        return f"{oid[:6]}…{oid[-4:]}"
+    if len(oid) > 4:
+        return f"{oid[:2]}…{oid[-2:]}"
+    return "…"
+
+
+def _date_only(ts: Any) -> str:
+    if not isinstance(ts, (int, float)):
+        return "an unknown date"
+    return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%Y-%m-%d")
+
+
 def _live(stream: dict) -> tuple[str, str]:
     """Visible state text and tone for one stream."""
     if not stream["enabled"]:
         return "Disabled", "off"
     state = (stream["status"].get("state") or "unknown").lower()
+    # A room that is not broadcasting is not a retry problem: say what the
+    # daemon classified instead of the generic "Retrying".
+    if state == "backoff" and stream["status"].get("last_failure_class") == "not_live":
+        return "Streamer offline", "off"
     return STATE_LABELS.get(state, (state.replace("_", " ").capitalize() or "Unknown", "off"))
 
 
-def budget_view(used: Any, cap: int) -> dict:
-    """One budget sentence, computed once, shared by HTML and JSON."""
+def _stream_cap(stream: dict, fallback: int) -> int:
+    """The cap the daemon reported for this stream, else the labelled fallback."""
+    reported = stream["status"].get("attempts_cap")
+    if isinstance(reported, int) and reported > 0:
+        return reported
+    return fallback
+
+
+def budget_view(
+    used: Any, cap: int, exhausted: bool = False, wait: str | None = None
+) -> dict:
+    """One budget sentence, computed once, shared by HTML and JSON.
+
+    ``exhausted`` comes from the daemon and is true only when a real counter is
+    at zero; it must never be inferred from "we are not connecting". ``wait`` is
+    the human time until the next allowed attempt, if a time gate is running.
+    """
     if not isinstance(used, int):
         return {
             "used": None,
@@ -182,7 +277,30 @@ def budget_view(used: Any, cap: int) -> dict:
             "note": "Not reported yet. The daemon sends its count with each status frame.",
             "chip": "Unknown",
         }
+    # The display is a meter, never a claim: more attempts than the reported cap
+    # means a cap that moved, so the bar stays full rather than overflowing.
     pct = min(100, int(round((used / cap) * 100))) if cap else 100
+    if exhausted:
+        return {
+            "used": used,
+            "cap": cap,
+            "pct": pct,
+            "tone": "bad",
+            "note": (
+                "A connect-attempt window is at zero. New attempts are refused "
+                "until it rolls over."
+            ),
+            "chip": "At cap",
+        }
+    if wait:
+        return {
+            "used": used,
+            "cap": cap,
+            "pct": pct,
+            "tone": "wait",
+            "note": f"Waiting, not spent: next connect attempt {wait}.",
+            "chip": "Waiting",
+        }
     if used >= cap:
         return {
             "used": used,
@@ -214,12 +332,36 @@ def budget_view(used: Any, cap: int) -> dict:
     }
 
 
+def _until(when: Any, now: float) -> str | None:
+    """Human time until an epoch-seconds deadline, or None."""
+    if not isinstance(when, (int, float)) or not when:
+        return None
+    seconds = int(round(float(when) - now))
+    if seconds <= 0:
+        return "now"
+    if seconds < 60:
+        return f"in {seconds}s"
+    if seconds < 3600:
+        return f"in {seconds // 60}m"
+    hours, minutes = divmod(seconds // 60, 60)
+    return f"in {hours}h {minutes}m" if minutes else f"in {hours}h"
+
+
 def status_payload(rows: list[dict], now: float) -> dict:
     """The JSON the browser polls. Same shape the page renders from."""
-    cap, from_env = attempt_cap()
+    fallback_cap, from_env = attempt_cap()
+    # The page-level meter shows the cap the daemon reported; TIKBOX_ATTEMPT_CAP
+    # is only the fallback for a daemon too old to send one.
+    reported = [
+        _stream_cap(s, fallback_cap)
+        for s in rows
+        if isinstance(s["status"].get("attempts_cap"), int)
+        and s["status"].get("attempts_cap") > 0
+    ]
+    cap = reported[0] if reported else fallback_cap
     return {
         "server_time": now,
-        "budget": {"cap": cap, "from_env": from_env, "near_ratio": NEAR_CAP_RATIO},
+        "budget": {"cap": cap, "from_env": from_env and not reported, "near_ratio": NEAR_CAP_RATIO},
         "streams": [
             {
                 "id": s["id"],
@@ -235,8 +377,32 @@ def status_payload(rows: list[dict], now: float) -> dict:
                 "last_event_iso": _iso(s["status"].get("last_event_at")),
                 "last_event_age": _age(s["status"].get("last_event_at"), now),
                 "last_error": s["status"].get("last_error"),
-                "budget": budget_view(s["status"].get("attempts_used_today"), cap),
+                # A wait is not an outage: say when the next attempt is due.
+                "next_allowed_at": s["status"].get("next_allowed_at"),
+                "next_attempt_in": _until(s["status"].get("next_allowed_at"), now),
+                "key_id": s["status"].get("key_id"),
+                "keys_total": s["status"].get("keys_total"),
+                "keys_available": s["status"].get("keys_available"),
+                "remaining_minute": s["status"].get("remaining_minute"),
+                "remaining_hour": s["status"].get("remaining_hour"),
+                "remaining_day": s["status"].get("remaining_day"),
+                "attempts_wasted": s["status"].get("attempts_wasted"),
+                "keys": s["status"].get("keys") or [],
+                "budget": budget_view(
+                    s["status"].get("attempts_used_today"),
+                    _stream_cap(s, fallback_cap),
+                    exhausted=bool(s["status"].get("budget_exhausted")),
+                    wait=_until(s["status"].get("next_allowed_at"), now)
+                    if s["status"].get("state") == "waiting"
+                    else None,
+                ),
                 "overlay_path": _overlay_path(s["id"]),
+                # The diagnostics sub-block refreshes from these, so the
+                # counters do not sit stale while the rest of the row updates.
+                "diag": {
+                    name: dict(zip(("text", "tone"), _diag_text(name, s["status"], now)))
+                    for name in DIAG_FIELDS
+                },
             }
             for s in rows
         ],
@@ -331,6 +497,268 @@ def _stream_row(stream: dict, now: float) -> str:
       </tr>"""
 
 
+def _key_pool_rows(rows: list[dict]) -> list[dict]:
+    """One row per distinct masked key id, merged across streams.
+
+    The daemon currently reports only the key a stream is sitting on, so the
+    page synthesises one row per active key from that stream's own minute/hour/
+    day counters. When the daemon starts sending a ``keys`` array, each entry is
+    used as given. Key ids are masked daemon-side; ``None`` means anonymous
+    (no key at all), which is still a pool of one and is shown rather than
+    leaving the table empty.
+    """
+    merged: dict = {}
+    order: list = []
+    for stream in rows:
+        status = stream["status"]
+        reported = status.get("keys") or []
+        entries = reported or [
+            {
+                "key_id": status.get("key_id"),
+                "remaining_minute": status.get("remaining_minute"),
+                "remaining_hour": status.get("remaining_hour"),
+                "remaining_day": status.get("remaining_day"),
+                "attempts_used_today": status.get("attempts_used_today"),
+                "streams": [],
+            }
+        ]
+        for entry in entries:
+            key_id = entry.get("key_id")
+            slot = merged.get(key_id)
+            if slot is None:
+                slot = {
+                    "key_id": key_id,
+                    "remaining_minute": None,
+                    "remaining_hour": None,
+                    "remaining_day": None,
+                    "attempts_used_today": None,
+                    "streams": [],
+                }
+                merged[key_id] = slot
+                order.append(key_id)
+            # Several streams can share one key file. "Left" is the smallest
+            # report (the conservative number) and "used today" the largest,
+            # because both streams spend the same account allowance.
+            for field in ("remaining_minute", "remaining_hour", "remaining_day"):
+                value = entry.get(field)
+                if isinstance(value, int):
+                    current = slot[field]
+                    slot[field] = value if current is None else min(current, value)
+            used = entry.get("attempts_used_today")
+            if isinstance(used, int):
+                current = slot["attempts_used_today"]
+                slot["attempts_used_today"] = used if current is None else max(current, used)
+            for sid in entry.get("streams") or [stream["id"]]:
+                if sid not in slot["streams"]:
+                    slot["streams"].append(sid)
+    return [merged[key] for key in order]
+
+
+def _pool_tone(remaining: int, cap: int) -> str:
+    """Colour contract: green over 20% left, amber under it, red at zero."""
+    if cap <= 0:
+        return "off"
+    if remaining <= 0:
+        return "bad"
+    return "ok" if remaining / cap > 0.2 else "warn"
+
+
+def _key_pool_block(rows: list[dict]) -> str:
+    pool = _key_pool_rows(rows)
+    if not pool:
+        return ""
+    total = available = None
+    for stream in rows:
+        reported_total = stream["status"].get("keys_total")
+        reported_available = stream["status"].get("keys_available")
+        if isinstance(reported_total, int):
+            total = reported_total if total is None else max(total, reported_total)
+        if isinstance(reported_available, int):
+            available = reported_available if available is None else max(available, reported_available)
+    remaining = sum(r["remaining_day"] for r in pool if isinstance(r["remaining_day"], int))
+    cap = sum(
+        (r["remaining_day"] or 0) + (r["attempts_used_today"] or 0)
+        for r in pool
+        if isinstance(r["remaining_day"], int)
+    )
+    tone = _pool_tone(remaining, cap)
+    numbers = f"{remaining:,} of {cap:,} attempts left today"
+    pool_line = (
+        f"{numbers} across {len(pool)} key{'s' if len(pool) != 1 else ''}"
+        if cap
+        else "no attempt numbers reported yet"
+    )
+    if isinstance(available, int) and isinstance(total, int):
+        pool_line += f" · {available} of {total} keys available"
+
+    def cell(value: Any) -> str:
+        return f"{value:,}" if isinstance(value, int) else '<span class="muted">&mdash;</span>'
+
+    body = []
+    for row in pool:
+        key_label = (
+            f'<code>{_esc(row["key_id"])}</code>'
+            if row["key_id"]
+            else '<span class="muted">no key (anonymous)</span>'
+        )
+        streams = ", ".join(_esc(sid) for sid in row["streams"]) or '<span class="muted">&mdash;</span>'
+        body.append(
+            "        <tr>"
+            f'<td data-label="Key">{key_label}</td>'
+            f'<td data-label="Minute left">{cell(row["remaining_minute"])}</td>'
+            f'<td data-label="Hour left">{cell(row["remaining_hour"])}</td>'
+            f'<td data-label="Day left">{cell(row["remaining_day"])}</td>'
+            f'<td data-label="Used today">{cell(row["attempts_used_today"])}</td>'
+            f'<td data-label="Streams">{streams}</td>'
+            "</tr>"
+        )
+    return f"""    <div class="keypool">
+      <h3>Key pool</h3>
+      <p class="lede">{_chip(pool_line, tone)}</p>
+      <div class="table-wrap">
+        <table class="streams keypool-table">
+          <caption class="visually-hidden">Per-key remaining budget, usage today and the streams on each key</caption>
+          <thead>
+            <tr><th scope="col">Key</th><th scope="col">Minute left</th><th scope="col">Hour left</th><th scope="col">Day left</th><th scope="col">Used today</th><th scope="col">Streams</th></tr>
+          </thead>
+          <tbody>
+{chr(10).join(body)}
+          </tbody>
+        </table>
+      </div>
+    </div>"""
+
+
+#: (field, column label) for the ingest counter table, in reading order.
+DIAG_COUNTERS = (
+    ("timestamp_fallbacks", "Timestamp fallbacks"),
+    ("emote_events", "Emote events"),
+    ("emote_malformed", "Emotes unreadable"),
+    ("emote_url_rejected", "Emote URLs refused"),
+    ("social_unclassified", "Social unclassified"),
+    ("refunded_today", "Refunded today"),
+    ("attempts_wasted", "Attempts wasted"),
+    ("attempts_wasted_by_class", "Wasted by class"),
+)
+
+#: (field, column label) for the key-pool guard table.
+DIAG_POOL = (
+    ("switches_today", "Switches today"),
+    ("switch_cap_reached", "Switch cap"),
+    ("pool_attempts", "Pool attempts / hour"),
+    ("pool_cooled", "Pool cool-down"),
+)
+
+#: Every diagnostic field, for the polled JSON the browser refreshes from.
+DIAG_FIELDS = tuple(name for name, _ in DIAG_COUNTERS + DIAG_POOL)
+
+
+def _clock(ts: Any) -> str:
+    """``HH:MM`` in the UTC this page already prints timestamps in."""
+    return datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime("%H:%M")
+
+
+def _diag_text(name: str, status: dict, now: float) -> tuple[str, str]:
+    """One diagnostic cell as ``(text, tone)``; tone is ``""`` when normal.
+
+    Colour is reserved for the two facts that mean the daemon is not doing its
+    job: a cooled pool (bad, with its deadline) and a reached switch cap (warn).
+    Every counter renders as a plain muted value, zero included. These numbers
+    are read as a comparison over time, so a green zero would declare a code
+    path healthy that may simply be dead, and a red zero would cry wolf on an
+    idle day. An em dash means the daemon did not report the field at all.
+    """
+    if name == "attempts_wasted_by_class":
+        by_class = status.get(name)
+        if isinstance(by_class, dict):
+            parts = [
+                f"{k} {v:,}"
+                for k, v in sorted(by_class.items())
+                if isinstance(v, int) and not isinstance(v, bool)
+            ]
+            if parts:
+                return " · ".join(parts), ""
+        return "—", ""
+
+    if name == "switch_cap_reached":
+        reached = status.get(name)
+        if reached is None:
+            return "—", ""
+        return ("reached" if reached else "not reached"), ("warn" if reached else "")
+
+    if name == "pool_attempts":
+        done = status.get("pool_attempts_hour")
+        ceiling = status.get("pool_ceiling")
+        left = f"{done:,}" if isinstance(done, int) and not isinstance(done, bool) else "—"
+        right = f"{ceiling:,}" if isinstance(ceiling, int) and not isinstance(ceiling, bool) else "—"
+        if left == "—" and right == "—":
+            return "—", ""
+        return f"{left} / {right}", ""
+
+    if name == "pool_cooled":
+        cooled = status.get("pool_cooled_down")
+        if cooled is None:
+            return "—", ""
+        if not cooled:
+            return "not cooling", ""
+        until = status.get("pool_cooled_until")
+        if not isinstance(until, (int, float)):
+            # Cooling, but the daemon did not say until when. Say exactly that
+            # rather than inventing a deadline.
+            return "cooled, deadline not reported", "bad"
+        text = f"cooled until {_clock(until)}"
+        return (text if float(until) > now else text + " (passed)"), "bad"
+
+    value = status.get(name)
+    if isinstance(value, bool) or not isinstance(value, int):
+        return "—", ""
+    return f"{value:,}", ""
+
+
+def _diag_table(kind: str, columns: tuple, rows: list[dict], now: float,
+                caption: str) -> str:
+    head = "".join(f'<th scope="col">{_esc(label)}</th>' for _, label in columns)
+    body = []
+    for stream in rows:
+        cells = []
+        for name, _ in columns:
+            text, tone = _diag_text(name, stream["status"], now)
+            cls = f' class="{tone}"' if tone else ""
+            cells.append(f'<td data-diag="{name}"{cls}>{_esc(text)}</td>')
+        body.append(
+            f'        <tr data-diag-row{"-pool" if kind == "pool" else ""}="{_esc(stream["id"])}">'
+            f'<th scope="row">{_esc(stream["display_name"])}</th>'
+            f'{"".join(cells)}</tr>'
+        )
+    return f"""      <div class="table-wrap">
+        <table class="streams diag-table diag-table-{kind}">
+          <caption class="visually-hidden">{caption}</caption>
+          <thead>
+            <tr><th scope="col">Stream</th>{head}</tr>
+          </thead>
+          <tbody>
+{chr(10).join(body)}
+          </tbody>
+        </table>
+      </div>"""
+
+
+def _diag_block(rows: list[dict], now: float) -> str:
+    """The diagnostics sub-block: two dense tables under the key pool.
+
+    Zero is a number here, not a verdict; only a cooled pool and a reached
+    switch cap carry colour. See ``_diag_text`` for the reasoning.
+    """
+    if not rows:
+        return ""
+    return f"""    <div class="diag">
+      <h3>Diagnostics</h3>
+      <p class="note">As the daemon reports them. A number is a number, zero included; an em dash means the daemon did not report that counter, which is not the same as zero. Colour appears only on a cooled pool and a reached switch cap.</p>
+{_diag_table("counters", DIAG_COUNTERS, rows, now, "Ingest counters per stream")}
+{_diag_table("pool", DIAG_POOL, rows, now, "Key-pool guards per stream")}
+    </div>"""
+
+
 def _streams_section(rows: list[dict], error: str | None, now: float, max_streams: int) -> str:
     if error:
         body = (
@@ -383,6 +811,87 @@ def _streams_section(rows: list[dict], error: str | None, now: float, max_stream
         </tbody>
       </table>
     </div>
+{_key_pool_block(rows)}
+{_diag_block(rows, now)}
+  </section>"""
+
+
+def _owner_row(stream: dict, owner: dict | None) -> str:
+    """One stream's ownership row: who holds it, bind, revoke.
+
+    The id is truncated here, server-side, so the full value is never part of
+    the page the browser receives.
+    """
+    sid = stream["id"]
+    name = stream["display_name"]
+    handle = stream["streamer_handle"] or ""
+
+    if owner:
+        short = short_open_id(owner.get("open_id"))
+        stamp = owner.get("granted_at")
+        owner_cell = (
+            '<span class="ownercell">'
+            f'<code class="owner-id" title="First and last characters only. The full id is in the server log.">{_esc(short)}</code>'
+            f'<span class="muted">since <time datetime="{_esc(_iso(stamp))}">{_esc(_date_only(stamp))}</time></span>'
+            f'<button type="button" class="btn btn-quiet" data-revoke-owner="{_esc(sid)}" '
+            f'data-confirm="Revoke access for {_esc(short)}? Their page stops working immediately.">Revoke</button>'
+            "</span>"
+        )
+    else:
+        owner_cell = (
+            '<span class="ownercell"><span class="owner-none">no one — this stream has no '
+            "streamer page</span></span>"
+        )
+
+    return f"""      <tr data-owner-row="{_esc(sid)}" data-owner-name="{_esc(name)}">
+        <th scope="row" data-label="Stream"><span class="sname">{_esc(name)}</span><code class="sid">{_esc("@" + handle if handle else "no handle")}</code></th>
+        <td data-label="Owner">{owner_cell}</td>
+        <td data-label="Bind an open_id"><div class="bindcell">
+          <input type="text" data-owner-input autocomplete="off" spellcheck="false"
+                 aria-label="open_id to grant {_esc(name)} to"
+                 placeholder="paste the open_id">
+          <button type="button" class="btn btn-quiet" data-bind-owner="{_esc(sid)}" aria-label="Bind {_esc(name)} to the open_id in the field">Bind</button>
+          <p class="inline-err" data-owner-error role="alert" hidden></p>
+        </div></td>
+      </tr>"""
+
+
+def _streamer_access_section(rows: list[dict], owners: dict[str, dict],
+                             error: str | None) -> str:
+    if error:
+        body = (
+            '      <tr class="empty"><td colspan="3">'
+            "<strong>Stream ownership could not be read.</strong> "
+            f'<span class="muted">{_esc(error)}</span> '
+            '<button type="button" class="btn btn-quiet" data-reload>Try again</button>'
+            "</td></tr>"
+        )
+    elif not rows:
+        body = (
+            '      <tr class="empty"><td colspan="3">'
+            "<strong>No streams to grant yet.</strong> "
+            '<span class="muted">Add a stream above and its row appears here.</span>'
+            "</td></tr>"
+        )
+    else:
+        body = "\n".join(_owner_row(s, owners.get(s["id"])) for s in rows)
+
+    return f"""  <section id="streamer-access" aria-labelledby="streamer-access-h">
+    <div class="sechead">
+      <p class="kicker"><span aria-hidden="true">02</span> Streamer access</p>
+      <h2 id="streamer-access-h">Who owns which stream</h2>
+    </div>
+    <p class="lede">Binding a stream gives one TikTok account its own page. Have the streamer sign in at <code>/stream</code>, then find the line <code>Streamer login complete: open_id=…</code> in the server log, copy the full id from it, and paste it beside their stream.</p>
+    <div class="table-wrap">
+      <table class="stack owners">
+        <caption class="visually-hidden">Each stream, who owns it, and the field that binds or revokes access</caption>
+        <thead><tr><th scope="col">Stream</th><th scope="col">Owner</th><th scope="col">Bind an open_id</th></tr></thead>
+        <tbody>
+{body}
+        </tbody>
+      </table>
+    </div>
+    <p class="note">A stream with no owner is normal: it simply has no streamer page. Revoking takes effect on that streamer's next request, so their page stops working immediately.</p>
   </section>"""
 
 
@@ -427,7 +936,7 @@ def _delivery_section(rows: list[dict]) -> str:
     )
     return f"""  <section id="delivery" aria-labelledby="delivery-h">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">02</span> Delivery</p>
+      <p class="kicker"><span aria-hidden="true">03</span> Delivery</p>
       <h2 id="delivery-h">Overlay links for OBS</h2>
     </div>
     <p class="lede">One click copies a full URL built from this page's origin, <code id="origin"></code>. Paste it into an OBS browser source. Scoped links carry <code>?stream=</code>; the unscoped links behave exactly as they always have.</p>
@@ -436,9 +945,23 @@ def _delivery_section(rows: list[dict]) -> str:
   </section>"""
 
 
-def _budget_row(stream: dict, cap: int) -> str:
-    view = budget_view(stream["status"].get("attempts_used_today"), cap)
+def _budget_row(stream: dict, fallback_cap: int) -> str:
+    cap = _stream_cap(stream, fallback_cap)
+    view = budget_view(
+        stream["status"].get("attempts_used_today"),
+        cap,
+        exhausted=bool(stream["status"].get("budget_exhausted")),
+        wait=_until(stream["status"].get("next_allowed_at"), time.time())
+        if stream["status"].get("state") == "waiting"
+        else None,
+    )
     name = f'{_esc(stream["display_name"])} <code>{_esc(stream["id"])}</code>'
+    wasted = stream["status"].get("attempts_wasted")
+    wasted_cell = (
+        f'<td data-label="Wasted"><span class="muted" title="Connect attempts in the last 24 hours that '
+        f'ended in a failure classification instead of a connection">'
+        f'{f"{wasted} wasted" if isinstance(wasted, int) else "&mdash;"}</span></td>'
+    )
     if view["used"] is None:
         return (
             f'      <tr data-budget-row="{_esc(stream["id"])}"><th scope="row" data-label="Stream">{name}</th>'
@@ -446,7 +969,9 @@ def _budget_row(stream: dict, cap: int) -> str:
             f'{_esc(view["note"])}</span></td>'
             '<td data-label="Against cap"><span class="js-budget-chip">'
             + _chip(view["chip"], view["tone"])
-            + "</span></td></tr>"
+            + "</span></td>"
+            + wasted_cell
+            + "</tr>"
         )
     return f"""      <tr data-budget-row="{_esc(stream["id"])}">
         <th scope="row" data-label="Stream">{name}</th>
@@ -456,6 +981,7 @@ def _budget_row(stream: dict, cap: int) -> str:
           <p class="meter-note js-budget-note">{_esc(view["note"])}</p>
         </td>
         <td data-label="Against cap"><span class="js-budget-chip">{_chip(view["chip"], view["tone"])}</span></td>
+        {wasted_cell}
       </tr>"""
 
 
@@ -468,18 +994,18 @@ def _budget_section(rows: list[dict], cap: int, from_env: bool) -> str:
     body = (
         "\n".join(_budget_row(s, cap) for s in rows)
         if rows
-        else '<tr class="empty"><td colspan="3">No streams, so no attempts to count.</td></tr>'
+        else '<tr class="empty"><td colspan="4">No streams, so no attempts to count.</td></tr>'
     )
     return f"""  <section id="budget" aria-labelledby="budget-h">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">03</span> Budget</p>
+      <p class="kicker"><span aria-hidden="true">04</span> Budget</p>
       <h2 id="budget-h">Connect attempts against the daily cap</h2>
     </div>
-    <p class="lede">Euler's free tier allows 1,500 sign requests a day. The ingest daemon spends its own budget below that and stops connecting when it runs out, so an exhausted budget looks like a dead stream unless it is shown. Cap: <strong>{cap}</strong> per rolling 24 hours, from {_esc(source)}.</p>
+    <p class="lede">The ingest daemon enforces its own sign-request budget and stops connecting when a window runs out, so an exhausted budget looks like a dead stream unless it is shown. Each row shows the cap the daemon reported for that credential (fallback <strong>{cap}</strong> per rolling 24 hours, from {_esc(source)}).</p>
     <div class="table-wrap">
       <table class="stack">
         <caption class="visually-hidden">Connect attempts today per stream</caption>
-        <thead><tr><th scope="col">Stream</th><th scope="col">Attempts today</th><th scope="col">Against cap</th></tr></thead>
+        <thead><tr><th scope="col">Stream</th><th scope="col">Attempts today</th><th scope="col">Against cap</th><th scope="col">Wasted</th></tr></thead>
         <tbody>
 {body}
         </tbody>
@@ -510,7 +1036,7 @@ def _economy_section() -> str:
         )
     return f"""  <section id="economy" aria-labelledby="economy-h">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">04</span> Economy</p>
+      <p class="kicker"><span aria-hidden="true">05</span> Economy</p>
       <h2 id="economy-h">Code constants, not settings</h2>
     </div>
     <p class="lede">These values come from <code>backend/app/gamification.py</code> and are read live from the running points manager. Changing one needs a code change and a restart, so this page shows them and offers no editor.</p>
@@ -575,7 +1101,7 @@ def _security_section(request, session: dict) -> str:
     )
     return f"""  <section id="security" aria-labelledby="security-h">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">05</span> Security</p>
+      <p class="kicker"><span aria-hidden="true">06</span> Security</p>
       <h2 id="security-h">How this page authenticates you</h2>
     </div>
     <p class="lede">The edge proxy authenticates the browser against Google and forwards the address. This app mints a signed session from it, and every mutation needs the session cookie plus a matching CSRF token.</p>
@@ -609,7 +1135,7 @@ def _danger_section(rows: list[dict]) -> str:
 
     return f"""  <section id="danger" aria-labelledby="danger-h" class="danger">
     <div class="sechead">
-      <p class="kicker"><span aria-hidden="true">06</span> Danger</p>
+      <p class="kicker"><span aria-hidden="true">07</span> Danger</p>
       <h2 id="danger-h">Removals</h2>
     </div>
     <p class="lede">Deleting a stream stops the daemon connecting to that room and drops the row. Clearing a key removes the per-stream file, so the daemon falls back to the shared <code>EULER_API_KEY</code>. Each of these asks you to type the stream id first.</p>
@@ -633,6 +1159,7 @@ def _danger_section(rows: list[dict]) -> str:
 def render_page(request, session: dict) -> str:
     now = time.time()
     rows, error = stream_rows()
+    owners, owners_error = stream_owners()
     cap, from_env = attempt_cap()
     boot = {
         "server_time": now,
@@ -675,6 +1202,7 @@ def render_page(request, session: dict) -> str:
 </header>
 <nav class="jump" aria-label="Sections">
   <a href="#streams">Streams</a>
+  <a href="#streamer-access">Streamer access</a>
   <a href="#delivery">Delivery</a>
   <a href="#budget">Budget</a>
   <a href="#economy">Economy</a>
@@ -683,6 +1211,7 @@ def render_page(request, session: dict) -> str:
 </nav>
 <main id="main">
 {_streams_section(rows, error, now, config.TIKBOX_MAX_STREAMS)}
+{_streamer_access_section(rows, owners, owners_error)}
 {_delivery_section(rows)}
 {_budget_section(rows, cap, from_env)}
 {_economy_section()}
@@ -851,6 +1380,12 @@ _CSS = """
     .table-wrap { overflow-x: auto; border-top: 1px solid var(--rule); position: relative; }
     table { border-collapse: collapse; width: 100%; }
     .streams { min-width: 940px; }
+    /* Diagnostics: dense, muted, numbers only. Only .bad/.warn carry colour. */
+    .diag-table { min-width: 760px; }
+    .diag-table-pool { min-width: 560px; }
+    .diag-table td { color: var(--soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .diag-table td.bad { color: var(--bad); font-weight: 650; }
+    .diag-table td.warn { color: var(--warn); font-weight: 650; }
     caption.visually-hidden { position: absolute; }
     thead th {
       text-align: left; font-size: 0.7rem; letter-spacing: 0.09em; text-transform: uppercase;
@@ -908,6 +1443,18 @@ _CSS = """
     table.stack { min-width: 0; max-width: 62rem; }
     table.stack th, table.stack td { vertical-align: middle; }
     table.narrow { max-width: 34rem; }
+    table.owners { max-width: 78rem; }
+    .ownercell { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem 0.8rem; }
+    .owner-id { font-weight: 600; letter-spacing: 0.02em; }
+    .owner-none { color: var(--soft); }
+    .bindcell { display: grid; grid-template-columns: minmax(10rem, 1fr) auto; gap: 0.2rem 0.5rem; align-items: center; max-width: 30rem; }
+    .bindcell input {
+      min-width: 0; min-height: 44px; padding: 0.4rem 0.6rem; border: 1px solid var(--rule-strong);
+      border-radius: var(--radius); background: #fff; color: var(--ink); font-family: var(--mono); font-size: 0.85rem;
+    }
+    .bindcell input[aria-invalid="true"] { border-color: var(--bad); }
+    .inline-err { grid-column: 1 / -1; margin: 0; font-size: 0.85rem; color: var(--bad); }
+    .inline-err[hidden] { display: none; }
     tr.empty td { padding: 1.4rem 0.75rem; color: var(--ink); }
     tr.empty strong { display: block; margin-bottom: 0.2rem; }
     .alert {
@@ -1222,8 +1769,11 @@ _JS = """
   /* --- clicks ----------------------------------------------------------- */
 
   document.addEventListener("click", function (event) {
-    var target = event.target.closest("[data-copy], [data-copy-lines], [data-add-stream], [data-edit-stream], [data-delete-stream], [data-clear-key], [data-reload], [data-close-dialog], [data-toggle-stream], [data-retry]");
+    var target = event.target.closest("[data-copy], [data-copy-lines], [data-add-stream], [data-edit-stream], [data-delete-stream], [data-clear-key], [data-reload], [data-close-dialog], [data-toggle-stream], [data-retry], [data-bind-owner], [data-revoke-owner]");
     if (!target) return;
+
+    if (target.hasAttribute("data-bind-owner")) { bindOwner(target); return; }
+    if (target.hasAttribute("data-revoke-owner")) { revokeOwner(target); return; }
 
     if (target.hasAttribute("data-copy")) { copyOne(target.getAttribute("data-copy")); return; }
     if (target.hasAttribute("data-copy-lines")) {
@@ -1241,6 +1791,61 @@ _JS = """
       toggleStream(target.getAttribute("data-toggle-stream"), target);
       return;
     }
+  });
+
+  /* --- streamer access --------------------------------------------------- */
+
+  function ownerError(row, message) {
+    var box = row.querySelector("[data-owner-error]");
+    var input = row.querySelector("[data-owner-input]");
+    if (!box) return;
+    box.textContent = message || "";
+    box.hidden = !message;
+    if (input) {
+      if (message) input.setAttribute("aria-invalid", "true");
+      else input.removeAttribute("aria-invalid");
+    }
+  }
+
+  async function bindOwner(button) {
+    var row = button.closest("[data-owner-row]");
+    var id = button.getAttribute("data-bind-owner");
+    var input = row.querySelector("[data-owner-input]");
+    var value = input.value.trim();
+    ownerError(row, "");
+    if (!value) { ownerError(row, "Paste an open_id first."); input.focus(); return; }
+    button.disabled = true;
+    try {
+      await api("/api/streams/" + encodeURIComponent(id) + "/owner", { method: "PUT", body: { open_id: value } });
+      flashAndReload("Access for " + id + " bound.");
+    } catch (err) {
+      button.disabled = false;
+      ownerError(row, err.message);
+      input.focus();
+    }
+  }
+
+  async function revokeOwner(button) {
+    var row = button.closest("[data-owner-row]");
+    var id = button.getAttribute("data-revoke-owner");
+    if (!window.confirm(button.getAttribute("data-confirm") || "Revoke access? Their page stops working immediately.")) return;
+    button.disabled = true;
+    ownerError(row, "");
+    try {
+      await api("/api/streams/" + encodeURIComponent(id) + "/owner", { method: "DELETE" });
+      flashAndReload("Access for " + id + " revoked.");
+    } catch (err) {
+      button.disabled = false;
+      ownerError(row, err.message);
+    }
+  }
+
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Enter" || !event.target.matches || !event.target.matches("[data-owner-input]")) return;
+    event.preventDefault();
+    var row = event.target.closest("[data-owner-row]");
+    var bind = row && row.querySelector("[data-bind-owner]");
+    if (bind) bindOwner(bind);
   });
 
   async function toggleStream(id, button) {
@@ -1299,11 +1904,27 @@ _JS = """
     return date.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "UTC" }) + " UTC";
   }
 
+  /* Refresh the diagnostics cells from the same poll. Text and tone both come
+     from the server helper, so the browser cannot drift from the render. */
+  function applyDiag(id, diag) {
+    ["", "-pool"].forEach(function (suffix) {
+      var tr = document.querySelector('tr[data-diag-row' + suffix + '="' + id + '"]');
+      if (!tr || !diag) return;
+      Object.keys(diag).forEach(function (field) {
+        var cell = tr.querySelector('[data-diag="' + field + '"]');
+        if (!cell) return;
+        cell.textContent = diag[field].text;
+        cell.className = diag[field].tone || "";
+      });
+    });
+  }
+
   function applyStatus(data) {
     var listChanged = false;
     var seen = {};
     (data.streams || []).forEach(function (row) {
       seen[row.id] = true;
+      applyDiag(row.id, row.diag);
       var tr = document.querySelector('tr[data-stream-row="' + row.id + '"]');
       if (!tr) { listChanged = true; return; }
       setChip(tr.querySelector(".js-live"), row.live, row.tone);
